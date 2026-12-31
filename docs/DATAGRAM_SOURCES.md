@@ -33,10 +33,26 @@ the store (such as `https://s3.ap-south-1.amazonaws.com`), the bucket, the path 
 - The file that was changed last is read, and of two from the same moment the later name. Every pull says which file
   it was, so an export that stopped coming can be seen: the pull then says that nothing changed, and names the old file.
 - A file can be CSV, JSON, JSON Lines, Excel or Parquet, which its name must say, and CSV and the others can be packed as `.gz`.
-- Each pull replaces the one before it. So the file must hold all rows, not only those of the last day.
+- Each pull replaces the one before it. So the file must hold all rows, not only those of the last day. For a system that
+  leaves only new rows, read [every file](#every-file-of-a-bucket) instead.
 - The key needs to read the file, and to list the bucket only if the path has a `*`. The region is taken from the
   address of the store, or typed in where the address does not say it. A bucket with more than 20,000 files that
   begin like the path needs a longer beginning.
+
+### Every file of a bucket
+
+For a system that leaves one day at a time, choose "Every file, as each holds only some rows". A pull then reads all files that
+fit the path and joins their rows, those of the oldest file first:
+
+- **Columns that tell rows apart** are optional, up to three. With them, a row in a later file replaces the earlier one with the same
+  values there, so an order that was paid since is there once, as it is now. Without them, or where all of them are empty, every row is kept.
+- A column that only some files have is empty for the rows of the others. A file that has none of the columns stops the pull, and
+  so does one without the columns that tell rows apart. An empty file is a day without rows.
+  A file with lines that cannot be read stops the pull too, so that no row goes missing unseen.
+- When a file is deleted from the bucket, its rows leave with the next pull.
+- All of them are read again each time: 400 files at most, which together have to stay within the limits of one file for
+  size and rows, and within the 3 minutes of a pull. Files whose columns differ so much that the table would be very wide
+  are refused.
 
 ## Rows from a web API
 

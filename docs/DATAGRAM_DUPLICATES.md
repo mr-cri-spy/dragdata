@@ -1,7 +1,7 @@
 # DataGram: finding duplicates, and how accurate it is
 
 DataGram suggests pairs of objects that are probably the same thing. A person decides, and a merge
-can be undone. It never merges by itself. This page says how pairs are chosen and how often the
+can be undone. It never merges by itself. An owner can also [merge many at once](#merging-many-at-once). This page says how pairs are chosen and how often the
 suggestions are right. Code: `src/dragdata/datagram/duplicates.py`.
 
 ## How it decides
@@ -36,6 +36,34 @@ Under **Ontology**, on a type, **Finding duplicates**:
 
 Saving compares all records of the type again in the background, not only those of a new file. Suggestions that no longer hold are closed and
 come back if they hold again. Pairs that somebody decided about are not asked again.
+
+## Merging many at once
+
+A long list has more suggestions than anybody can read. Under **Ontology**, on a type, **Finding duplicates**, an owner can merge all pairs
+that are at least 90, 95, 99 or 99.9% certain. First DataGram says how many that are, shows some picked at random, and says how
+often people agreed with suggestions like these. Pairs where a value differs are left out unless the owner says otherwise.
+
+- The merges are made in the background, a hundred at a time. **Undo all** takes them back, also while it is going on.
+  Only a record that somebody merged into another one since stays as it is, and is counted. Undo that later merge first, then this one.
+- Several records become one only if each was suggested with each of the others, all as certain. If somebody kept two of
+  them apart, they stay apart. What is left stays in the review queue.
+- The record with more sources stays, or the older one, and keeps its own values. What the other one says is history and not a conflict to
+  decide about. Its values fill in what the first one does not say.
+- Nothing is learned from these decisions, as nobody looked at the pairs one by one.
+- An owner whom a security label keeps out of a part of these records cannot do this.
+
+How often such pairs were right, in the made-up ledger of 992,637 records below, with 101,562 open suggestions:
+
+| At least | Without pairs where a value differs | All |
+|---|---|---|
+| 99.9% | 32,319 pairs, 0.9999 right | 75,808 pairs, 0.9999 right |
+| 99% | 35,999 pairs, 0.994 right | 84,084 pairs, 0.997 right |
+| 95% | 38,229 pairs, 0.982 right | 91,273 pairs, 0.988 right |
+| 90% | 38,780 pairs, 0.981 right | 94,160 pairs, 0.983 right |
+
+Real lists differ, for example where outlets share a phone, so look at the examples first. Merging the 35,999 pairs of the second row took 157 s (15 were left for a person), and taking all of it back 88 s.
+
+The review queue shows 300 questions at a time, duplicates after the others, or alone with the most certain ones first.
 
 ## Learning from decisions
 
@@ -97,9 +125,12 @@ two common things are compared as well, such as a name word and a pincode, if at
 | Made-up ledger, held back | Real pairs | Without this: precision, recall | Now: precision, recall | Time | Memory |
 |---|---|---|---|---|---|
 | 69,053 records | 9,053 | 0.99, 0.68 | **0.95, 0.81** | 14 s | 160 MB |
-| 100,113 records | 13,113 | 0.99, 0.69 | **0.94, 0.80** | 28 s | 240 MB |
+| 100,113 records | 13,113 | 0.99, 0.69 | **0.94, 0.80** | 24 s | 95 MB |
+| 992,637 records | 128,637 | not run | **0.95, 0.75** | 279 s | 550 MB |
 
-Time and memory are for comparing all records once, on one core of a development machine. The first ledger was also loaded as a file into PostgreSQL: 59 s to load, then 22 s in the background until
+Time and memory are for comparing all records once, on one core of a development machine. The last row was measured in PostgreSQL, with the
+records put straight into the database, and includes writing the 101,562 suggestions; a second time took 171 s. A server with 512 MB, such as a free one, has
+no room for that many. The first row was measured with an older version that used more memory. That ledger was also loaded as a file into PostgreSQL: 59 s to load, then 22 s in the background until
 the suggestions were there. The settings were chosen on the
 `large-dev` ledger. `python scripts/measure_duplicates.py --large 87000` runs the last row again. A list with several ledgers' worth of
 businesses is easy to invent and does not show how a real one of this size behaves.
@@ -129,7 +160,7 @@ They are not copied into this repository.
 
 ## Limits
 
-- Only the 100,000 most recently updated objects of a type are compared.
+- Only the million most recently updated objects of a type are compared.
 - A type with more than 20,000 objects is compared in the background after a file is loaded, at most every ten minutes. The file's summary
   says so. Up to that size, the suggestions are there when the file is done.
 - Two records are compared only if they share something that at most 60 records have: the first

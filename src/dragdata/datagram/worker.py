@@ -30,6 +30,7 @@ from . import question_rounds as QR
 from .cashflow_feed import check_day
 from .config import Settings
 from .matching import look_one
+from .merging import merge_some
 from .note_emails import mail_one
 from .pipeline import ACTIVE_STATES, emit, process_job
 from .sources import pull_one
@@ -215,6 +216,7 @@ class Worker:
             self._beside("sources", lambda: pull_one(self.engine, self.store, settings))
             self._beside("questions", lambda: QR.ask_one_round(self.engine, settings), 15)
             self._beside("duplicates", lambda: look_one(self.engine), 15)
+            self._beside("merges", lambda: merge_some(self.engine), 15)
             self._beside("attached files", lambda: attached_text.read_one(self.engine, self.store), 15)
             self._beside("left-over files", lambda: attached.clear_away(self.engine, self.store), 3600)
             self._beside("lists for programs", self._forget, 300)

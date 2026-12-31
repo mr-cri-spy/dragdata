@@ -921,30 +921,35 @@ def revive(conn: Connection, ids: set[str]) -> None:
 
 
 def what_counts(conn: Connection, ws: str, said: sa.Select, ids: Sequence[str], identity: dict[str, set[str]],
-                dated: bool | None = None) -> tuple[list, set[str]]:
-    """The values that count for these records now, the one to show last, and the ids of those that came with a merge."""
+                dated: bool | None = None) -> tuple[list, set[str], set[str]]:
+    """The values that count for these records now, the one to show last, the ids of those that came with a merge, and of those
+    among them that came with one of many."""
     rows = conn.execute(said.where(T.assertions.c.object_id.in_(ids), T.assertions.c.active.is_(True))
                         .order_by(T.assertions.c.created_at, T.assertions.c.id)).mappings().all()
     # Values that arrived through a person's merge decision are history for the survivor: its own
     # sources keep the displayed value, and identity aliases (key, title) are not raised as conflicts.
     merged_in: set[str] = set()
+    quiet: set[str] = set()  # came with one of many merges, where a value that differs is no question either
     for undo in conn.execute(sa.select(T.merges.c.undo).where(T.merges.c.survivor_id.in_(ids),
                                                               T.merges.c.undone_at.is_(None))).scalars():
         merged_in.update((undo or {}).get("assertions", []))
+        if (undo or {}).get("quiet"):
+            quiet.update(undo["assertions"])
     rows = sorted(rows, key=lambda r: r["id"] not in merged_in)
     if V.in_use(conn, ws) if dated is None else dated:
         rows = V.true_rows(conn, rows, identity, V.today())
-    return rows, merged_in
+    return rows, merged_in, quiet
 
 
 def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: str | None, reason: str,
-                      withdrawn: set[str] | None = None) -> dict:
+                      withdrawn: set[str] | None = None, recount: bool = False) -> dict:
     """Derive each object's current properties from its active assertions.
 
     The most recent assertion wins as the displayed value. When active sources disagree, the
     object keeps a visible conflict and a review task is opened; nothing is discarded. An object in
     ``withdrawn`` with no active assertion left is retired, and a retired one that has some is active again.
-    One that a person deleted stays as it is.
+    One that a person deleted stays as it is. ``recount`` is for a merge, which can change from how many files an object is made
+    and nothing else: that is noted without a new version.
     """
     from . import together  # it builds on this module
     stats = {"objects_updated": 0, "conflicts": 0, "objects_retired": 0}
@@ -963,11 +968,12 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     names = dict(conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(T.files.c.workspace_id == ws)).all())
     dated = V.in_use(conn, ws)
     updates: list[dict] = []
+    counts: list[dict] = []  # only the number of sources is another one, which makes no new version
     versions: list[dict] = []
     for i in range(0, len(ids), 300):
         chunk = ids[i:i + 300]
         objs = {r.id: r for r in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(chunk)))}
-        rows, merged_in = what_counts(conn, ws, said, chunk, {o.id: {"name", *(p for p in type_props.get(o.object_type_id, ()) if p)}
+        rows, merged_in, quiet = what_counts(conn, ws, said, chunk, {o.id: {"name", *(p for p in type_props.get(o.object_type_id, ()) if p)}
                                                               for o in objs.values()}, dated)
         by_obj: dict[str, list] = defaultdict(list)
         for r in rows:
@@ -1006,9 +1012,9 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             identity = {"name", *(p for p in tprops if p)}
             conflicts = []
             for prop, variants in values.items():
-                if prop in identity and merged_in:
+                if aside := merged_in if prop in identity else quiet:
                     variants = {v: s for v, s in variants.items()
-                                if not all(x["assertion_id"] in merged_in for x in s)}
+                                if not all(x["assertion_id"] in aside for x in s)}
                 if len(variants) > 1:
                     conflicts.append({"property": prop, "values": [
                         {"value": json.loads(v), "sources": [{**x, "location": json.loads(x["location"])} for x in srcs[:5]]}
@@ -1027,6 +1033,8 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                                      "properties": jsonable(props), "changed": jsonable(changed), "job_id": job_id,
                                      "reason": reason, "created_at": T.now()})
                 stats["objects_updated"] += 1
+            elif recount and len(files) != obj.source_count:
+                counts.append({"id": oid, "source_count": len(files)})
             live = {c["property"] for c in conflicts}
             for task in open_conflicts.get(oid, []):
                 if (task.payload or {}).get("property") not in live:
@@ -1040,8 +1048,9 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                     stats["conflicts"] += 1
         if len(updates) >= 2000 or i + 300 >= len(ids):
             bulk.update(conn, T.objects, updates)
+            bulk.update(conn, T.objects, counts)
             bulk.insert(conn, T.object_versions, versions)
-            updates, versions = [], []
+            updates, counts, versions = [], [], []
     if leave:
         retire(conn, ws, leave)
     if back:
@@ -1075,7 +1084,7 @@ def _distinctive_title(title: str, key: str) -> bool:
 
 
 COMPARED_AT_ONCE = 20_000  # a type with more objects than this is compared after the file is loaded, by ``matching.look_one``
-MAX_COMPARED = 100_000     # newest objects of a type that are compared with each other
+MAX_COMPARED = 1_000_000   # newest objects of a type that are compared with each other
 
 
 LESS_LIKELY = "how duplicates of this type are found has changed"  # closes a suggestion that can come back
@@ -1083,7 +1092,7 @@ LESS_LIKELY = "how duplicates of this type are found has changed"  # closes a su
 
 @dataclass(slots=True)
 class Compared:
-    """What is told about a record in a suggestion. Not its properties: with 100,000 of them that would be a lot of memory."""
+    """What is told about a record in a suggestion."""
     id: str
     title: str
     key_value: str
@@ -1102,15 +1111,22 @@ def comparable_rows(conn: Connection, type_id: str) -> Iterator[Any]:
             yield r
 
 
-def matcher(conn: Connection, type_id: str, key_property: str | None, tuning: Tuning) -> tuple[dict[str, Compared], Matcher]:
+def matcher(conn: Connection, type_id: str, key_property: str | None, tuning: Tuning) -> Matcher:
     """The records of a type, ready to be compared."""
-    by_id: dict[str, Compared] = {}
+    return Matcher(((r.id, r.title, r.properties or {}) for r in comparable_rows(conn, type_id)),
+                   ignore=[key_property] if key_property else [], tuning=tuning)
 
-    def read() -> Iterator[tuple[str, str, dict]]:
-        for r in comparable_rows(conn, type_id):
-            by_id[r.id] = Compared(r.id, r.title, r.key_value)
-            yield r.id, r.title, r.properties or {}
-    return by_id, Matcher(read(), ignore=[key_property] if key_property else [], tuning=tuning)
+
+def ask_about_all(conn: Connection, ws: str, found: list[Match], again: bool = False) -> int:
+    """Ask about each pair whose records are still there. Some hundred at a time, as a long list can have 100,000 pairs."""
+    o, asked = T.objects.c, 0
+    for i in range(0, len(found), 400):
+        some = found[i:i + 400]
+        there = {r.id: Compared(r.id, r.title, r.key_value) for r in conn.execute(
+            sa.select(o.id, o.title, o.key_value).where(o.id.in_({x for m in some for x in (m.a, m.b)}), o.status == "active"))}
+        before = questions(conn, ws, [mark_of(m.a, m.b) for m in some])
+        asked += sum(ask_about(conn, ws, there[m.a], there[m.b], m, again, before) for m in some if m.a in there and m.b in there)
+    return asked
 
 
 def mark_of(a: str, b: str) -> str:
@@ -1164,8 +1180,7 @@ def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str]) -> tu
             look_soon(conn, ws, tid)
             later += 1
             continue
-        by_id, compared = matcher(conn, tid, key_property, tuning(conn, ws, tid))
-        flagged += sum(ask_about(conn, ws, by_id[m.a], by_id[m.b], m) for m in compared.matches(candidate_ids))
+        flagged += ask_about_all(conn, ws, matcher(conn, tid, key_property, tuning(conn, ws, tid)).matches(candidate_ids))
     return flagged, later
 
 

@@ -150,7 +150,7 @@ def test_a_pull_says_which_file_it_read(dg, store, monkeypatch):
     w = Work(dg)
     config = {"kind": "bucket", "url": AWS, "bucket": "acme-exports", "path": "daily/orders-*.csv", "user": "AKIDEXAMPLE"}
     seen = w.call("POST", "sources/look", {"config": config, "secret": "example-token"})
-    assert seen == {"columns": ["order_id", "amount"], "rows": [["O1", "10"], ["O2", "20"]], "file": "daily/orders-1.csv"}
+    assert seen == {"columns": ["order_id", "amount"], "rows": [["O1", "10"], ["O2", "20"]], "file": "daily/orders-1.csv", "files": 1}
     sid = w.add("Orders", config)
 
     def pull():
@@ -164,6 +164,112 @@ def test_a_pull_says_which_file_it_read(dg, store, monkeypatch):
     w.call("POST", f"sources/{sid}/pull", {})
     assert pull()["message"] == "Nothing has changed since the last pull. Read daily/orders-2.csv"
     assert "example-token" not in str(w.call("GET", "sources"))
+
+
+# --------------------------------------------------------------------------- every file
+def _days(**more):
+    return {"daily/orders-1.csv": ("2026-12-28T01:00:00Z", b"order_id,amount\nO1,10\nO2,20\n"),
+            "daily/orders-3.csv": ("2026-12-29T01:00:00Z", b"amount,order_id,paid\n25,O2,yes\n30,O3,\n"), **more}
+
+
+def _all(dg, s, **kw):
+    """The joined rows, with every column that one of them has."""
+    c = bucket(every_file=True, **kw)
+    body, fmt = B.read(c, "secret", dg.settings, s.opened)
+    t = S._table(body, fmt, dg.settings)
+    return ",".join(t.columns) + "\n" + "".join(",".join(r[n] or "" for n in t.columns) + "\n" for r in t.rows), c
+
+
+def test_every_file_is_joined_the_oldest_first(dg, store):
+    s = store(_days(**{"daily/orders-2.csv": ("2026-12-30T01:00:00Z", b"")}))
+    got, c = _all(dg, s)
+    assert got == "order_id,amount,paid\nO1,10,\nO2,20,\nO2,25,yes\nO3,30,\n" and (c._files, c._file) == (3, "daily/orders-2.csv")
+    assert _all(dg, s, key=["order_id"])[0] == "order_id,amount,paid\nO1,10,\nO2,25,yes\nO3,30,\n"
+    assert _all(dg, s, key=["order_id", "amount"])[0] == got
+
+
+def test_rows_without_a_key_are_all_kept(dg, store):
+    s = store({"daily/orders-1.csv": ("2026-12-28T01:00:00Z", b"id,n\n,1\n,2\nA,3\n"), "daily/orders-2.csv": ("2026-12-29T01:00:00Z", b"id,n\nA,4\n,5\n")})
+    assert _all(dg, s, key=["id"])[0] == "id,n\n,1\n,2\nA,4\n,5\n"
+
+
+def test_a_row_that_looks_like_a_total_is_kept(dg, store):
+    s = store({"d/1.json": ("2026-12-28T01:00:00Z", b'[{"id": "A", "n": 10}, {"id": "B", "n": 20}]'), "d/2.json": ("2026-12-29T01:00:00Z", b'[{"id": null, "n": 30}]')})
+    assert _all(dg, s, path="d/*")[0] == "id,n\nA,10\nB,20\n,30\n", "in one CSV file the last row would be the sum of those above it"
+
+
+def test_a_file_of_which_a_part_cannot_be_read_stops_the_pull(dg, store):
+    s = store({"d/1.jsonl": ("2026-12-28T01:00:00Z", b'{"id": "A"}\n{"id": \n')})
+    with pytest.raises(S.SourceError, match=r"d/1.jsonl: Some lines could not be parsed\. 1 line\(s\) were not valid JSON: lines 2"):
+        _all(dg, s, path="d/*")
+
+
+def test_files_with_columns_of_their_own_stay_small(dg, store):
+    s = store({f"d/{f}.csv": ("2026-12-28T01:00:00Z", ("id," + ",".join(f"c{f}_{i}" for i in range(200)) + "\n" + "".join(f"{f}-{n}" + ",1" * 200 + "\n" for n in range(20))).encode()) for f in range(20)})
+    body = B.read(bucket(every_file=True, path="d/*"), "secret", dg.settings, s.opened)[0]
+    assert len(body) < 1_300_000, "400 rows with 4,001 columns, most of which they do not have"
+    with pytest.raises(S.SourceError, match=r"[0-9]+ rows with [0-9,]+ different columns are too many together"):
+        B.read(bucket(every_file=True, path="d/*"), "secret", replace(dg.settings, max_rows_per_file=1_000), s.opened)
+
+
+def test_files_of_different_kinds(dg, store):
+    s = store({"d/1.csv.gz": ("2026-12-28T01:00:00Z", gzip.compress(CSV)), "d/2.json": ("2026-12-29T01:00:00Z", b'[{"order_id": "O3", "amount": 1.5}, {"order_id": "O4", "amount": null}]')})
+    assert _all(dg, s, path="d/*")[0] == "order_id,amount\nO1,10\nO2,20\nO3,1.5\nO4,\n"
+
+
+@pytest.mark.parametrize(("files", "kw", "said"), [
+    ({"daily/orders-4.csv": ("2026-12-30T01:00:00Z", b"id,amount\n1,2\n")}, {"key": ["order_id"]}, "orders-4.csv has no column order_id"),
+    ({"daily/orders-4.csv": ("2026-12-30T01:00:00Z", b"city,name\nPune,x\n")}, {}, "orders-4.csv has none of the columns"),
+    ({"daily/orders-4.csv": ("2026-12-30T01:00:00Z", b"order_id\n" + b"O9999\n" * 9)}, {}, "more than 12 rows together"),
+    ({"daily/orders-4.csv": ("2026-12-30T01:00:00Z", b"order_id\n" + b"x" * 1_048_576)}, {}, "larger than 1 MB together"),
+    ({"daily/notes.pdf": ("2026-12-30T01:00:00Z", b"")}, {"path": "daily/*"}, "notes.pdf is not a CSV")], ids=["key", "columns", "rows", "size", "kind"])
+def test_files_that_do_not_go_together(dg, store, files, kw, said):
+    s = store(_days(**files))
+    few = replace(dg.settings, max_rows_per_file=12, max_file_bytes=1_048_600)
+    with pytest.raises(S.SourceError, match=said):
+        B.read(bucket(every_file=True, **kw), "secret", few, s.opened)
+
+
+def test_too_many_files(dg, store, monkeypatch):
+    monkeypatch.setattr(B, "MAX_FILES", 1)
+    s = store(_days())
+    with pytest.raises(S.SourceError, match="2 files fit daily/orders-.*at most 1"):
+        _all(dg, s)
+    assert B.read(bucket(), "secret", dg.settings, s.opened)[0].startswith(b"amount,order_id")
+    s = store({"daily/orders-1.csv": ("2026-12-28T01:00:00Z", b"\n")})
+    with pytest.raises(S.SourceError, match="hold no table"):
+        _all(dg, s)
+
+
+def test_what_makes_no_sense_together():
+    for wrong in ({"every_file": True, "path": "a.csv"}, {"key": ["id"]}, {"every_file": True, "key": ["a", "b", "c", "d"]}):
+        with pytest.raises(ValueError):
+            bucket(**wrong)
+
+
+def test_a_new_day_joins_the_others(dg, store, monkeypatch):
+    files = _days()
+    s = store(files)
+    real = S.get
+    monkeypatch.setattr(S, "get", lambda u, head, most, opener=None, seconds=None: real(u, head, most, s.opened, seconds))
+    w = Work(dg)
+    config = {"kind": "bucket", "url": AWS, "bucket": "acme-exports", "path": "daily/orders-*.csv", "user": "AKIDEXAMPLE", "every_file": True, "key": ["order_id"]}
+    seen = w.call("POST", "sources/look", {"config": config, "secret": "example-token"})
+    assert (seen["file"], seen["files"], len(seen["rows"])) == ("daily/orders-3.csv", 2, 3)
+    sid = w.add("Orders", config)
+
+    def pull():
+        assert S.pull_one(dg.rt.engine, dg.rt.store, dg.settings) == sid
+        dg.drain()
+        return w.last(sid)
+    run = pull()
+    assert (run["status"], run["rows"], run["message"]) == ("loaded", 3, "Read 2 files, the newest is daily/orders-3.csv")
+    files["daily/orders-4.csv"] = ("2026-12-30T01:00:00Z", b"order_id,amount,paid\nO4,40,\nO1,11,yes\n")
+    w.call("POST", f"sources/{sid}/pull", {})
+    assert pull()["rows"] == 4 and {"o1", "o2", "o3", "o4"} <= w.keys()
+    del files["daily/orders-4.csv"]
+    w.call("POST", f"sources/{sid}/pull", {})
+    assert pull()["rows"] == 3 and "o4" not in w.keys()
 
 
 # --------------------------------------------------------------------------- a real store
@@ -212,6 +318,8 @@ def test_a_real_store(dg, real, monkeypatch):
     c = real.of(path="daily/o*.csv")
     assert read(c) == CSV and c._file == "daily/orders 1+ü.csv"
     assert read(real.of(path="daily/orders 1+ü.csv")) == CSV
+    real.put("daily/orders 2.csv", b"order_id,amount\nO2,25\n")
+    assert read(real.of(path="daily/o*.csv", every_file=True, key=["order_id"])).count(b'"O2"') == 1
     for i in range(1005):
         real.put(f"many/{i}.csv", str(i).encode())
     c = real.of(path="many/*.csv")

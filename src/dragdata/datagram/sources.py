@@ -150,14 +150,17 @@ _OURS = {"host", "connection", "content-length", "transfer-encoding", "accept", 
 
 
 class Bucket(_Config):
-    """A file in a store that speaks the protocol of Amazon S3. With a * in its path, the newest one that fits."""
+    """A file in a store that speaks the protocol of Amazon S3. With a * in its path, the newest one that fits, or every one."""
     kind: Literal["bucket"]
     url: str = Field(min_length=9, max_length=300)  # of the store, without the bucket
     region: str = Field(default="", max_length=40, pattern=r"^[a-z0-9-]*$")  # empty: as the address says
     bucket: str = Field(min_length=3, max_length=63, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     path: str = Field(min_length=1, max_length=1000, pattern=r"^[^\x00-\x1f]+$")
     user: str = Field(min_length=1, max_length=200, pattern=r"^[\x21-\x7e]+$")  # the access key ID, which is no secret
-    _file: str = PrivateAttr(default="")  # which one was read
+    every_file: bool = False  # for a system that leaves only the new rows each time
+    key: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(default_factory=list, max_length=3)  # a later row replaces an earlier one
+    _file: str = PrivateAttr(default="")  # which one was read, or the last of them
+    _files: int = PrivateAttr(default=1)
 
     @model_validator(mode="after")
     def _address(self) -> Bucket:
@@ -168,6 +171,10 @@ class Bucket(_Config):
         self.path = self.path.lstrip("/")
         if not self.path or self.path.endswith("/"):
             raise ValueError("Say which file of the folder, such as exports/orders-*.csv")
+        if self.every_file and "*" not in self.path:
+            raise ValueError("To read every file, put a * in the path where their names differ")
+        if self.key and not self.every_file:
+            raise ValueError("Columns that tell rows apart are only needed when every file is read")
         return self
 
 
@@ -476,20 +483,22 @@ def look(c: Outside, secret: str, settings: Settings) -> dict:
     body, fmt = read(c, secret, settings)
     t = _table(body, fmt, settings)
     seen = {"columns": t.columns, "rows": [[cell(r.get(n)) for n in t.columns] for r in t.rows[:5]]}
-    return seen | {"file": c._file} if isinstance(c, Bucket) else seen
+    return seen | {"file": c._file, "files": c._files} if isinstance(c, Bucket) else seen
 
 
 def cell(value: object) -> str:
     return "" if value is None else str(value)[:200]
 
 
-def _table(body: bytes, fmt: str, settings: Settings, pages: bool = False):
+def _table(body: bytes, fmt: str, settings: Settings, pages: bool = False, whole: bool = False):
     """The largest table in it. ``pages`` are the rows of a web API, which are the table that was asked for: not the lists inside
-    them, such as order lines. A file says nothing about which one is meant."""
+    them, such as order lines. A file says nothing about which one is meant. ``whole`` refuses a file of which a part cannot be read."""
     try:
         found = extract(fmt, body, f"pull.{fmt}", settings.max_rows_per_file)
     except ExtractionError as exc:
         raise SourceError(f"The file could not be read: {exc.message}") from exc
+    if whole and found.needs_review:
+        raise SourceError(". ".join([found.needs_review, *found.warnings]))
     if not found.tables:
         raise SourceError("The file holds no table")
     own = [t for t in found.tables if "[" not in t.part] if pages else []
@@ -599,7 +608,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                     I.fill(conn, row["id"], config)
             got = R.obtain(engine, store, settings, row, config, secret, reader or read)
             if isinstance(config, Bucket) and config._file:
-                got.message = ". ".join(filter(None, [f"Read {config._file}", got.message]))
+                got.message = ". ".join(filter(None, [f"Read {config._file}" if config._files == 1 else f"Read {config._files:,} files, the newest is {config._file}", got.message]))
         body, fmt = got.body, got.fmt
         if row["config"]["kind"] in ("postgres", "mysql", "push") and fmt == "csv":  # these have no order of their own
             body = _like_the_last(engine, store, settings, row, body)

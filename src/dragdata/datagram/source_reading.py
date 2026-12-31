@@ -213,7 +213,7 @@ def obtain(engine: Engine, store: ObjectStore, settings: Settings, src, c: S.Out
         since = None
     if since is not None:
         got = read_changes(c, secret, settings, reading, since)
-        if got.names == row["columns"]:
+        if got.names == row["columns"] and got.mark is not None:  # without a mark nothing says what changed, so all are read
             done = C.clean(got.names, _dicts(got.names, got.rows), reading.steps, kinds, reading.key, own)
             last = list(csv.reader(io.StringIO(store.read(file.storage_key, settings.max_file_bytes).decode(), newline="")))
             if last and last[0] == done.columns:
@@ -229,7 +229,7 @@ def obtain(engine: Engine, store: ObjectStore, settings: Settings, src, c: S.Out
                     if deleted:
                         said.append(f"{deleted:,} {'row is' if deleted == 1 else 'rows are'} no longer in the source")
                     return Got(_whole_file(settings, done.columns, list(merged.values())), "csv",
-                               ". ".join([*said, *filter(None, [done.said()])]), row["version"], got.mark or since, got.names,
+                               ". ".join([*said, *filter(None, [done.said()])]), row["version"], got.mark, got.names,
                                hashes(got.keys - merged.keys()), whole=False)
     got = read_changes(c, secret, settings, reading, None)
     done = C.clean(got.names, _dicts(got.names, got.rows), reading.steps, kinds, reading.key, own)

@@ -6,8 +6,10 @@ import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, SourceChip, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { ApproveCard } from "../components/actions";
 import { EffectView, Parts, type Effect, type Part } from "../components/drafts";
-import { show, when } from "../format";
+import { num, show, when } from "../format";
 import { useOnEvents, useSession } from "../state";
+
+const PAGE = 300;  // SHOWN_AT_ONCE on the server
 
 interface Review {
   id: string; kind: "duplicate" | "conflict" | "extraction" | "agent_proposal" | "action_run" | "definition"; status: string; title: string; created_at: string;
@@ -156,25 +158,31 @@ export function Reviews() {
   const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer", canEdit = role !== "viewer";
   const [status, setStatus] = useState<"open" | "all">("open");
   const [kind, setKind] = useState<"all" | "duplicate" | "conflict" | "extraction" | "approval" | "definition">("all");
-  const state = useApi<{ items: Review[] }>(`/workspaces/${ws}/reviews?status=${status}`, [ws, status]);
+  const [skip, setSkip] = useState(0);
+  const state = useApi<{ items: Review[]; more: boolean; counts: Record<string, number> }>(`/workspaces/${ws}/reviews?status=${status}${kind === "all" ? "" : `&kind=${kind}`}${skip ? `&skip=${skip}` : ""}`, [ws]);
+  const duplicates = state.data?.counts.duplicate ?? 0;
   useOnEvents(state.reload, 1500);
 
   return (
     <>
       <PageHead title="Review queue" sub="Decisions DataGram will not make on its own: requested changes, possible duplicates, conflicting values and files that need a person to check." />
       <div className="row between wrap" style={{ marginBottom: 4 }}>
-        <Tabs label="Review kind" value={kind} onChange={setKind} tabs={[
+        <Tabs label="Review kind" value={kind} onChange={(k) => { setKind(k); setSkip(0); }} tabs={[
           { id: "all", label: "All" }, { id: "approval", label: "Approvals" }, { id: "definition", label: "Definitions" }, { id: "duplicate", label: "Duplicates" }, { id: "conflict", label: "Conflicts" }, { id: "extraction", label: "Extraction issues" },
         ]} />
         <div className="seg" role="group" aria-label="Status">
-          <button aria-pressed={status === "open"} onClick={() => setStatus("open")}>Open</button>
-          <button aria-pressed={status === "all"} onClick={() => setStatus("all")}>All</button>
+          <button aria-pressed={status === "open"} onClick={() => { setStatus("open"); setSkip(0); }}>Open</button>
+          <button aria-pressed={status === "all"} onClick={() => { setStatus("all"); setSkip(0); }}>All</button>
         </div>
       </div>
+      {status === "open" && kind === "duplicate" && duplicates > 20 && role === "owner" && (
+        <p className="small muted">{num(duplicates)} possible duplicates, the most certain ones first. You can merge all that are nearly certain at once: <Link to={`/w/${ws}/ontology`}>Ontology</Link>, on their type, Finding duplicates.</p>
+      )}
       <Async state={state}>
-        {(d) => {
-          const items = d.items.filter((r) => kind === "all" || r.kind === kind || (kind === "approval" && (r.kind === "agent_proposal" || r.kind === "action_run")));
-          if (!items.length) return <div className="panel"><Empty title={status === "open" ? "Nothing waiting for a decision" : "No review tasks yet"}><p>Possible duplicates and conflicting values show up here as files are processed.</p></Empty></div>;
+        {(got) => {
+          // While another kind is fetched, the cards of the one before are still here.
+          const more = got.more, items = got.items.filter((r) => kind === "all" || (kind === "approval" ? r.kind === "agent_proposal" || r.kind === "action_run" : r.kind === kind));
+          if (!items.length && !skip && !more && !state.loading) return <div className="panel"><Empty title={status === "open" ? "Nothing waiting for a decision" : "No review tasks yet"}><p>Possible duplicates and conflicting values show up here as files are processed.</p></Empty></div>;
           return (
             <div className="stack">
               {items.map((r) => (
@@ -196,6 +204,14 @@ export function Reviews() {
                   </div>
                 </section>
               ))}
+              {!items.length && !state.loading && <p className="small muted">Nothing on this page is for you to see.{more && " There is more after it."}</p>}
+              {(more || skip > 0) && (
+                <div className="row">
+                  <button className="btn" disabled={!skip || state.loading} onClick={() => { setSkip(Math.max(0, skip - PAGE)); scrollTo(0, 0); }}>Earlier</button>
+                  <button className="btn" disabled={!more || state.loading} onClick={() => { setSkip(skip + PAGE); scrollTo(0, 0); }}>More</button>
+                  <span className="small muted">From number {num(skip + 1)}</span>
+                </div>
+              )}
             </div>
           );
         }}

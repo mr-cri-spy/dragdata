@@ -20,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 42
+SCHEMA_VERSION = 43
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -791,6 +791,20 @@ matching = sa.Table(  # how duplicates of one type are found, see ``matching``
     sa.Column("looked", sa.JSON),  # what the last time found
     sa.Column("updated_by", sa.String(320), nullable=False), _ts("updated_at"))
 
+merge_runs = sa.Table(  # many duplicates of one type merged at once, see ``merging``
+    "ontology_merge_runs", metadata, _id(), _ws(),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("status", sa.String(20), nullable=False, index=True),  # merging | merged | undoing | undone | stopped
+    sa.Column("counts", sa.JSON, nullable=False),  # how far it is
+    sa.Column("created_by", sa.String(320), nullable=False), sa.Column("actor", sa.String(40), nullable=False),
+    _ts("created_at"), _ts("finished_at", True))
+
+merge_run_pairs = sa.Table(  # what one of them merged, in this order
+    "ontology_merge_run_pairs", metadata, sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("run_id", sa.String(40), sa.ForeignKey("ontology_merge_runs.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("merge_id", sa.String(40), sa.ForeignKey("entity_merges.id", ondelete="CASCADE"), nullable=False, index=True))
+
 detailed_links = sa.Table(  # a link read through the records in between, see ``detailed_links``
     "ontology_detailed_links", metadata, _id(), _ws(),
     sa.Column("name", sa.String(80), nullable=False),
@@ -1140,6 +1154,7 @@ sa.Index("ix_records_ds_row", records.c.dataset_id, records.c.row_number)
 sa.Index("ix_assert_obj_prop", assertions.c.object_id, assertions.c.property)
 # Deleting a row looks for the values read from it. Without this, deleting a file took 27 s for 12,000 rows.
 assert_record = sa.Index("ix_assert_record", assertions.c.record_id)
+merge_survivor = sa.Index("ix_merges_survivor", merges.c.survivor_id)  # what a record took in is asked whenever it is worked out
 sa.Index("ix_objects_title", objects.c.workspace_id, objects.c.title)
 sa.Index("ix_events_ws_id", job_events.c.workspace_id, job_events.c.id)
 
@@ -1198,12 +1213,13 @@ COVERED = ("ix_source_assertions_object_id", "ix_extracted_records_dataset_id")
 
 
 def migrate(engine: Engine) -> None:
-    """Create tables (and one index) that do not exist, drop indexes that others cover, and record the schema version (idempotent)."""
+    """Create tables (and two indexes) that do not exist, drop indexes that others cover, and record the schema version (idempotent)."""
     with engine.begin() as conn:
         if conn.dialect.name == "postgresql":  # the web service and the worker can start together
             conn.execute(sa.text("SELECT pg_advisory_xact_lock(7265198)"))
         metadata.create_all(conn)
         assert_record.create(conn, checkfirst=True)  # added later, and create_all leaves existing tables alone
+        merge_survivor.create(conn, checkfirst=True)
         for name in COVERED:
             conn.exec_driver_sql(f"DROP INDEX IF EXISTS {name}")
         have = conn.execute(sa.select(schema_migrations.c.version)).scalars().all()
