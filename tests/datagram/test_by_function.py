@@ -369,6 +369,28 @@ def test_it_looks_again_after_taking_the_locks(w, monkeypatch):
     assert len(runs) == 2 and _paid(w) == [0, 0, 0, 0]
 
 
+def test_a_value_names_the_types_that_only_its_second_run_looked_at(w, monkeypatch):
+    """What a label closes must not go to a model by way of a value that was worked out again."""
+    _code(w, OWES)
+    _save_owes(w)
+    real, seen, worlds = BF._work, [], []
+
+    def work(*a):
+        world, v = real(*a)
+        worlds.append(world)
+        if len(worlds) == 2:
+            world.sources.add("only_then")
+        return world, v
+
+    def value(*a, real=BF.value):
+        seen.append(real(*a))
+        return seen[-1]
+    monkeypatch.setattr(BF, "_work", work)
+    monkeypatch.setattr(BF, "value", value)
+    _run(w)
+    assert len(worlds) == 2 and "only_then" in seen[0][2]
+
+
 def test_it_holds_the_links_it_went_over(w, monkeypatch):
     """Nobody can remove one of them between the plan and the edits, also not when a lookup has read it."""
     from dragdata.datagram import db as T

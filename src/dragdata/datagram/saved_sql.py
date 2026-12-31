@@ -297,7 +297,7 @@ def types(box: Q.Sandbox, reads: dict[str, set[str]]) -> set[str | None]:
         if (about := box.known[name].about) is None:
             out.add(None)
             continue
-        out |= set(about.maps) | {tid for c in box.known[name].columns if c.prop and c.name in columns for tid, _ in about.linked_behind(c.prop)}
+        out |= set(about.maps) | {tid for c in box.known[name].columns if c.prop and c.name in columns for tid in about.linked_types(c.prop)}
     return out
 
 

@@ -8,6 +8,7 @@ import pytest
 from dragdata.datagram import saved_sql as SQ
 from dragdata.datagram import sql as Q
 from dragdata.datagram.mcp_server import DataGramMCP, ToolError
+from dragdata.datagram.visibility import EVERYTHING
 
 from .conftest import H
 from .test_sql import _ask, _rows, w  # noqa: F401
@@ -219,3 +220,15 @@ def test_a_running_total_can_be_saved(w):  # noqa: F811
     first = w.call("POST", f"sql/saved/{made['id']}/run", {"inputs": {"by": 2}})
     whole = w.call("POST", f"sql/saved/{made['id']}/run", {"inputs": {}})
     assert first["columns"] == ["sum(amount) OVER (ORDER BY invoiceId) / :by"] and first["rows"][0][0] * 2 == whole["rows"][0][0]
+
+
+def test_an_answer_names_the_types_it_only_counts(w):  # noqa: F811
+    """So that a count of closed records does not go to a model."""
+    w.call("PUT", f"ontology/types/{w.cust}/formulas", {"name": "bills", "formula": "count(Invoice)"})
+
+    def types(query):
+        with w.dg.rt.engine.connect() as conn, Q.Question(conn, w.ws, query, EVERYTHING, {}, 5) as q:
+            q.answer(rows=1)
+            return SQ.types(q, q.used)
+    assert types("SELECT bills FROM Customer") == {w.cust, w.inv}
+    assert types("SELECT name FROM Customer") == {w.cust}

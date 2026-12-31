@@ -545,6 +545,7 @@ def value(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, g
         if now != v or _reaches_more(again, world):
             raise LinkedError(MOVED, 409)
         world.behind |= again.behind
+        world.sources |= again.sources
     return CF.plain(v), sorted(world.behind), world.told_by()
 
 
