@@ -25,7 +25,7 @@ export interface Step {
   how?: string; of?: string; to?: string; part?: string | null;
   start?: Val; then?: { op: string; value: Val }[]; decimals?: number | null;
   text?: string; cases?: { when: Tests; value: Val }[]; otherwise?: Val | Step[] | null;
-  question?: string; gives?: Gives; hand?: Handed[]; reads?: Readable[]; calls?: string[]; system?: string; function?: string; values?: Val[]; set?: SetTo[]; steps?: Step[]; when?: Tests;
+  question?: string; gives?: Gives; hand?: Handed[]; reads?: Readable[]; calls?: string[]; does?: string[]; system?: string; function?: string; values?: Val[]; set?: SetTo[]; steps?: Step[]; when?: Tests;
 }
 interface StepInput { name: string; kind?: Form | null; type?: string | null; many?: boolean; blank?: boolean }
 interface Out { kind?: Form | null; type?: string | null; many?: boolean; value?: Val | null }
@@ -38,8 +38,8 @@ interface System { name: string; use: string; gaps: string[] }
 // --------------------------------------------------------------------------- what a name stands for
 /** What a step can read: a value, one record or a list of them, or what a model or another system answered. */
 interface Known { name: string; is: "value" | "values" | "record" | "records" | "answer" | "answers"; type?: string | null; parts?: string[] }
-interface World { types: ObjectType[]; links: LinkType[]; functions: CodeFunction[]; systems: System[]; seen: Ran["seen"] }
-const Around = createContext<World>({ types: [], links: [], functions: [], systems: [], seen: [] });
+interface World { types: ObjectType[]; links: LinkType[]; functions: CodeFunction[]; systems: System[]; seen: Ran["seen"]; changing: boolean }
+const Around = createContext<World>({ types: [], links: [], functions: [], systems: [], seen: [], changing: false });
 const same = (a?: string | null, b?: string | null) => !!a && a.toLowerCase() === (b ?? "").toLowerCase();
 const propertiesOf = (w: World, type?: string | null) => w.types.find((t) => same(t.name, type))?.properties.map((p) => p.name) ?? [];
 /** The ends of the links of a type. The other type says which link it is, unless there are two to the same one. */
@@ -240,13 +240,14 @@ function Reads({ of, set }: { of: Readable[]; set: (v: Readable[]) => void }) {
   </div>;
 }
 
-/** The functions that a model may call by itself: those that work on values alone. */
-function Calls({ of, set }: { of: string[]; set: (v: string[]) => void }) {
-  const w = useContext(Around), can = w.functions.filter((f) => f.gives && !f.on_records && !f.problem);
+/** The functions that a model may use by itself: those that work on values alone, or those whose changes it may ask for. */
+function Calls({ of, set, changing }: { of: string[]; set: (v: string[]) => void; changing?: boolean }) {
+  const w = useContext(Around), can = w.functions.filter((f) => !f.problem && (changing ? f.gives === "changes" && !f.asks?.length && !f.asks_model : f.gives && !f.on_records));
   const [open, setOpen] = useState(of.length > 0);
   if (!can.length && !of.length) return null;
-  if (!open) return <Add onClick={() => setOpen(true)}>Let it use a function</Add>;
-  return <div className="row wrap" role="group" aria-label="Functions that it can use" style={{ gap: 10, borderLeft: "2px solid var(--line)", paddingLeft: 10 }}>
+  if (!open) return <Add onClick={() => setOpen(true)}>{changing ? "Let it ask for changes" : "Let it use a function"}</Add>;
+  return <div className="row wrap" role="group" aria-label={changing ? "Functions whose changes it can ask for" : "Functions that it can use"} style={{ gap: 10, borderLeft: "2px solid var(--line)", paddingLeft: 10 }}>
+    <span className="small muted">{changing ? "It may ask for the changes of" : "It may use"}</span>
     {[...new Set([...can.map((f) => f.name), ...of])].map((name) => <label key={name} className="check small" title={can.find((f) => f.name === name)?.about}><input type="checkbox" checked={of.includes(name)}
       disabled={!of.includes(name) && of.length >= 5} onChange={(e) => set(e.target.checked ? [...of, name] : of.filter((x) => x !== name))} />{name}</label>)}
   </div>;
@@ -367,8 +368,8 @@ function Fields({ s, set, known, at, deep }: { s: Step; set: (s: Step) => void; 
     <Line><Says>Otherwise</Says>{s.otherwise && !Array.isArray(s.otherwise) ? <><Pick label="Otherwise" v={s.otherwise} known={known} set={(otherwise) => patch({ otherwise })} /><Remove label="Remove the value for otherwise" onClick={() => patch({ otherwise: null })} /></> : <><Says>blank</Says><Add onClick={() => patch({ otherwise: {} })}>Give a value</Add></>}</Line>{into}</>;
   if (s.do === "ask_model") return <><textarea className="input" rows={2} maxLength={1000} aria-label="The question" placeholder="What does the customer want?" value={s.question ?? ""} onChange={(e) => patch({ question: e.target.value })} />
     <Says>It reads</Says><Hand none={!!s.reads?.length} of={s.hand ?? []} known={known} set={(hand) => patch({ hand })} />
-    <Reads of={s.reads ?? []} set={(reads) => patch({ reads })} /><Calls of={s.calls ?? []} set={(calls) => patch({ calls })} /><Says>It answers with</Says><GivesField v={s.gives ?? "text"} set={(gives) => patch({ gives })} />
-    <p className="xs muted">{s.reads?.length ? "It searches these records by itself and sees only what is ticked. " : ""}{s.calls?.length ? "It calls these functions with values that it chooses. " : ""}{s.reads?.length || s.calls?.length ? "It can take up to 12 steps. " : ""}What it reads goes to the model that an owner allowed under Administration. It can be wrong, so let a person approve what matters.</p>{into}</>;
+    <Reads of={s.reads ?? []} set={(reads) => patch({ reads })} /><Calls of={s.calls ?? []} set={(calls) => patch({ calls })} />{w.changing || s.does?.length ? <Calls changing of={s.does ?? []} set={(does) => patch({ does })} /> : null}<Says>It answers with</Says><GivesField v={s.gives ?? "text"} set={(gives) => patch({ gives })} />
+    <p className="xs muted">{s.reads?.length ? "It searches these records by itself and sees only what is ticked. " : ""}{s.calls?.length ? "It calls these functions with values that it chooses. " : ""}{s.does?.length ? "What it asks for joins the list of changes that a person sees first. " : ""}{s.reads?.length || s.calls?.length || s.does?.length ? "It can take up to 12 steps. " : ""}What it reads goes to the model that an owner allowed under Administration. It can be wrong, so let a person approve what matters.</p>{into}</>;
   if (s.do === "ask_system") return <>{w.systems.length === 0 ? <p className="small muted">An owner adds a system under Integrations first.</p> : <Line><Choice label="Which system" value={s.system} options={w.systems.map((x) => x.name)} set={(system) => patch({ system, hand: (w.systems.find((x) => x.name === system)?.gaps ?? []).map((name) => ({ name, value: {} })) })} /></Line>}
     {(s.hand?.length ?? 0) > 0 && <Hand fixed of={s.hand ?? []} known={known} set={(hand) => patch({ hand })} />}{into}</>;
   if (s.do === "call") { const f = w.functions.find((x) => x.name === s.function); return <>
@@ -468,7 +469,7 @@ export function EditSteps({ ws, old, onClose, onSaved, onCode }: { ws: string; o
     return () => { current = false; clearTimeout(timer); };
   }, [ws, lack, body, examples, asked]);
   const fresh = !lack && result?.of === asked ? result : null;
-  const world: World = { types: (ontology.data?.object_types ?? []).filter((t) => t.status !== "rejected"), links: ontology.data?.link_types ?? [], functions: (functions.data?.items ?? []).filter((f) => f.name !== d.name), systems: systems.data?.items ?? [], seen: ran?.of === body ? ran.d.seen : [] };
+  const world: World = { types: (ontology.data?.object_types ?? []).filter((t) => t.status !== "rejected"), links: ontology.data?.link_types ?? [], functions: (functions.data?.items ?? []).filter((f) => f.name !== d.name), systems: systems.data?.items ?? [], seen: ran?.of === body ? ran.d.seen : [], changing: !d.gives.value };
   const start = d.inputs.map((i): Known => ({ name: i.name, is: i.type ? "record" : i.many ? "values" : "value", type: i.type }));
   const known = scopes(world, d.steps, start), taken = every(d);
   const rename = (was: string, now: string) => {
