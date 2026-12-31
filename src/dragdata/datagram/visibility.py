@@ -390,10 +390,10 @@ CLEARED = {
 
 # Only owners reach these, and they show no property value that a label keeps from them. An owner whom a label keeps out needs them to run the workspace.
 FOR_OWNERS = {
-    *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/work", "/ontology/types/{tid}/values", "/ontology/types/{tid}/matching", "/webhooks", "/agent-tokens", "/web-pages", "/library", "/library/{language}", "/packages", "/packages/{package}/versions/{number}/{language}", "/files/{fid}/impact")),
+    *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/work", "/ontology/types/{tid}/values", "/ontology/types/{tid}/matching", "/ontology/types/{tid}/duplicates", "/webhooks", "/agent-tokens", "/web-pages", "/library", "/library/{language}", "/packages", "/packages/{package}/versions/{number}/{language}", "/files/{fid}/impact")),
     *(("PUT", _WS + p) for p in ("/directory", "/groups", "/labels", "/work", "/work/rule", "/web-pages/{pid}", "/members/{uid}/limit", "/ontology/types/{tid}/visibility", "/ontology/types/{tid}/matching", "/assistant/key")),
     *(("POST", _WS + p) for p in ("/members", "/webhooks", "/webhooks/{wid}/test", "/webhook-deliveries/{mid}/retry", "/agent-tokens", "/web-pages", "/packages", "/packages/{package}/versions",
-                                  "/files/{fid}/load-anyway", "/ontology/types/{tid}/rename-property")),
+                                  "/files/{fid}/load-anyway", "/ontology/types/{tid}/duplicates", "/ontology/types/{tid}/duplicates/{mrid}/undo", "/ontology/types/{tid}/rename-property")),
     *(("DELETE", _WS + p) for p in ("", "/members/{uid}", "/groups/{gid}", "/labels/{lid}", "/work/{kid}", "/webhooks/{wid}", "/agent-tokens/{tid}", "/web-pages/{pid}", "/files/{fid}", "/packages/{package}/versions/{number}",
                                     "/action-types/{aid}", "/assistant/key")),
     ("PATCH", _WS),

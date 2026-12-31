@@ -31,7 +31,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import attached, attached_text, code_functions, detailed_links, file_checks, folders, formulas, impact, knowledge, labels, link_limits, linked, matching, own_pages, row_limits, shared_properties, working
+from . import attached, attached_text, code_functions, detailed_links, file_checks, folders, formulas, impact, knowledge, labels, link_limits, linked, matching, merging, own_pages, row_limits, shared_properties, working
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -119,6 +119,7 @@ class MemberLimitBody(BaseModel):
 
 
 log = logging.getLogger("dragdata.datagram")
+SHOWN_AT_ONCE = 300  # review tasks on a page
 NOT_KEPT = "The file of this old version was not kept. What it said is still in the history of the records"
 
 
@@ -1622,6 +1623,30 @@ def build_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "ontology.matching_set", tid, {"ask": body.ask, "learn": body.learn})
         return {"ok": True}
 
+    @router.get("/workspaces/{ws}/ontology/types/{tid}/duplicates")
+    def many_duplicates(ws: str, tid: str, at_least: float = Query(0.99, ge=0.9, le=1), alike: bool = True, user: dict = Depends(current_user)) -> dict:
+        """How many open suggestions are this certain, some of them, and what was merged like this before."""
+        with engine.connect() as conn, P.answering():
+            ws_guard(conn, ws, user, "owner")
+            return merging.shown(conn, ws, tid, merging.Many(at_least=at_least, alike=alike), user)
+
+    @router.post("/workspaces/{ws}/ontology/types/{tid}/duplicates")
+    def merge_many(ws: str, tid: str, body: merging.Many, user: dict = Depends(current_user)) -> dict:
+        """Merge all pairs that are this certain, in the background."""
+        with engine.begin() as conn, P.answering():
+            ws_guard(conn, ws, user, "owner")
+            run = merging.start(conn, ws, tid, body, user)
+            audit(conn, ws, user, "review.merge_many", tid, {**body.model_dump(), **run})
+        return run
+
+    @router.post("/workspaces/{ws}/ontology/types/{tid}/duplicates/{mrid}/undo")
+    def unmerge_many(ws: str, tid: str, mrid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn, P.answering():
+            ws_guard(conn, ws, user, "owner")
+            merging.take_back(conn, ws, tid, mrid, user)
+            audit(conn, ws, user, "review.unmerge_many", tid, {"id": mrid})
+        return {"ok": True}
+
     @router.put("/workspaces/{ws}/ontology/links/{lid}/limit")
     def limit_link(ws: str, lid: str, body: P.LinkLimitBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Say that a record may have only one link of this type, at either end or both."""
@@ -2022,7 +2047,7 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.connect() as conn:
             ws_guard(conn, ws, user)
             rows = conn.execute(sa.select(T.merges).where(T.merges.c.workspace_id == ws)
-                                .order_by(T.merges.c.created_at.desc())).mappings().all()
+                                .order_by(T.merges.c.created_at.desc()).limit(1000)).mappings().all()
         return {"items": [{k: v for k, v in dict(r).items() if k != "undo"} for r in rows]}
 
     @router.get("/workspaces/{ws}/graph")
@@ -2084,14 +2109,26 @@ def build_router(rt: Runtime) -> APIRouter:
 
     # ---------------------------------------------------------------- review queue
     @router.get("/workspaces/{ws}/reviews")
-    def reviews(ws: str, status: str = "open", user: dict = Depends(current_user)) -> dict:
+    def reviews(ws: str, status: str = "open", kind: str = Query("", max_length=30), skip: int = Query(0, ge=0, le=1_000_000),
+                user: dict = Depends(current_user)) -> dict:
+        """What waits for a decision, the newest first and duplicates last. Of ``duplicate`` alone, the most certain ones first. ``more`` says that there are others after these."""
         with engine.connect() as conn:
             role = ws_guard(conn, ws, user)
             view = View.load(conn, ws, role, user["id"])
-            q = sa.select(T.review_tasks).where(T.review_tasks.c.workspace_id == ws, T.review_tasks.c.status.notin_(T.UNSUBMITTED))
-            if status != "all":
-                q = q.where(T.review_tasks.c.status == status)
-            rows = view.tasks(conn, conn.execute(q.order_by(T.review_tasks.c.created_at.desc()).limit(300)).mappings().all())
+            t = T.review_tasks.c
+            these = [t.workspace_id == ws, t.status.notin_(T.UNSUBMITTED), *([t.status == status] if status != "all" else [])]
+            q = sa.select(T.review_tasks).where(*these)
+            counts = {} if view else dict(conn.execute(sa.select(t.kind, sa.func.count()).where(*these).group_by(t.kind)).all())
+            if kind:
+                q = q.where(t.kind.in_(("agent_proposal", "action_run")) if kind == "approval" else t.kind == kind)
+            # A long list can bring a hundred thousand possible duplicates, and they must not keep the rest from being seen.
+            first = [t.payload["score"].as_float().desc()] if kind == "duplicate" else [sa.case((t.kind == "duplicate", 1), else_=0)]
+            asked = conn.execute(q.order_by(*first, t.created_at.desc(), t.id).offset(skip).limit(SHOWN_AT_ONCE)).mappings().all()
+            rows = view.tasks(conn, asked)
+            pairs = [r["payload"] for r in rows if r["kind"] == "duplicate" and r["status"] == "open"]
+            now = merging.stands_for(conn, {i for p in pairs for i in p["object_ids"]})
+            for p in pairs:  # one of them may have been merged into another one since
+                p["object_ids"] = [now[i] for i in p["object_ids"]]
             items = []
             types = G._type_map(conn, ws)
             for r in rows:
@@ -2105,7 +2142,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 if r["kind"] == "action_run":
                     item["names"] = AX.chosen(conn, ws, [r["payload"].get("parameters")])[0]
                 items.append(item)
-        return {"items": items}
+        return {"items": items, "more": len(asked) == SHOWN_AT_ONCE, "counts": counts}
 
     @router.get("/workspaces/{ws}/reviews/{rid}/effect")
     def review_effect(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
@@ -2125,16 +2162,17 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(409, "This task is already resolved")
             result: dict = {"decision": body.decision, "note": body.note}
             if body.decision == "approve" and r["kind"] == "duplicate":
-                a, b = r["payload"]["object_ids"]
-                survivor = body.survivor_id or a
+                now = merging.stands_for(conn, r["payload"]["object_ids"])
+                a, b = now.values()
+                survivor = now.get(body.survivor_id or a, body.survivor_id or a)
                 if survivor not in (a, b):
                     raise HTTPException(422, "Survivor must be one of the two objects")
-                other = b if survivor == a else a
                 matching.decided(conn, ws, a)
-                try:
-                    result["merge"] = G.merge_objects(conn, ws, survivor, other, user["id"], rid)
-                except (LookupError, ValueError) as exc:
-                    raise HTTPException(409, str(exc)) from exc
+                if a != b:  # else other decisions made them one already
+                    try:
+                        result["merge"] = G.merge_objects(conn, ws, survivor, b if survivor == a else a, user["id"], rid)
+                    except (LookupError, ValueError) as exc:
+                        raise HTTPException(409, str(exc)) from exc
             elif body.decision == "approve" and r["kind"] == "conflict":
                 values = r["payload"]["values"]
                 if body.value_index is None or not 0 <= body.value_index < len(values):

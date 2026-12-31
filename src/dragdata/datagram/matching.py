@@ -92,9 +92,9 @@ def _evidence(score: float) -> float:
 
 
 def _about(ws: str, tid: str) -> list[Any]:
-    """The conditions on review tasks that somebody decided about, for pairs of one type."""
+    """The conditions on review tasks that somebody decided about, for pairs of one type. Not those merged with many others (see ``merging``)."""
     r, o = T.review_tasks.c, T.objects.c
-    return [r.workspace_id == ws, r.kind == "duplicate", r.status.in_(("approved", "rejected")),
+    return [r.workspace_id == ws, r.kind == "duplicate", r.status.in_(("approved", "rejected")), sa.func.coalesce(r.resolution["together"].as_string(), "") == "",
             sa.exists().where(o.id == r.payload[("object_ids", 0)].as_string(), o.object_type_id == tid).correlate(T.review_tasks)]
 
 

@@ -921,20 +921,24 @@ def revive(conn: Connection, ids: set[str]) -> None:
 
 
 def what_counts(conn: Connection, ws: str, said: sa.Select, ids: Sequence[str], identity: dict[str, set[str]],
-                dated: bool | None = None) -> tuple[list, set[str]]:
-    """The values that count for these records now, the one to show last, and the ids of those that came with a merge."""
+                dated: bool | None = None) -> tuple[list, set[str], set[str]]:
+    """The values that count for these records now, the one to show last, the ids of those that came with a merge, and of those
+    among them that came with one of many."""
     rows = conn.execute(said.where(T.assertions.c.object_id.in_(ids), T.assertions.c.active.is_(True))
                         .order_by(T.assertions.c.created_at, T.assertions.c.id)).mappings().all()
     # Values that arrived through a person's merge decision are history for the survivor: its own
     # sources keep the displayed value, and identity aliases (key, title) are not raised as conflicts.
     merged_in: set[str] = set()
+    quiet: set[str] = set()  # came with one of many merges, where a value that differs is no question either
     for undo in conn.execute(sa.select(T.merges.c.undo).where(T.merges.c.survivor_id.in_(ids),
                                                               T.merges.c.undone_at.is_(None))).scalars():
         merged_in.update((undo or {}).get("assertions", []))
+        if (undo or {}).get("quiet"):
+            quiet.update(undo["assertions"])
     rows = sorted(rows, key=lambda r: r["id"] not in merged_in)
     if V.in_use(conn, ws) if dated is None else dated:
         rows = V.true_rows(conn, rows, identity, V.today())
-    return rows, merged_in
+    return rows, merged_in, quiet
 
 
 def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: str | None, reason: str,
@@ -967,7 +971,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     for i in range(0, len(ids), 300):
         chunk = ids[i:i + 300]
         objs = {r.id: r for r in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(chunk)))}
-        rows, merged_in = what_counts(conn, ws, said, chunk, {o.id: {"name", *(p for p in type_props.get(o.object_type_id, ()) if p)}
+        rows, merged_in, quiet = what_counts(conn, ws, said, chunk, {o.id: {"name", *(p for p in type_props.get(o.object_type_id, ()) if p)}
                                                               for o in objs.values()}, dated)
         by_obj: dict[str, list] = defaultdict(list)
         for r in rows:
@@ -1006,9 +1010,9 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             identity = {"name", *(p for p in tprops if p)}
             conflicts = []
             for prop, variants in values.items():
-                if prop in identity and merged_in:
+                if aside := merged_in if prop in identity else quiet:
                     variants = {v: s for v, s in variants.items()
-                                if not all(x["assertion_id"] in merged_in for x in s)}
+                                if not all(x["assertion_id"] in aside for x in s)}
                 if len(variants) > 1:
                     conflicts.append({"property": prop, "values": [
                         {"value": json.loads(v), "sources": [{**x, "location": json.loads(x["location"])} for x in srcs[:5]]}

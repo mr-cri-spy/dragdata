@@ -16,7 +16,7 @@ from sqlalchemy.engine import Connection
 from . import db as T
 from . import link_history
 from . import valid_time as V
-from .pipeline import _h, jsonable, recompute_objects
+from .pipeline import _h, jsonable, mark_of, recompute_objects
 from .row_limits import Rows
 from .visibility import View
 
@@ -392,7 +392,9 @@ def lineage(conn: Connection, ws: str, oid: str, prop: str | None, view: View) -
 # ---------------------------------------------------------------------------
 
 def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: str,
-                  review_task_id: str | None = None) -> dict:
+                  review_task_id: str | None = None, together: bool = False) -> dict:
+    """Merge the second object into the first. ``together`` is for one of many (see ``merging``): the caller works the survivors
+    out once at the end, and where the other one says something else, that is no question for a person."""
     if survivor == merged:
         raise ValueError("Cannot merge an object into itself")
     a = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == survivor)).first()
@@ -431,14 +433,16 @@ def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: 
     mid = T.new_id("mrg")
     conn.execute(T.merges.insert().values(
         id=mid, workspace_id=ws, survivor_id=survivor, merged_id=merged, actor=actor,
-        undo=jsonable({"assertions": moved_assertions, "moved_links": moved_links, "disabled_links": disabled_links}),
+        undo=jsonable({"assertions": moved_assertions, "moved_links": moved_links, "disabled_links": disabled_links, **({"quiet": True} if together else {})}),
         review_task_id=review_task_id, created_at=T.now()))
-    recompute_objects(conn, ws, {survivor}, None, f"merged {b.title} into {a.title}")
+    if not together:
+        recompute_objects(conn, ws, {survivor}, None, f"merged {b.title} into {a.title}")
     return {"merge_id": mid, "survivor": survivor, "merged": merged, "moved_links": len(moved_links),
             "moved_assertions": len(moved_assertions)}
 
 
-def undo_merge(conn: Connection, ws: str, merge_id: str) -> dict:
+def undo_merge(conn: Connection, ws: str, merge_id: str, together: bool = False) -> dict:
+    """``together`` is for one of many: the caller works both objects out at the end, and ``gone`` says that the survivor had left."""
     m = conn.execute(sa.select(T.merges).where(T.merges.c.workspace_id == ws, T.merges.c.id == merge_id)).first()
     if m is None:
         raise LookupError("Merge not found")
@@ -463,13 +467,13 @@ def undo_merge(conn: Connection, ws: str, merge_id: str) -> dict:
     gone = conn.execute(sa.select(T.objects.c.status).where(T.objects.c.id == m.survivor_id)).scalar() == "retired"
     # The duplicate question is open again, so it goes back to the queue (also for merges made
     # from the object page rather than from the review).
-    pair = {m.survivor_id, m.merged_id}
-    for task in conn.execute(sa.select(T.review_tasks.c.id, T.review_tasks.c.payload).where(
-            T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "duplicate",
-            T.review_tasks.c.status != "open")).all():
-        if task.id == m.review_task_id or set((task.payload or {}).get("object_ids") or []) == pair:
-            conn.execute(T.review_tasks.update().where(T.review_tasks.c.id == task.id)
-                         .values(status="open", resolved_at=None, resolution=None))
+    r = T.review_tasks.c
+    conn.execute(T.review_tasks.update().where(
+        r.workspace_id == ws, r.kind == "duplicate", r.status != "open",
+        sa.or_(r.id == m.review_task_id, r.fingerprint == mark_of(*sorted((m.survivor_id, m.merged_id))))).values(
+        status="open", resolved_at=None, resolution=None))
+    if together:
+        return {"merge_id": merge_id, "restored": m.merged_id, "survivor": m.survivor_id, "gone": gone}
     recompute_objects(conn, ws, {m.survivor_id, m.merged_id}, None, "merge undone", {m.merged_id} if gone else None)
     return {"merge_id": merge_id, "restored": m.merged_id}
 
