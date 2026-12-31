@@ -192,6 +192,64 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
     return {}
 
 
+def tells_apart(p: dict) -> bool:
+    """Whether a column, by its profile, can identify the rows of its table."""
+    return bool(p["count"]) and p["null_rate"] <= 0.05 and p["uniqueness"] >= 0.98
+
+
+def choose_key(conn: Connection, ws: str, type_id: str, name: str, user: dict) -> list[dict]:
+    """Say what identifies the records of a type whose files had no key that DataGram could tell. Returns those files.
+
+    The records that are here were known by all they say. Once their files are read again they are known by this property,
+    and the old ones step back. What a person did to one of them would be left behind with it, so then it is refused."""
+    _one_at_a_time(conn, ws)
+    t = _type(conn, ws, type_id)
+    if t["origin"] in FIXED:
+        raise ActionError(f"DataGram fills in {t['name']} itself, so what identifies it is fixed", 409)
+    if t["status"] == "rejected":
+        raise ActionError(f"{t['name']} was rejected. Approve it first", 409)
+    if t["key_property"]:
+        raise ActionError(f"Each {t['name']} is identified by its {t['key_property']} already", 409)
+    p = next((p for p in t["properties"] if p["name"] == name), None)
+    if p is None:
+        raise ActionError(f"{t['name']} has no property {name}", 404)
+    _may_see(conn, ws, t, name, user)
+    if View.load(conn, ws).hides(type_id, name):
+        raise ActionError(f"Some people cannot see {name}, so it cannot identify a record")
+    if element(p.get("type")) or fields(p.get("type")) or p.get("type") in NO_NAME:
+        raise ActionError(f"{name} does not hold one plain value, so it cannot identify a record")
+    a, o, m, d, f, lk = T.assertions.c, T.objects.c, T.mappings.c, T.datasets.c, T.files.c, T.links.c
+    ours = sa.select(o.id).where(o.object_type_id == type_id)
+    by_hand = set(conn.execute(sa.select(a.object_id).distinct().where(a.object_id.in_(ours), a.active.is_(True), a.file_id.is_(None))).scalars())
+    by_hand |= set(conn.execute(ours.where(o.status.in_(("merged", "deleted")))).scalars())
+    mine = set(conn.execute(ours).scalars())
+    for link in conn.execute(sa.select(lk.source_id, lk.target_id, lk.status, lk.evidence).where(
+            lk.workspace_id == ws, lk.status != "removed", sa.or_(lk.source_id.in_(ours), lk.target_id.in_(ours)))):
+        if link.status == "cut" or any(not e.get("file_id") for e in link.evidence):
+            by_hand |= {link.source_id, link.target_id} & mine
+    if by_hand:
+        raise ActionError(f"Somebody changed, linked, merged or deleted {_several(len(by_hand), 'record', 'records')} of {t['name']} by hand, and that would be lost "
+                          "when the files are read again", 409)
+    tables: dict[str, Any] = {}
+    fed: dict[str, list[str]] = defaultdict(list)
+    for r in conn.execute(sa.select(d.id, d.name, d.profile, d.file_id, f.filename, m.source_column, m.property_name).select_from(
+            T.datasets.join(T.files, f.id == d.file_id).outerjoin(T.mappings, sa.and_(m.dataset_id == d.id, m.object_type_id == type_id, m.kind == "property"))).where(
+            d.workspace_id == ws, d.object_type_id == type_id, f.deleted_at.is_(None), f.status.not_in(("SUPERSEDED", "DUPLICATE"))).order_by(f.created_at, d.id)):
+        tables[r.id] = r
+        if r.property_name == name:
+            fed[r.id].append(r.source_column)
+    for i, r in tables.items():
+        if not fed[i]:
+            raise ActionError(f"{r.filename} has no column for {name}, so its rows could not be told apart", 409)
+        if not any(tells_apart(r.profile[c]) for c in fed[i]):
+            raise ActionError(f"{name} is empty in some rows of {r.filename}, or the same in several, so it does not identify them", 409)
+    props = [{**x, "identifies": True} if x["name"] == name else x for x in t["properties"]]
+    conn.execute(T.object_types.update().where(T.object_types.c.id == type_id).values(
+        properties=jsonable(props), key_property=name, version=t["version"] + 1, updated_at=T.now()))
+    _record_ontology_change(conn, ws, {"op": "choose_key", "type": t["name"], "property": name}, actor=user["email"])
+    return [{"id": i, "name": n} for i, n in {r.file_id: r.filename for r in tables.values()}.items()]
+
+
 def _name_free(conn: Connection, t: dict, name: str) -> None:
     if any(p["name"].casefold() == name.casefold() for p in t["properties"]):
         raise ActionError(f"{t['name']} already has a property {name}", 409)
@@ -398,7 +456,7 @@ class Said:
             concept[r.id], target_keys[r.concept] = r.concept, r.key_property
             self.names[r.concept] = current_names(r.properties)
             self.kinds[r.concept] = {p["name"]: p["type"] for p in r.properties if p.get("declared")}
-            if r.origin == ORIGIN and r.key_property:
+            if r.key_property and (r.origin == ORIGIN or any(p.get("identifies") and p["name"] == r.key_property for p in r.properties)):
                 self.keys[r.concept] = r.key_property
         for link in conn.execute(sa.select(lk.id, lk.source_type_id, lk.target_type_id, lk.via_property).where(
                 lk.workspace_id == ws, lk.status != "rejected", lk.via_property.startswith(COLUMN, autoescape=True))):
@@ -438,8 +496,7 @@ class Said:
         concept = self.concept_of(t.name)
         if (key := self.keys.get(concept)) is None:
             return None
-        return next((c for c in t.columns if self.names[concept].get(property_name(c), property_name(c)) == key and profiles[c]["count"]
-                     and profiles[c]["null_rate"] <= 0.05 and profiles[c]["uniqueness"] >= 0.98), None)
+        return next((c for c in t.columns if self.names[concept].get(property_name(c), property_name(c)) == key and tells_apart(profiles[c])), None)
 
     def follow(self, plan: TablePlan, profiles: dict[str, dict], plain: set[str]) -> None:
         """Change how a table is read to what was said by hand."""

@@ -15,7 +15,7 @@ import { DraftButton } from "../components/drafts";
 import { UsageModal } from "../components/impact";
 import { SharedPropertiesPanel, type SharedProperty } from "../components/shared";
 import { MatchingForm } from "../components/matching";
-import { DeleteLink, DeleteType, FIXED, NewLink, NewType, PropertyForm } from "../components/modelling";
+import { ChooseKey, DeleteLink, DeleteType, FIXED, NewLink, NewType, PropertyForm } from "../components/modelling";
 import { InterfacesPanel, type Interface } from "../components/interfaces";
 import { GroupForm, groupsOf, type InGroup } from "../components/together";
 import { num, stamp } from "../format";
@@ -75,7 +75,7 @@ function TypeCard({ t, shared, functions, ws, folders, editor, isOwner, onChange
         {t.description && <p className="small muted">{t.description}</p>}
         <div className="small"><Place name={t.name} at={t.folder_id} folders={folders} canEdit={editor} fixed={!!draftOf(ws)} onMove={(to) => run(() => post(`/workspaces/${ws}/folders/types`, { object_type_id: t.id, folder_id: to }), `${t.name} moved`).then(() => { folders.reload(); onChanged(); })} /></div>
         <dl className="kv">
-          <dt>Identity key</dt><dd className="mono xs">{t.key_property ?? "none (matched by title)"}</dd>
+          <dt>Identity key</dt><dd>{own && !t.key_property ? <ChooseKey type={t} onChanged={onChanged} /> : <span className="mono xs">{t.key_property ?? "none (matched by title)"}</span>}</dd>
           <dt>Title property</dt>
           <dd>
             {canEdit ? (

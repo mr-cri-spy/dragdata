@@ -64,6 +64,78 @@ class Work:
         return {n["key"] for n in self.call("GET", "graph")["nodes"]}
 
 
+def _gems(n, more=0, name="csv-gem-{}"):
+    return ("info,name,downloads\n" + "".join(f"A tool,{name.format(i)},{i * 10 + more}\n" for i in range(n))).encode()
+
+
+def _told(w):
+    with w.dg.rt.engine.connect() as conn:
+        found = conn.execute(sa.select(T.datasets.c.quality).where(T.datasets.c.workspace_id == w.ws)).scalars().all()
+    return {q["code"] for one in found for q in one or []}
+
+
+def test_rows_without_an_id_are_followed_by_a_technical_name(w):
+    """As a registry of packages answers. The records stay the same ones when a number in them changes."""
+    sid = w.add(name="Gems")
+    w.pull(_gems(20))
+    first = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert "csv-gem-3" in first.values() and len(first) == 20
+    assert w.again(sid, _gems(21, more=1))["status"] == "loaded"
+    now = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert first.items() <= now.items() and len(now) == 21
+    assert "NO_KEY" not in _told(w)
+
+
+@pytest.mark.parametrize("rows", [_gems(19), _gems(20, name="Asha Rao {}"), _gems(20) + b"Another,csv-gem-3,5\n"])
+def test_other_names_are_no_key_and_a_pull_without_one_says_so(w, rows):
+    w.add(name="Gems")
+    w.pull(rows)
+    assert not w.keys() & {"csv-gem-3", "asha rao 3", "Asha Rao 3"}
+    assert "NO_KEY" in _told(w)
+
+
+def _type_of(w, name):
+    return next(t for t in w.call("GET", "ontology")["object_types"] if t["name"] == name)
+
+
+def _people(n, more=0, extra=b""):
+    return b"team,desk,full,points\n" + b"".join(f"North,Desk {i},Asha Rao {i},{i * 10 + more}\n".encode() for i in range(n)) + extra
+
+
+def test_a_person_says_what_identifies_the_rows(w):
+    """The file is read again, and from then on a row that changes stays the same record."""
+    sid = w.add(name="Guests")
+    w.pull(_people(5))
+    t = _type_of(w, "Guest")
+    assert t["key_property"] is None and "NO_KEY" in _told(w)
+    done = w.call("PATCH", f"ontology/types/{t['id']}", {"key_property": "desk"})
+    assert [f["name"] for f in done["files"]] == ["Guests.csv"]
+    w.call("POST", f"files/{done['files'][0]['id']}/reprocess")
+    w.dg.drain()
+    first = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert len(first) == 5 and not any(k.startswith("row:") for k in first.values()) and "NO_KEY" not in _told(w)
+    assert w.again(sid, _people(6, more=1))["status"] == "loaded"
+    now = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert first.items() <= now.items() and len(now) == 6 == _type_of(w, "Guest")["object_count"]
+    assert "identified by its desk already" in w.call("PATCH", f"ontology/types/{t['id']}", {"key_property": "full"}, 409)["detail"]
+
+
+def test_what_does_not_identify_the_rows_is_refused(w):
+    w.add(name="Guests")
+    w.pull(_people(5, extra=b"North,Desk 1,Ravi,5\n"))
+    t = _type_of(w, "Guest")
+    at = f"ontology/types/{t['id']}"
+    assert "the same in several" in w.call("PATCH", at, {"key_property": "desk"}, 409)["detail"]
+    w.call("PATCH", at, {"key_property": "shoe"}, 404)
+    w.call("PUT", at + "/visibility", {"property": "full", "visible_to": "owner"})
+    assert "Some people cannot see full" in w.call("PATCH", at, {"key_property": "full"}, 422)["detail"]
+    w.call("PUT", at + "/visibility", {"property": "full", "visible_to": "viewer"})
+    one = w.call("GET", "graph")["nodes"][0]["id"]
+    w.call("POST", f"objects/{one}/properties", {"property": "points", "value": 7, "note": "counted again"})
+    assert "changed, linked, merged or deleted 1 record of Guest by hand" in w.call("PATCH", at, {"key_property": "full"}, 409)["detail"]
+    assert _type_of(w, "Guest")["key_property"] is None
+
+
 # --------------------------------------------------------------------------- the schedule and the guards
 def test_a_pull_is_a_file_and_the_next_one_replaces_it(w):
     sid = w.add()

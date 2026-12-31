@@ -23,6 +23,7 @@ from .valid_time import date_columns
 
 TITLE_HINTS = ("name", "fullname", "title", "companyname", "displayname", "label", "productname",
                "customername", "accountname", "description", "subject")
+ENOUGH_NAMES = 20  # rows. In fewer, names without a space can be chance
 
 
 @dataclass
@@ -93,6 +94,17 @@ def _history_key(id_cols: list[str], unique: list[str], concept: str, existing: 
         next((c for c in able if id_concept(c) in existing), None) or next(iter(able), None)
 
 
+def _technical_name(columns: list[str], concept: str, profiles: dict[str, dict], rows: list[dict], never: set[str]) -> str | None:
+    """A column of names such as ``csv-import`` that tell the rows of a table without an ID apart. The names of people and companies do
+    not: two can have the same one, and a longer list of them always holds some with a space."""
+    for c in columns:
+        p = profiles[c]
+        if (norm_name(c) in {"name", "slug", norm_name(concept) + "name"} and c not in never and p["type"] == "text" and p["count"] >= ENOUGH_NAMES
+                and p["nulls"] == 0 and p["uniqueness"] == 1.0 and not any(ch.isspace() for r in rows for ch in str(r.get(c) or "").strip())):
+            return c
+    return None
+
+
 def is_own_key(column: str, table_name: str) -> bool:
     """customer_id in a table of customers: the key by its name, also where it repeats in another file."""
     concept = table_concept(table_name)
@@ -148,6 +160,8 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         p = profiles[first]
         if p["count"] and p["null_rate"] == 0 and p["uniqueness"] == 1.0 and p["type"] in ("integer", "text", "mixed"):
             key, why = first, f"no identifier-named column; '{first}' is complete and unique"
+    if key is None and rows and (name := _technical_name(columns, tconcept, profiles, rows, by_chance | plain)):
+        key, why = name, f"no identifier-named column; '{name}' is complete and unique, and no value holds a space, as in names that programs use"
     concept = concept_of(key) if key and not own_key and not about else tconcept
     if not key:
         why = "no complete, unique identifier: each row becomes its own object identified by its content"

@@ -52,7 +52,7 @@ MOST = 50  # systems in one workspace
 MOST_IN_A_RUN = 10  # questions of one function
 MOST_IN_A_MINUTE = 60  # of one workspace
 AT_ONCE = 4  # of the whole server, as each keeps a connection to the database waiting
-MAX_BYTES, MAX_VALUES, MAX_INSIDE = 256 * 1024, 5_000, 20  # of one answer: its size, the values in it, and how many are one inside the other
+MAX_BYTES, MAX_VALUES, MAX_INSIDE = 1024 * 1024, 5_000, 20  # of one answer: its size, the values in it, and how many are one inside the other
 KEPT_BYTES = 8 * 1024 * 1024  # of all answers that are remembered
 _NAME = r"^[^\x00-\x20\x7f-\uffff]*$"
 _GAP = re.compile(r"\{([a-z][a-z0-9_]{0,39})\}")
@@ -311,11 +311,14 @@ def _read(s: System, body: bytes) -> Any:
         left[0] -= 1
         if left[0] < 0 or deep > MAX_INSIDE:
             raise CodeError(f"The answer of {s.name} holds too much. Say where the part is that matters")
+        if isinstance(v, str) and len(v) > P.MAX_TEXT or isinstance(v, list) and len(v) > P.MAX_LIST:
+            raise CodeError(f"The answer of {s.name} holds a {'text' if isinstance(v, str) else 'list'} that is too long. Say where the part is that matters, "
+                            "down to the single value if need be, as in info.version")
         if isinstance(v, dict):
             return {k: value(x, deep + 1) for k, x in v.items()}
         if isinstance(v, list):
-            return [value(x, deep + 1) for x in P._list(v)]
-        return P._number(v) if isinstance(v, Decimal) else P._text(v) if isinstance(v, str) else v
+            return [value(x, deep + 1) for x in v]
+        return P._number(v) if isinstance(v, Decimal) else v
     return value(at(doc, s.answer), 0)
 
 

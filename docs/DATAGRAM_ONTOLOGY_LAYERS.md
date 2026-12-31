@@ -245,7 +245,9 @@ erDiagram
    matches an existing type, the column is mapped to that type.
 2. **Key:** the first complete (≤5% null), unique (≥98%) identifier column whose concept matches
    the table. Failing that, the only one that matches an existing type, or the first complete and
-   unique column.
+   unique column. Failing that too, a column of names such as `csv-import`: complete, unique, at least
+   20 of them and none with a space. Otherwise a row is known by its content, and a scheduled pull warns
+   that a row which changes then becomes a new record.
 3. **Links:** other identifier columns (`customer_id`) become link types to that concept.
 4. **Linked properties:** `customer_name` next to `customer_id` belongs to *Customer*, not *Order*.
 5. **Every decision carries a sentence of rationale and its evidence** (uniqueness, null rate,

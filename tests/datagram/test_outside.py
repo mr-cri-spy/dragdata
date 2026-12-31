@@ -113,9 +113,9 @@ def test_a_body_keeps_numbers_and_quotes(w):
 @pytest.mark.parametrize("page, says", [
     ((302, {"location": "https://elsewhere.example.com"}, b""), "leads to another one"), ((401, {}, b"no"), "its key may be wrong"),
     ((429, {}, b""), "wants fewer questions"), ((500, {}, b"secret detail"), "rates answered 500"), (b"<html>", "did not answer with JSON"),
-    (b'{"data": NaN}', "did not answer with JSON"), (b"[" * 5000, "did not answer with JSON"), (b" " * (O.MAX_BYTES + 1), "larger than 256 KB"),
-    ({"data": [list(range(900))] * 6}, "holds too much"), ((200, {"content-encoding": "gzip"}, b"x"), "compressed")],
-    ids=["redirect", "key", "often", "error", "page", "nan", "deep", "large", "many", "packed"])
+    (b'{"data": NaN}', "did not answer with JSON"), (b"[" * 5000, "did not answer with JSON"), (b" " * (O.MAX_BYTES + 1), "larger than 1024 KB"),
+    ({"data": {"rate": 1, "about": "x" * 4001}}, "a text that is too long. Say where"), ({"data": [list(range(900))] * 6}, "holds too much"), ((200, {"content-encoding": "gzip"}, b"x"), "compressed")],
+    ids=["redirect", "key", "often", "error", "page", "nan", "deep", "large", "long", "many", "packed"])
 def test_an_answer_that_is_none_is_said_and_not_remembered(w, page, says):
     s = _rates(w, lambda q, h: page)
     got = w.ask(status=409)["detail"]

@@ -1251,6 +1251,17 @@ def _read_with_a_key(conn: Connection, ws: str, name: str, profile: dict[str, di
                         "Reprocess it on the Uploads page, and both are read the same way"}]
 
 
+def _known_by_content(conn: Connection, file_id: str) -> list[dict]:
+    """In a table that is loaded again and again, a row without a key cannot be followed. Who set the pull up should know."""
+    from .carry import PULLED
+    j = T.jobs.c
+    if conn.execute(sa.select(j.id).where(j.file_id == file_id, j.kind == PULLED).limit(1)).first() is None:
+        return []
+    return [{"severity": "warning", "column": None, "code": "NO_KEY",
+             "message": "No column tells the rows apart, so a row that changes becomes a new record, without the history of the old one. "
+                        "If one does, choose it as the identity key of the type on the Ontology page"}]
+
+
 def tell_again(conn: Connection, ws: str) -> None:
     """A file was read again or deleted. Take back what that puts right in the findings of other tables."""
     d, f = T.datasets.c, T.files.c
@@ -1347,7 +1358,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
             quality += [{"severity": "info", "column": None, "code": "EXTRACTION_NOTE", "message": n}
                         for n in t.notes]
         if not plan.key_column:
-            quality += _read_with_a_key(conn, ws, t.name, prof, fid)
+            quality += _read_with_a_key(conn, ws, t.name, prof, fid) + _known_by_content(conn, fid)
         quality += misfits(plan, t.rows, lambda v, c, kind, p=prof: normalize_value(v, kind, p[c].get("day_month") == "month", p[c].get("mark")))
         prev = old_by_part.get(t.part or t.name)
         ds_name = t.name if not file_row.dataset_name else (
