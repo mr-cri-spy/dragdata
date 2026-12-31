@@ -46,7 +46,8 @@ def m(w, monkeypatch):  # noqa: F811
     monkeypatch.setattr(assistant, "_client", lambda key: fake)
     w.call("PATCH", "", {"settings": {M.SETTING: True}})
     w.call("PUT", "assistant/key", {"api_key": KEY})
-    w.code = lambda code=MEANT, status=200, replaces=0: w.call("PUT", "functions", {"code": code, "examples": [], "replaces": replaces}, status)
+    w.code = lambda code=MEANT, status=200, replaces=0, eg=(): w.call("PUT", "functions", {
+        "code": code, "examples": [{"given": eg[0], "gives": eg[1]}] if eg else [], "replaces": replaces}, status)
     w.ask = lambda name="meant", status=200, client=None, **inputs: w.call("POST", f"functions/{name}/ask", {
         "inputs": inputs or {"mail": "The one over 200"}}, status, client)
     return w
@@ -57,10 +58,11 @@ def _block(**kw):
 
 
 def _says(says):
-    """An answer, or a list of searches that are made at once."""
+    """An answer, or a list of searches that are made at once. A pair is a call of the function that it names."""
     if isinstance(says, list):
         return _block(stop_reason="tool_use", content=[_block(type="thinking", thinking=""), *(
-            _block(type="tool_use", id=f"use{n}", name=LK.TOOL, input=one) for n, one in enumerate(says))])
+            _block(type="tool_use", id=f"use{n}", name=one[0] if isinstance(one, tuple) else LK.TOOL, input=one[1] if isinstance(one, tuple) else one)
+            for n, one in enumerate(says))])
     return _block(stop_reason="end_turn", content=[_block(type="text", text=json.dumps({"answer": says}))])
 
 
@@ -314,6 +316,128 @@ def test_records_that_change_in_the_middle(m, monkeypatch):
     monkeypatch.setattr(by_function, "_hold", moved)
     out = m.call("POST", "action-types/limit/runs", {"object_id": m.ids["C1"], "parameters": {}}, 409)
     assert "Someone else was changing the records" in out["detail"] and len(m.asked) == 2
+
+
+# --------------------------------------------------------------------------- functions that it calls
+FEE = '''def late_fee(amount: number, days: number | None, from_day: date) -> number:
+    """What is added to a late invoice: a hundredth of it for each day."""
+    if days is None:
+        return 0
+    return amount * days / (amount - amount + 100)
+'''
+MOST_OF = '''def most_of(values: list[number | None]) -> number | None:
+    known = [v for v in values if v is not None]
+    return max(known) if known else None
+'''
+ASKS = '''def owed(mail: text) -> text:
+    return ask_model("What is owed in the end?", gives="text", calls=[late_fee, most_of], mail=mail)
+'''
+DAY = {"from_day": "2026-05-01"}
+
+
+@pytest.fixture
+def f(m):
+    m.code(FEE, eg=([100, None, "2026-05-01"], 0))
+    m.code(MOST_OF, eg=([[1, 2]], 2))
+    m.code(ASKS)
+    return m
+
+
+def _called(m, *calls):
+    m.plays = [*([c] for c in calls), "done"]
+    out = m.ask("owed")
+    return [_got(m, n + 1)[0] for n in range(len(calls))], out
+
+
+def test_it_calls_a_function_and_answers_with_what_it_gives(f):
+    got, out = _called(f, ("late_fee", {"amount": 200.1, "days": 3, **DAY}), ("most_of", {"values": [1, None, 7]}))
+    assert got == [({"result": 6.003}, False), ({"result": 7}, False)] and out["value"] == "done"
+    assert [(s["what"], s["gave"]) for s in out["model_looked"][0]["searches"]] == [
+        ("late_fee(amount 200.1, days 3, from_day 2026-05-01)", "6.003"), ("most_of(values 1, nothing, 7)", "7")]
+    fee, most = f.asked[0]["tools"]
+    assert fee == {"name": "late_fee", "description": "What is added to a late invoice: a hundredth of it for each day.\nGives a number, or null where it cannot tell.", "input_schema": {
+        "type": "object", "required": ["amount", "from_day"], "additionalProperties": False, "properties": {
+            "amount": {"type": "number"}, "days": {"type": ["number", "null"]}, "from_day": {"type": "string", "description": "A date as 2026-12-31."}}}}
+    assert most["description"].startswith("Most of\n") and most["input_schema"]["properties"]["values"] == {"type": "array", "items": {"type": ["number", "null"]}}
+    assert "late_fee, most_of" in f.asked[0]["system"] and "look_up" not in f.asked[0]["system"]
+    with f.dg.rt.engine.connect() as conn:
+        said = conn.execute(sa.select(T.audit_events.c.detail).where(T.audit_events.c.action == "function.asked_model")).scalars().all()
+    assert said == [{"questions": 3}]
+
+
+@pytest.mark.parametrize("call, why", [
+    (("late_fee", {"amount": "much", **DAY}), "amount is a number, and much is none"),
+    (("late_fee", {"amount": True, **DAY}), "amount is a number, and True is none"),
+    (("late_fee", {"amount": 5}), "from_day is needed, and is a date"),
+    (("late_fee", {"amount": 5, "from_day": "soon"}), "from_day is a date, and soon is none"),
+    (("late_fee", {"amount": 5, **DAY, "to_day": 1}), "takes amount, days, from_day, and not to_day"),
+    (("late_fee", [5]), "takes amount, days, from_day"),
+    (("late_fee", {"amount": "1" * 5000, "days": 1, **DAY}), "amount is a number"),
+    (("most_of", {"values": 5}), "values has to be a list"),
+    (("most_of", {"values": [1] * 1001}), "values has to be a list of up to 1,000"),
+    (("most_of", {"values": ["x"]}), "values is a number, and x is none"),
+    (("look_up", {"type": "Invoice"}), "There is only late_fee, most_of")], ids=range(11))
+def test_a_wrong_call_goes_back_to_the_model(f, call, why):
+    [(said, wrong)], out = _called(f, call)
+    assert wrong and why in said and out["value"] == "done"
+
+
+def test_a_function_that_cannot_go_on_says_why(m):
+    m.code("def share(a: number, b: number) -> number:\n    return [a][b]\n", eg=([1, 0], 1))
+    m.code(ASKS.replace("late_fee, most_of", "share"))
+    [(said, wrong)], out = _called(m, ("share", {"a": 1, "b": 5}))
+    assert wrong and "There is no place 5" in said and out["model_looked"][0]["searches"][0]["what"] == "share"
+
+
+def test_records_and_functions_together(f):
+    f.code(ASKS.replace("def owed", "def both").replace("calls=", f"reads={READS}, calls="))
+    f.plays = [[{"type": "Invoice", "where": [_is("amount", "at_least", 300)]}, ("late_fee", {"amount": 300, "days": 1, **DAY})], "3"]
+    assert f.ask("both")["value"] == "3" and [wrong for _, wrong in _got(f)] == [False, False]
+    assert [t["name"] for t in f.asked[0]["tools"]] == ["look_up", "late_fee", "most_of"]
+
+
+def test_another_version_of_the_function_is_asked_about_anew(f):
+    one = ("late_fee", {"amount": 200, "days": 3, **DAY})
+    _called(f, one)
+    M.memory.answers.clear()
+    assert f.ask("owed")["value"] == "done" and len(f.asked) == 2
+    f.code(FEE.replace("+ 100", "+ 50"), replaces=1, eg=([100, None, "2026-05-01"], 0))
+    f.plays = [[one], "another"]
+    assert f.ask("owed")["value"] == "another" and _got(f)[0][0] == {"result": 12}
+
+
+def test_a_function_that_never_ends_uses_up_the_steps_of_the_one_that_asks(m):
+    m.code("def slow(n: number) -> number:\n    t = 0\n    while n > 0:\n        t = t + 1\n    return t\n", eg=([0], 0))
+    m.code(ASKS.replace("late_fee, most_of", "slow"))
+    [(said, wrong)], _ = _called(m, ("slow", {"n": 1}))
+    assert wrong and "steps" in said
+
+
+@pytest.mark.parametrize("calls", ['"late_fee"', "[]", '["late_fee"]', "[late_fee, late_fee]", "[a, b, c, d, e, f]", "[max]", "[look_up]", "late_fee"], ids=range(8))
+def test_what_it_may_call_is_written_in_the_code(calls):
+    with pytest.raises(P.CodeError, match="calls names up to 5 functions"):
+        P.parsed(ASKS.replace("[late_fee, most_of]", calls))
+
+
+def test_what_it_may_call_is_checked_on_saving(f):
+    def no(name, **kw):
+        return f.code(ASKS.replace("def owed", "def other").replace("late_fee, most_of", name), 422)["detail"]
+    f.code()
+    assert "meant works on records or asks something elsewhere" in no("meant")
+    assert "nothing" in no("nothing")
+    with pytest.raises(P.CodeError, match="Hand the model a value"):
+        P.parsed(ASKS.replace(", mail=mail", ""))
+    used = {x["name"]: x["used_by"] for x in f.get("functions")["items"]}
+    assert "owed" in str(used["late_fee"])
+
+
+def test_a_step_that_lets_the_model_call_functions(f):
+    steps = {"name": "by_steps", "inputs": [{"name": "mail", "kind": "text"}], "gives": {"kind": "text", "value": {"of": "answer"}}, "steps": [
+        {"do": "ask_model", "name": "answer", "question": "What is owed?", "gives": "text", "hand": [{"name": "mail", "value": {"of": "mail"}}], "calls": ["late_fee"]}]}
+    f.plays = [[("late_fee", {"amount": 100, "days": 2, **DAY})], "2 more"]
+    out = f.call("POST", "functions/run", {"steps": steps, "inputs": {"mail": "x"}})
+    assert out["value"] == "2 more" and out["model_looked"][0]["searches"][0]["gave"] == "2"
+    assert "calls=[late_fee]" in f.call("PUT", "functions", {"steps": steps, "examples": [], "replaces": 0}).get("code", "calls=[late_fee]")
 
 
 # --------------------------------------------------------------------------- saving

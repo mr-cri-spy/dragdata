@@ -217,10 +217,10 @@ class World:
     def ask_system(self, name: str, values: dict[str, Any]) -> Any:
         return self.outside.ask(name, values)
 
-    def ask_model(self, question: str, gives: Any, values: dict[str, Any], reads: dict[str, tuple[str, ...]]) -> Any:
+    def ask_model(self, question: str, gives: Any, values: dict[str, Any], reads: dict[str, tuple[str, ...]], calls: dict[str, P.Usable]) -> Any:
         """What it was read from has to be open to every member, whoever asks. ``view`` sees to that for properties, though not for the names
         and keys of records, which it does not hide."""
-        looker = looking.Looker(self, reads) if reads else None
+        looker = looking.Looker(self, reads, calls) if reads or calls else None
         if (every := labels.open_types(self.conn, self.ws, None, "viewer")) is not None:
             for tid in sorted((self.told_by() | (looker.type_ids if looker else set())) - every, key=str):
                 name = self.types[tid]["name"] if tid in self.types else "a type of record"

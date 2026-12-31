@@ -25,7 +25,7 @@ export interface Step {
   how?: string; of?: string; to?: string; part?: string | null;
   start?: Val; then?: { op: string; value: Val }[]; decimals?: number | null;
   text?: string; cases?: { when: Tests; value: Val }[]; otherwise?: Val | Step[] | null;
-  question?: string; gives?: Gives; hand?: Handed[]; reads?: Readable[]; system?: string; function?: string; values?: Val[]; set?: SetTo[]; steps?: Step[]; when?: Tests;
+  question?: string; gives?: Gives; hand?: Handed[]; reads?: Readable[]; calls?: string[]; system?: string; function?: string; values?: Val[]; set?: SetTo[]; steps?: Step[]; when?: Tests;
 }
 interface StepInput { name: string; kind?: Form | null; type?: string | null; many?: boolean; blank?: boolean }
 interface Out { kind?: Form | null; type?: string | null; many?: boolean; value?: Val | null }
@@ -240,6 +240,18 @@ function Reads({ of, set }: { of: Readable[]; set: (v: Readable[]) => void }) {
   </div>;
 }
 
+/** The functions that a model may call by itself: those that work on values alone. */
+function Calls({ of, set }: { of: string[]; set: (v: string[]) => void }) {
+  const w = useContext(Around), can = w.functions.filter((f) => f.gives && !f.on_records && !f.problem);
+  const [open, setOpen] = useState(of.length > 0);
+  if (!can.length && !of.length) return null;
+  if (!open) return <Add onClick={() => setOpen(true)}>Let it use a function</Add>;
+  return <div className="row wrap" role="group" aria-label="Functions that it can use" style={{ gap: 10, borderLeft: "2px solid var(--line)", paddingLeft: 10 }}>
+    {[...new Set([...can.map((f) => f.name), ...of])].map((name) => <label key={name} className="check small" title={can.find((f) => f.name === name)?.about}><input type="checkbox" checked={of.includes(name)}
+      disabled={!of.includes(name) && of.length >= 5} onChange={(e) => set(e.target.checked ? [...of, name] : of.filter((x) => x !== name))} />{name}</label>)}
+  </div>;
+}
+
 const FORMS: [string, string][] = [["text", "Text"], ["number", "A number"], ["date", "A day"], ["yesno", "Yes or no"], ["words", "One of these words"]];
 /** What the model has to answer. The words stay as they are typed until they make sense. */
 function FormField({ v, set, label }: { v: Form | string[]; set: (v: Form | string[]) => void; label: string }) {
@@ -355,8 +367,8 @@ function Fields({ s, set, known, at, deep }: { s: Step; set: (s: Step) => void; 
     <Line><Says>Otherwise</Says>{s.otherwise && !Array.isArray(s.otherwise) ? <><Pick label="Otherwise" v={s.otherwise} known={known} set={(otherwise) => patch({ otherwise })} /><Remove label="Remove the value for otherwise" onClick={() => patch({ otherwise: null })} /></> : <><Says>blank</Says><Add onClick={() => patch({ otherwise: {} })}>Give a value</Add></>}</Line>{into}</>;
   if (s.do === "ask_model") return <><textarea className="input" rows={2} maxLength={1000} aria-label="The question" placeholder="What does the customer want?" value={s.question ?? ""} onChange={(e) => patch({ question: e.target.value })} />
     <Says>It reads</Says><Hand none={!!s.reads?.length} of={s.hand ?? []} known={known} set={(hand) => patch({ hand })} />
-    <Reads of={s.reads ?? []} set={(reads) => patch({ reads })} /><Says>It answers with</Says><GivesField v={s.gives ?? "text"} set={(gives) => patch({ gives })} />
-    <p className="xs muted">{s.reads?.length ? "It searches these records by itself, up to 12 times, and sees only what is ticked. " : ""}What it reads goes to the model that an owner allowed under Administration. It can be wrong, so let a person approve what matters.</p>{into}</>;
+    <Reads of={s.reads ?? []} set={(reads) => patch({ reads })} /><Calls of={s.calls ?? []} set={(calls) => patch({ calls })} /><Says>It answers with</Says><GivesField v={s.gives ?? "text"} set={(gives) => patch({ gives })} />
+    <p className="xs muted">{s.reads?.length ? "It searches these records by itself and sees only what is ticked. " : ""}{s.calls?.length ? "It calls these functions with values that it chooses. " : ""}{s.reads?.length || s.calls?.length ? "It can take up to 12 steps. " : ""}What it reads goes to the model that an owner allowed under Administration. It can be wrong, so let a person approve what matters.</p>{into}</>;
   if (s.do === "ask_system") return <>{w.systems.length === 0 ? <p className="small muted">An owner adds a system under Integrations first.</p> : <Line><Choice label="Which system" value={s.system} options={w.systems.map((x) => x.name)} set={(system) => patch({ system, hand: (w.systems.find((x) => x.name === system)?.gaps ?? []).map((name) => ({ name, value: {} })) })} /></Line>}
     {(s.hand?.length ?? 0) > 0 && <Hand fixed of={s.hand ?? []} known={known} set={(hand) => patch({ hand })} />}{into}</>;
   if (s.do === "call") { const f = w.functions.find((x) => x.name === s.function); return <>

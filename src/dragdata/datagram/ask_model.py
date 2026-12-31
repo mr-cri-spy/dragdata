@@ -233,7 +233,7 @@ def _call(key: str, model: str, question: str, shape: Any, values: str, sending:
         "model": model, "max_tokens": 4000, "system": RULES,
         "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": schema(shape)}}, "messages": messages}
     if looker:
-        request |= {"max_tokens": 8000, "system": RULES.replace("Use only what the values say.", "Use only what the values and the records say.") + looking.RULES, "tools": [looker.tool()]}
+        request |= {"max_tokens": 8000, "system": RULES.replace("Use only what the values say.", f"Use only what the values and the {looker.what} say.") + looker.rules(), "tools": looker.tools()}
     fallback: dict[str, Any] = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
     until = time.monotonic() + (TOGETHER if looker else SECONDS)
     if not _WAITS.acquire(timeout=WAIT):
@@ -257,7 +257,7 @@ def _call(key: str, model: str, question: str, shape: Any, values: str, sending:
             results = []
             for b in said:
                 if b.type == "tool_use":
-                    text, wrong = looker.look(b.input) if b.name == looking.TOOL else (f"There is only {looking.TOOL}", True)
+                    text, wrong = looker.look(b.name, b.input) if b.name in looker.can else (f"There is only {', '.join(looker.can)}", True)
                     results.append({"type": "tool_result", "tool_use_id": b.id, "content": text, **({"is_error": True} if wrong else {})})
             messages += [{"role": "assistant", "content": said}, {"role": "user", "content": results}]
             if len(looker.done.asked) >= looking.MOST:
@@ -327,7 +327,7 @@ class Asker:
             raise CodeError(f"The model can be handed {MAX_SENT:,} characters at once, and these are {len(text):,}")
         text = text.replace("<", "\\u003c")  # so that no value can end the part that holds them
         settings = outside._settings(self.conn)
-        mark = hashlib.sha256(json.dumps([self.ws, settings.assistant_model, question, schema(shape), text, *([looker.tool()] if looker else [])]).encode()).hexdigest()
+        mark = hashlib.sha256(json.dumps([self.ws, settings.assistant_model, question, schema(shape), text, *(looker.tools() if looker else [])]).encode()).hexdigest()
         out = self._still(self.said.get(mark), looker)
         if out is None and mark in self.said:
             raise CodeError("Someone else was changing the records that the model looked up. Try again")
@@ -340,7 +340,7 @@ class Asker:
                     key, _ = _load_key(self.conn, settings, self.ws)
                     if not key:
                         raise CodeError("There is no key for a model. An owner can add one under Administration")
-                    if looker:
+                    if looker and looker.types:
                         notes.looked[self.ws, self.name] |= looker.types.keys()
 
                     def sending() -> None:

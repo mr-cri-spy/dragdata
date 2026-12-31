@@ -291,6 +291,23 @@ order, and along the links between the types that are named. It decides which se
 
 Each time the model goes on after a search counts as a question for the workspace.
 
+### Functions that the model calls by itself
+
+```python
+def owed(mail: text) -> text:
+    return ask_model("What does this customer owe with the late fee? Name the invoice and the sum.", gives="text",
+                     reads={"Invoice": ["number", "amount", "due"]}, calls=[late_fee], mail=mail)
+```
+
+A model that calculates makes mistakes. With `calls` it hands the values to up to 5 functions of the workspace instead and gets back
+exactly what they work out.
+
+- **Only functions on values can be named**: numbers, texts, dates, yes or no, and lists of these. They read no record and change nothing.
+- The model sees the name, the inputs and the text at the top of the function, so write there what it is for.
+- **You see each call** with its values and what it gave, in the same list as the searches. The model still chooses the values, so look at them.
+- Searches and calls count together towards the 12. A call with a wrong value goes back to the model with the reason.
+- After a change to the function, an answer is used again only if the new version gives the same for the same values.
+
 It was tested with a stand-in for the model, not yet with a real key. How often the answers are right was not measured.
 
 ## A function from steps, without code
@@ -299,7 +316,7 @@ It was tested with a stand-in for the model, not yet with a real key. How often 
 
 | | Steps |
 |---|---|
-| Read | Find records (of a type, linked to a record, or some of an earlier list), count or add up a list, use another function, ask another system, ask a model, which can look up records by itself |
+| Read | Find records (of a type, linked to a record, or some of an earlier list), count or add up a list, use another function, ask another system, ask a model, which can look up records and use functions by itself |
 | Work out | Calculate, write a text with values in it, choose a value by conditions |
 | Go through | Steps for each of a list, steps only when a condition holds, and otherwise others |
 | Change | Change, create, link, unlink or delete a record |

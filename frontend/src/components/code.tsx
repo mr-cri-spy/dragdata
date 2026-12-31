@@ -58,11 +58,11 @@ function ListInput({ label, value, onChange }: { label: string; value: Value[]; 
 
 interface Seen { id: string; title: string; type: string }
 export interface Answer { gives: string; today: string | null; value: Given; records: Seen[] | null; looked_at: { count: number; records: Seen[] }; model_looked?: Looked[] }
-/** What a model searched for by itself, for one question. ``what`` is null for a search that could not be made. */
-export interface Looked { question: string; searches: { what: string | null; found: number; titles: string[]; problem: string | null }[] }
+/** What a model did by itself for one question: its searches, and the functions it called, which say what they ``gave``. ``what`` is null for a search that could not be made. */
+export interface Looked { question: string; searches: { what: string | null; found: number; titles: string[]; problem: string | null; gave?: string | null }[] }
 
-export const ModelLooked = ({ of }: { of?: Looked[] }) => <>{(of ?? []).map((q, i) => <details key={i} className="more"><summary>{q.searches.length ? `The model searched ${q.searches.length === 1 ? "once" : `${q.searches.length} times`}` : "The model searched for nothing"}: {q.question}</summary>
-  <ol className="small">{q.searches.map((s, n) => <li key={n}>{s.problem ? <>A search that could not be made: {s.problem}</> : <>{s.what}: {s.found === 0 ? "nothing found" : <><b>{num(s.found)}</b> found{s.titles.length > 0 && <span className="muted"> ({s.titles.join(", ")}{s.found > s.titles.length ? ", …" : ""})</span>}</>}</>}</li>)}</ol></details>)}</>;
+export const ModelLooked = ({ of }: { of?: Looked[] }) => <>{(of ?? []).map((q, i) => <details key={i} className="more"><summary>{q.searches.length ? `The model took ${q.searches.length === 1 ? "one step" : `${q.searches.length} steps`}` : "The model answered at once"}: {q.question}</summary>
+  <ol className="small">{q.searches.map((s, n) => <li key={n}>{s.problem ? <>{s.what ?? "A search"} did not work: {s.problem}</> : s.gave != null ? <>{s.what} gave <b>{s.gave}</b></> : <>{s.what}: {s.found === 0 ? "nothing found" : <><b>{num(s.found)}</b> found{s.titles.length > 0 && <span className="muted"> ({s.titles.join(", ")}{s.found > s.titles.length ? ", …" : ""})</span>}</>}</>}</li>)}</ol></details>)}</>;
 
 /** What a function gives, in words: "list of Invoice record" is a list of Invoice records. */
 const givesText = (gives: string) => (gives.startsWith("list of ") ? `${gives.slice(0, 8)}${gives.endsWith(" record") ? `${gives.slice(8)}s` : gives.slice(8)}` : gives);

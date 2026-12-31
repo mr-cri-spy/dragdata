@@ -22,7 +22,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, DecimalException, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, Protocol, TypeGuard
 
 from .actions import ActionError
@@ -31,6 +31,8 @@ NUMBER, TEXT, DATE, YESNO = "number", "text", "date", "yes or no"
 KINDS = {"number": NUMBER, "text": TEXT, "date": DATE, "yesno": YESNO}  # how an input is written -> what it is
 MAX_CODE, MAX_INPUTS, MAX_TEXT, MAX_LIST, MAX_DEPTH = 4_000, 10, 4_000, 1_000, 40
 MAX_READABLE = 5  # types that a model may look up for one question
+MAX_CALLABLE = 5  # functions that it may call for it
+LOOK_UP = "look_up"  # what the model calls its search, so no function that it calls can have this name
 MAX_NAME = 80
 FAR = 5  # functions that call each other, one inside the other
 STEPS = 20_000  # for one call
@@ -81,13 +83,20 @@ class NewRow:
     copied: bool
 
 
+@dataclass(frozen=True, eq=False, slots=True)
+class Usable:
+    """A function that a model may call by itself: which one, and the way to work it out as a part of the run that asks the model."""
+    function: Function
+    work: Callable[[list[Any]], Any]
+
+
 class World(Protocol):
     """The records that a function can reach. Every method refuses with an ``ActionError``."""
     def read(self, record: Record, name: str) -> Any: ...
     def linked(self, record: Record, word: str) -> list[Record]: ...
     def find(self, type_name: str, values: dict[str, Any]) -> list[Record]: ...
     def ask_system(self, name: str, values: dict[str, Any]) -> Any: ...
-    def ask_model(self, question: str, gives: Any, values: dict[str, Any], reads: dict[str, tuple[str, ...]]) -> Any: ...
+    def ask_model(self, question: str, gives: Any, values: dict[str, Any], reads: dict[str, tuple[str, ...]], calls: dict[str, Usable]) -> Any: ...
     def create(self, type_name: str, values: dict[str, Any]) -> Record: ...
     def change(self, record: Record, values: dict[str, Any]) -> None: ...
     def link(self, a: Record, b: Record, name: str | None = None) -> None: ...
@@ -146,7 +155,7 @@ class Function:
     body: Callable[[_Run], Any]
     gaps: frozenset[str] = frozenset()  # the inputs that are lists in which a value can be blank
     gives_gaps: bool = False  # it gives a list in which a value can be blank
-    calls: tuple[tuple[str, int, int], ...] = ()  # the other functions in code that it calls, with how many values and on which line
+    calls: tuple[tuple[str, int | None, int], ...] = ()  # the other functions in code that it calls, with how many values and on which line. None: a model calls it
     dated: bool = False  # whether it asks for today itself
     on_records: bool = False  # it reads or changes records, so a formula has to hand it one
     names: tuple[tuple[str, tuple[str, ...], int], ...] = ()  # each type it names, the properties it uses with it, and the line. Without a type where only a run shows which
@@ -605,7 +614,7 @@ class _Reader:
         self.links: set[str] = set()
         self.asks: list[tuple[str, frozenset[str], int]] = []
         self.model = False
-        self.calls: list[tuple[str, int, int]] = []
+        self.calls: list[tuple[str, int | None, int]] = []
         self.dated = False
 
     def no(self, node: ast.AST, why: str) -> CodeError:
@@ -1183,7 +1192,7 @@ class _Reader:
     def of_a_model(self, n: ast.Call) -> Work:
         """``ask_model("What is wanted?", gives=["refund", "repair"], message=note.text)``. The question and the form of the answer are
         written there, so that nothing in the data can change them. So are the records that the model may look up by itself, as in
-        ``reads={"Invoice": ["number", "amount"]}``."""
+        ``reads={"Invoice": ["number", "amount"]}``, and the functions that it may call, as in ``calls=[late_fee]``."""
         given = {k.arg: k.value for k in n.keywords}
         question = n.args[0].value if len(n.args) == 1 and isinstance(n.args[0], ast.Constant) else None
         if not isinstance(question, str) or not question.strip() or None in given or "gives" not in given or len(given) < 2:
@@ -1197,6 +1206,15 @@ class _Reader:
                 raise self.no(n, f'reads names up to {MAX_READABLE} types with up to {MAX_INPUTS} of their properties, as in {{"Invoice": ["number", "amount"]}}')
             reads = found
             self.types += [(name, properties, n.lineno) for name, properties in reads.items()]
+        calls: list[str] = []
+        if "calls" in given:
+            some = given.pop("calls")
+            calls = [e.id for e in some.elts if isinstance(e, ast.Name) and e.id not in KNOWN and e.id != LOOK_UP] if isinstance(some, ast.List) else []
+            if not isinstance(some, ast.List) or not 1 <= len(calls) <= MAX_CALLABLE or not len(calls) == len(some.elts) == len(set(calls)):
+                raise self.no(n, f"calls names up to {MAX_CALLABLE} functions of this workspace, as in calls=[late_fee]")
+            self.calls += [(name, None, n.lineno) for name in calls]
+        if not given and not reads:
+            raise self.no(n, "Hand the model a value, as in message=note.text, or let it look up records with reads")
         if len(given) > MAX_INPUTS:
             raise self.no(n, f"The model can be handed {MAX_INPUTS} values")
         values = [(str(k), self.value(v)) for k, v in given.items()]
@@ -1206,7 +1224,8 @@ class _Reader:
             if r.world is None:
                 raise CodeError("This function asks a model, so it cannot be run here")
             r.spend(100)
-            return r.world.ask_model(question, shape, {k: v(r) for k, v in values}, reads)
+            return r.world.ask_model(question, shape, {k: v(r) for k, v in values}, reads, {
+                name: Usable(r.others[name], partial(_other, r, name)) for name in calls})
         return run
 
     def said_name(self, n: ast.expr) -> str:
@@ -1402,7 +1421,7 @@ def read(text: str, others: Mapping[str, Function] | None = None) -> Function:
             raise CodeError(_NAME_IT if name == "find" else f"{name} {_NOT_CALLED}", line)
         if o.on_records:
             raise CodeError(f"{name} works on records or asks something elsewhere, so no other function can call it", line)
-        if count != len(o.inputs):
+        if count is not None and count != len(o.inputs):
             raise CodeError(f"{o.use} takes {len(o.inputs)} value{'' if len(o.inputs) == 1 else 's'}, not {count}", line)
         if f.name in behind(o, others):
             raise CodeError(f"{name} calls {f.name}, so the two would go on calling each other", line)

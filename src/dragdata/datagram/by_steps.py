@@ -187,6 +187,7 @@ class AskModel(_Named):
     gives: _FORM | Words | dict[str, _FORM | Words]
     hand: list[Handed] = Field(default_factory=list, max_length=P.MAX_INPUTS)
     reads: list[Readable] = Field(default_factory=list, max_length=P.MAX_READABLE)
+    calls: list[Annotated[str, Field(max_length=P.MAX_NAME, pattern=r"^[a-z][a-z0-9_]*$")]] = Field(default_factory=list, max_length=P.MAX_CALLABLE)
 
     @model_validator(mode="after")
     def _something(self) -> AskModel:
@@ -489,12 +490,13 @@ class _Writer:
         return "".join(f", {h.name}={self._value(h.value)}" for h in of)
 
     def _do_ask_model(self, s: AskModel, deep: int) -> None:
-        if some := {"gives", "reads"} & {h.name for h in s.hand}:
+        if some := {"gives", "reads", "calls"} & {h.name for h in s.hand}:
             raise self._wrong(f"{min(some)} cannot be the name of a value")
         reads = {r.type: r.properties for r in s.reads}
         if len({name.casefold() for name in reads}) < len(s.reads):
             raise self._wrong("a type is chosen twice")
-        self._line(deep, f"{self._new(s.name, True)} = ask_model({s.question!r}, gives={s.gives!r}{f', reads={reads!r}' if reads else ''}{self._handed(s.hand)})")
+        calls = f", calls=[{', '.join(s.calls)}]" if s.calls else ""
+        self._line(deep, f"{self._new(s.name, True)} = ask_model({s.question!r}, gives={s.gives!r}{f', reads={reads!r}' if reads else ''}{calls}{self._handed(s.hand)})")
 
     def _do_ask_system(self, s: AskSystem, deep: int) -> None:
         self._line(deep, f"{self._new(s.name, True)} = ask_system({s.system!r}{self._handed(s.hand)})")
