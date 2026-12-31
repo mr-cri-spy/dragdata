@@ -14,7 +14,7 @@ import hashlib
 import json
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1117,7 +1117,7 @@ def matcher(conn: Connection, type_id: str, key_property: str | None, tuning: Tu
                    ignore=[key_property] if key_property else [], tuning=tuning)
 
 
-def ask_about_all(conn: Connection, ws: str, found: list[Match], again: bool = False) -> int:
+def ask_about_all(conn: Connection, ws: str, found: list[Match], again: bool = False, by: Iterable[str] = ()) -> int:
     """Ask about each pair whose records are still there. Some hundred at a time, as a long list can have 100,000 pairs."""
     o, asked = T.objects.c, 0
     for i in range(0, len(found), 400):
@@ -1125,7 +1125,7 @@ def ask_about_all(conn: Connection, ws: str, found: list[Match], again: bool = F
         there = {r.id: Compared(r.id, r.title, r.key_value) for r in conn.execute(
             sa.select(o.id, o.title, o.key_value).where(o.id.in_({x for m in some for x in (m.a, m.b)}), o.status == "active"))}
         before = questions(conn, ws, [mark_of(m.a, m.b) for m in some])
-        asked += sum(ask_about(conn, ws, there[m.a], there[m.b], m, again, before) for m in some if m.a in there and m.b in there)
+        asked += sum(ask_about(conn, ws, there[m.a], there[m.b], m, again, before, sorted(by)) for m in some if m.a in there and m.b in there)
     return asked
 
 
@@ -1142,13 +1142,16 @@ def questions(conn: Connection, ws: str, marks: list[str]) -> dict[str, Any]:
     return out
 
 
-def ask_about(conn: Connection, ws: str, a: Any, b: Any, m: Match, again: bool = False, asked: dict[str, Any] | None = None) -> bool:
+def ask_about(conn: Connection, ws: str, a: Any, b: Any, m: Match, again: bool = False, asked: dict[str, Any] | None = None,
+              by: list[str] | None = None) -> bool:
     """Ask a person whether two records are the same thing, unless somebody answered that. ``again`` also corrects an open question.
-    ``asked`` holds what is there already, by ``mark_of``, for someone who asks about many pairs."""
+    ``asked`` holds what is there already, by ``mark_of``, for someone who asks about many pairs. ``by`` are the properties
+    that a function of the owners read when it judged the pair: who may not see one of them does not see what it said."""
     r, mark, title = T.review_tasks, mark_of(a.id, b.id), f"Possible duplicate: {a.title} / {b.title}"[:400]
     payload = jsonable({
         "object_ids": [a.id, b.id], "score": round(m.probability, 3), "shared_properties": [x.removeprefix("same:") for x in m.signs if x.startswith("same:")],
         "reasons": m.reasons, "method": "name and property evidence", "bits": round(m.bits, 2), "signs": m.signs,
+        **({"judged": {"reason": m.judged, "by": by}} if m.judged else {}),
         "titles": {a.id: a.title, b.id: b.title}, "keys": {a.id: a.key_value, b.id: b.key_value}})
     there = (questions(conn, ws, [mark]) if asked is None else asked).get(mark)
     if there is None:
@@ -1167,7 +1170,8 @@ def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str]) -> tu
     """Flag likely duplicates among the given objects for human review. Never merges automatically.
 
     How many were flagged, and how many types are so large that they are compared later."""
-    from .matching import look_soon, tuning  # it builds on this module
+    from .actions import ActionError  # these build on this module
+    from .matching import look_soon, tuning
     t, o, listed = T.object_types, T.objects, sorted(candidate_ids)
     touched: set[str] = set()
     for i in range(0, len(listed), 500):
@@ -1180,7 +1184,14 @@ def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str]) -> tu
             look_soon(conn, ws, tid)
             later += 1
             continue
-        flagged += ask_about_all(conn, ws, matcher(conn, tid, key_property, tuning(conn, ws, tid)).matches(candidate_ids))
+        try:
+            settings = tuning(conn, ws, tid)
+            found = matcher(conn, tid, key_property, settings).matches(candidate_ids)
+        except ActionError:  # the function that judges pairs takes too long, or is not there. The look says so to the owners
+            look_soon(conn, ws, tid)
+            later += 1
+            continue
+        flagged += ask_about_all(conn, ws, found, by=settings.judge.needs if settings.judge else ())
     return flagged, later
 
 

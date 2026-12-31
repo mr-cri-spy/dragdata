@@ -16,6 +16,7 @@ Numbers are exact decimals, also those written as 0.1. ``round`` rounds a half a
 from __future__ import annotations
 
 import ast
+import difflib
 import operator
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -489,11 +490,28 @@ def _to_whole(how: str) -> Callable:
     return lambda run, n: _number(_want(n, NUMBER, "floor or ceil").to_integral_value(how)) + 0
 
 
+ALIKE_AT = 200  # characters of each text that ``likeness`` looks at
+
+
+def _likeness(run: _Run, a: Any, b: Any) -> Decimal:
+    """How much two texts have in common, from 0 to 1, whatever their capitals, accents and marks."""
+    from .duplicates import plain  # not needed by most functions
+    x, y = sorted(plain(_want(v, TEXT, "likeness")[:ALIKE_AT])[:ALIKE_AT] for v in (a, b))
+    run.spend(len(x) + len(y))
+    return Decimal(1) if x == y else round(Decimal(difflib.SequenceMatcher(None, x, y, autojunk=False).ratio()), 4)
+
+
+def _exp(n: Decimal) -> Decimal:
+    """e to the power of n, which turns the sum of a trained model into a chance: ``1 / (1 + exp(-x))``."""
+    return Decimal(0) if n < SMALLEST * 2 else _number(min(n, Decimal(100)).exp())
+
+
 FUNCTIONS: dict[str, tuple[Callable, int, int]] = {  # how it works, and how many values it takes
     "len": (_len, 1, 1), "min": (_extreme(min, "min"), 1, 20), "max": (_extreme(max, "max"), 1, 20), "sum": (_sum, 1, 1),
     "abs": (lambda run, n: abs(_want(n, NUMBER, "abs")), 1, 1), "round": (_round, 1, 2), "range": (_range, 1, 3), "sorted": (_sorted, 1, 1), "zip": (_zip, 2, 10),
     "floor": (_to_whole(ROUND_FLOOR), 1, 1), "ceil": (_to_whole(ROUND_CEILING), 1, 1),
-    "str": (lambda run, v: _say(v), 1, 1), "number": (_to_number, 1, 1), "date": (_to_date, 1, 3), "today": (lambda run: run.today, 0, 0)}
+    "str": (lambda run, v: _say(v), 1, 1), "number": (_to_number, 1, 1), "date": (_to_date, 1, 3), "today": (lambda run: run.today, 0, 0), "likeness": (_likeness, 2, 2),
+    "exp": (lambda run, n: _exp(_want(n, NUMBER, "exp")), 1, 1)}
 
 
 def _split(run: _Run, s: str, by: Any = None) -> list:

@@ -5,15 +5,18 @@ import { post, put } from "../api";
 import { num, when } from "../format";
 import { Async, Badge, ErrorBox, Field, Modal, StatusPill, useAction, useApi } from "./ui";
 
-interface Settings { ask: "unsure" | "likely" | "sure"; ignore: string[]; identify: string[]; learn: boolean }
+type How = "adds" | "decides";
+interface Settings { ask: "unsure" | "likely" | "sure"; ignore: string[]; identify: string[]; learn: boolean; judge: { function: string; how: How } | null }
 interface Matching extends Settings {
   properties: string[]; looking: boolean;
-  looked: { at: string; compared: number; suggested: number; added: number; closed: number } | null;
+  functions: { name: string; use: string; about: string }[]; judge_kept: boolean;
+  looked: { at: string; compared?: number; suggested?: number; added?: number; closed?: number; problem?: string } | null;
   lesson: { same: number; different: number; spared: number; missed: number; helps: boolean; needs: number; each: number; weights: { sign: string; weight: number }[] };
 }
 type Use = "counts" | "ignore" | "identify";
 const ASK = { unsure: "Also when it is unsure", likely: "When it is more likely than not", sure: "Only when it is nearly sure" };
 const USE: Record<Use, string> = { counts: "Counts as evidence", ignore: "Does not count", identify: "If it differs, they are different" };
+const HOW: Record<How, string> = { adds: "adds to the evidence (each point doubles the odds)", decides: "says how likely it is, from 0 to 1" };
 const people = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
 
 /** "same:phone" as a person would say it. */
@@ -21,6 +24,7 @@ export function saySign(sign: string): string {
   const [how, prop] = [sign.split(":")[0], sign.slice(sign.indexOf(":") + 1)];
   if (sign === "any") return "Any suggestion";
   if (how === "name") return prop === "same" ? "The same name" : "Another spelling of the name";
+  if (how === "own") return `Your function speaks ${prop} it`;
   return `${{ same: "The same", similar: "A similar", different: "Another" }[how] ?? how} ${prop}`;
 }
 
@@ -45,7 +49,9 @@ function Form({ m, at, onSaved }: { m: Matching; at: string; onSaved: () => void
   const { ws = "" } = useParams();
   const [ask, setAsk] = useState(m.ask), [learn, setLearn] = useState(m.learn);
   const [use, setUse] = useState<Record<string, Use>>(() => Object.fromEntries(m.properties.map((p) => [p, m.ignore.includes(p) ? "ignore" : m.identify.includes(p) ? "identify" : "counts"])));
+  const [judge, setJudge] = useState(m.judge?.function ?? ""), [how, setHow] = useState<How>(m.judge?.how ?? "adds");
   const { run, busy } = useAction();
+  const looked = m.looked, about = m.functions.find((f) => f.name === judge)?.about;
   const those = (u: Use) => m.properties.filter((p) => use[p] === u);
   return (
     <div className="stack">
@@ -55,11 +61,18 @@ function Form({ m, at, onSaved }: { m: Matching; at: string; onSaved: () => void
           <select className="input" style={{ height: 28 }} aria-label={`What ${p} says`} value={use[p]} onChange={(e) => setUse({ ...use, [p]: e.target.value as Use })}>{Object.entries(USE).map(([k, w]) => <option key={k} value={k}>{w}</option>)}</select>
         </td></tr>)}
       </tbody></table></div>}
+      {m.judge_kept ? <p className="xs muted">A function that another owner chose also judges each pair. It reads something you may not see.</p> : <div className="stack tight">
+        <div className="row wrap">
+          <Field label="A function of your own judges each pair"><select className="input" value={judge} onChange={(e) => setJudge(e.target.value)}><option value="">None</option>{m.functions.map((f) => <option key={f.name} value={f.name}>{f.name}</option>)}{judge && !m.functions.some((f) => f.name === judge) && <option value={judge}>{judge} (does not fit any more)</option>}</select></Field>
+          {judge && <Field label="What it gives"><select className="input" value={how} onChange={(e) => setHow(e.target.value as How)}>{Object.entries(HOW).map(([k, w]) => <option key={k} value={k}>{w}</option>)}</select></Field>}
+        </div>
+        <p className="xs muted" data-testid="judge-help">{judge ? about : "It gives a number and takes values of both records: phone_1 and phone_2 for the property phone. Write it under Ontology, Functions. It can hold a model that was trained elsewhere."}</p>
+      </div>}
       <label className="row small"><input type="checkbox" checked={learn} onChange={(e) => setLearn(e.target.checked)} /> Learn from what people decide in the review queue</label>
       <Taught m={m} />
       <div className="row between wrap">
-        <span className="xs muted" data-testid="looked">{m.looking ? "Comparing all records now" : m.looked ? `Compared ${people(m.looked.compared, "record")} ${when(m.looked.at)}: ${people(m.looked.added, "new suggestion")}, ${num(m.looked.closed)} taken away.` : "Records are compared when a file brings or changes them."} <Link to={`/w/${ws}/reviews`}>Review queue</Link></span>
-        <button className="btn primary" disabled={busy || m.looking} onClick={() => run(() => put(at, { ask, learn, ignore: those("ignore"), identify: those("identify") }), "Saved. All records are compared again").then((r) => { if (r) onSaved(); })}>Save and compare all</button>
+        <span className="xs muted" data-testid="looked">{m.looking ? "Comparing all records now" : looked?.problem ? `The last look, ${when(looked.at)}, stopped: ${looked.problem}. The suggestions are as they were.` : looked ? `Compared ${people(looked.compared ?? 0, "record")} ${when(looked.at)}: ${people(looked.added ?? 0, "new suggestion")}, ${num(looked.closed ?? 0)} taken away.` : "Records are compared when a file brings or changes them."} <Link to={`/w/${ws}/reviews`}>Review queue</Link></span>
+        <button className="btn primary" disabled={busy || m.looking} onClick={() => run(() => put(at, { ask, learn, ignore: those("ignore"), identify: those("identify"), judge: judge ? { function: judge, how } : null }), "Saved. All records are compared again").then((r) => { if (r) onSaved(); })}>Save and compare all</button>
       </div>
       <p className="xs muted">DataGram only suggests. Nothing is merged until a person says so, and a merge can be undone. Pairs that somebody decided about are not asked again.</p>
     </div>

@@ -15,7 +15,7 @@ from dragdata.datagram.duplicates import Matcher, Tuning, fit, latin, sounds, wo
 from .test_actions import Client
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from measure_duplicates import outlets, taught  # noqa: E402
+from measure_duplicates import grade, judged, outlets, taught  # noqa: E402, F401
 
 
 # --------------------------------------------------------------------------- the model

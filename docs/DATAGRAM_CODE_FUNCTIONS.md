@@ -223,9 +223,12 @@ the answer is blank. Write `days: number | None` to handle the blank in the code
 |---|---|
 | Lines | names, `x += 1`, `if`, `for`, `while`, `break`, `continue`, `return` |
 | Values | exact decimals, texts, `f"{x:,.2f}"`, dates, `True`, `None`, lists, tables such as `{"A": 1}`, and `[x for x in a if x]` |
-| Functions | `len min max sum abs round range sorted zip floor ceil str number date today` |
+| Functions | `len min max sum abs round range sorted zip floor ceil str number date today likeness exp` |
 | Of a text | `.lower() .upper() .strip() .split() .replace() .join() .startswith() .endswith() .isdigit()` |
 | Of others | `.append()` of a list, `.get()` of a table, `.year .month .day .weekday()` of a date |
+
+`likeness(a, b)` says how much two texts have in common, from 0 to 1, whatever their capitals and accents. It looks at the first 200 characters.
+`exp(x)` is e to the power of x.
 
 It differs from Python in a few ways. `0.1 + 0.2` is exactly `0.3`. `round(2.5)` is 3, as in the formulas. Yes is not
 the same as 1. Texts are compared with their capitals, which a formula does not look at.

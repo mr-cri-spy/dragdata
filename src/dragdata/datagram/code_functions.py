@@ -311,12 +311,20 @@ def _uses(conn: Connection, ws: str) -> list[tuple[str, set[str]]]:
     m = T.measures.c
     out += [(r.title, {k.get("function") for k in r.definition.get("conditions", ())}) for r in conn.execute(
         sa.select(m.title, m.definition).where(m.workspace_id == ws).order_by(m.title))]
+    out += [(f"{who} (finding duplicates)", {d["judge"]["function"]}) for who, _, d in _judges(conn, ws)]
     for r in _current(conn, ws):
         try:
             out.append((f"{r.name} (function)", {called for called, _, _ in P.parsed(r.code).calls}))
         except P.CodeError:
             continue
     return out
+
+
+def _judges(conn: Connection, ws: str) -> list[tuple[str, str, dict]]:
+    """The types whose duplicates a function judges, see ``matching``: the name of each, its row there and what the owners said."""
+    s, t = T.matching.c, T.object_types.c
+    return [(r.name, r.id, r.definition) for r in conn.execute(sa.select(t.name, s.id, s.definition).join(
+        T.object_types, t.id == s.object_type_id).where(s.workspace_id == ws).order_by(t.name)) if r.definition.get("judge")]
 
 
 def _filled(conn: Connection, ws: str, name: str) -> list[tuple[str, set[str]]]:
@@ -331,6 +339,7 @@ def _filled(conn: Connection, ws: str, name: str) -> list[tuple[str, set[str]]]:
                 for t in r.definition["tiles"] if t.get("function") == name]
     for r in conn.execute(sa.select(m.title, m.definition).where(m.workspace_id == ws).order_by(m.title)):
         out += [(r.title, {*c.get("inputs", ())}) for c in r.definition.get("conditions", ()) if c.get("function") == name]
+    out += [(f"{who} (finding duplicates)", {*j["first"], *j["second"]}) for who, _, d in _judges(conn, ws) if (j := d["judge"])["function"] == name]
     return out
 
 
@@ -386,6 +395,9 @@ def _make_again(conn: Connection, ws: str, names: set[str]) -> None:
     for sid in [x for _, called, x in _tables(conn, ws) if x and called & names]:
         conn.execute(s.update().where(s.c.id == sid, s.c.every == "change").values(next_run_at=T.now()))
         read_whole(conn, sid)
+    for _, row_id, d in _judges(conn, ws):  # and pairs that it judged are judged again
+        if d["judge"]["function"] in names:
+            conn.execute(T.matching.update().where(T.matching.c.id == row_id).values(look_at=T.now(), updated_at=T.now()))
 
 
 # --------------------------------------------------------------------------- saving
@@ -454,8 +466,10 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
         raise ActionError(f"{used[0]} uses {f.name}, so it cannot begin to read or change records. Make another function for that", 409)
     others[f.name] = f
     follow = {name for name, other in others.items() if name != f.name and f.name in P.behind(other, others)}
-    if old and dated(f, others) and (rows_of := next((who for who, called, _ in _tables(conn, ws) if called & {f.name, *follow}), None)):
-        raise ActionError(f"{rows_of} uses {f.name}, where the same row has to give the same on every day. So it cannot use today()", 409)
+    if old and dated(f, others) and (rows_of := next((who for who, called in (
+            *((who, called) for who, called, _ in _tables(conn, ws)), *((f"{who} (finding duplicates)", {d["judge"]["function"]}) for who, _, d in _judges(conn, ws)))
+            if called & {f.name, *follow}), None)):
+        raise ActionError(f"{rows_of} uses {f.name}, where the same values have to give the same on every day. So it cannot use today()", 409)
     for name in sorted(follow):
         if wrong := _wrong(have[name].code, [Example(**e) for e in have[name].examples], others):
             raise ActionError(f"{name} calls {f.name}, and would no longer give what its examples say. {wrong}", 409)

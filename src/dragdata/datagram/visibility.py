@@ -228,8 +228,10 @@ class View:
 
         def keep(text: str) -> bool:
             return not any(f" {g} " in f" {' '.join(words(text))} " for g in gone)
-        shown = {k: v for k, v in payload.items() if k not in ("signs", "bits")}
-        return {**shown, "reasons": [r for r in payload.get("reasons", []) if keep(r)],
+        judged = payload.get("judged") or {}
+        secret = judged.get("reason") if self.hidden[type_id or ""] & set(judged.get("by", ())) else None
+        shown = {k: v for k, v in payload.items() if k not in ("signs", "bits", "judged")}
+        return {**shown, "reasons": [r for r in payload.get("reasons", []) if keep(r) and r != secret],
                 "shared_properties": [s for s in payload.get("shared_properties", []) if keep(s)]}
 
 

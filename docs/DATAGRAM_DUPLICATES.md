@@ -91,6 +91,46 @@ answered at random as a person would, and both ways were graded on the other pai
 
 The sets are made to have this problem, so they show that learning works and not how much it will help on real data.
 
+## A function of your own
+
+An owner can have a [function in code](DATAGRAM_CODE_FUNCTIONS.md) judge each pair, for what no list of properties can say. Its inputs are named after
+properties, with `_1` for the one record and `_2` for the other. It gives a number:
+
+```python
+def tax_numbers(gstin_1: text, gstin_2: text) -> number:
+    """The same PAN inside two different tax numbers is another branch of one company."""
+    if gstin_1 == gstin_2:
+        return 6
+    return -4 if gstin_1[2:12] == gstin_2[2:12] else 0
+```
+
+It is chosen under **Finding duplicates**, with what its number means:
+
+- **It adds to the evidence.** Each point doubles the odds, up to 10 points, and a point below 0 halves them, so -60 rules a pair out. 0 changes nothing.
+- **It says how likely it is, from 0 to 1.** Then DataGram's own evidence only chooses which pairs it is asked about. This is how a model that
+  was trained elsewhere comes in: its weights are written into the code, as in `scripts/measure_duplicates.py`.
+
+A blank answer leaves the pair to DataGram's own evidence, and so does code that cannot go on. What the function said is among the reasons in the
+review queue. What people decide still counts on top, if learning is on.
+
+- An input that is a `text` can take any property, also a phone that is kept as a number. Amounts and dates can be read too, which DataGram's own evidence leaves out. It cannot use `today()`, or read other records.
+- It is asked about pairs that share something rare, as below, unless DataGram's own evidence makes one a thousand times less likely than what it asks about.
+- "If it differs, they are different" still holds, whatever the function says.
+- When the function changes, all records are compared again. It cannot be deleted while it is chosen here.
+- If it takes more than 500 steps for each record of the type, and 20 million more, the look stops and says so. The suggestions stay as they were.
+- Who may not see a property that it reads does not see what it said.
+
+Measured with a logistic regression that was fitted to the `dev` sets and written as one function of nine weights. These are the held-back sets, with other names:
+
+| Set | Records | DataGram's own evidence: precision, recall | With the model: precision, recall |
+|---|---|---|---|
+| Outlets | 823 | 0.62, 0.99 | **1.00, 1.00** |
+| Large ledger | 23,092 | 0.93, 0.85 | **0.95, 0.88** |
+| Large ledger | 100,113 | **0.94**, 0.80 | 0.93, **0.87** |
+
+The sets are made up in the same way as those that the model was fitted to, so it says what a fitting model can do and not what yours will do. It
+took 39 s instead of 28 for the last row.
+
 ## Results
 
 Precision is the share of suggestions that are right. Recall is the share of real duplicates found.

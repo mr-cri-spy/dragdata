@@ -24,9 +24,11 @@ from collections import defaultdict
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
+from typing import Literal
 
+from dragdata.datagram import small_python
 from dragdata.datagram.duplicates import Matcher, Tuning
-from dragdata.datagram.matching import lesson
+from dragdata.datagram.matching import Judging, judge_of, lesson, takes
 from dragdata.datagram.near_names import Names
 
 Pair = tuple[str, str]
@@ -161,6 +163,37 @@ def taught(d: Labelled, answers: int, seed: int = 3) -> list[dict]:
     after = Matcher(d.records, tuning=Tuning(learned=learned["weights"] if learned["helps"] else {})).matches()
     return [{"set": d.name, "answers": len(asked), "learned": learned["helps"], "method": how, **grade({(m.a, m.b) for m in ms} - done, d.truth - done)}
             for how, ms in (("before", found), ("after", after))]
+
+
+# A model as an owner would write it: a logistic regression that was fitted elsewhere, to the pairs of the ``dev`` set that share
+# something rare. {0} are its weights: for the names, the same phone and another one, the same house number and
+# another one, the same pincode and another one, and how alike the tax numbers are.
+MODEL = '''def same_business(name_1: text, name_2: text, phone_1: text | None, phone_2: text | None, address_1: text | None, address_2: text | None,
+                  pincode_1: text | None, pincode_2: text | None, gstin_1: text | None, gstin_2: text | None) -> number:
+    """How likely two entries are one business."""
+    start, name, phone, other_phone, house, other_house, pin, other_pin, gstin = {0}
+    x = start + name * likeness(name_1, name_2)
+    if phone_1 is not None and phone_2 is not None:
+        x += phone if phone_1.replace(" ", "")[-10:] == phone_2.replace(" ", "")[-10:] else other_phone
+    if address_1 is not None and address_2 is not None:
+        x += house if address_1.split()[0] == address_2.split()[0] else other_house
+    if pincode_1 is not None and pincode_2 is not None:
+        x += pin if pincode_1 == pincode_2 else other_pin
+    if gstin_1 is not None and gstin_2 is not None:
+        x += gstin * (likeness(gstin_1, gstin_2) - 0.8)
+    return 1 / (1 + exp(-x))
+'''
+WEIGHTS = {"outlets": "[-1.94, 1.13, 1.44, -4.19, 4.85, -6.79, 2.68, -4.62, 0]", "large": "[-15.23, 16.12, 10.51, -0.01, 4.31, -9.23, 0.75, -10.9, 34.54]"}
+
+
+def judged(d: Labelled, how: Literal["adds", "decides"] = "decides", code: str = "") -> set[Pair]:
+    """The pairs that are suggested when a function judges them, as in ``matching``."""
+    f = small_python.read(code or MODEL.format(WEIGHTS[d.name.split("-")[0]]), {})
+    properties = {k: small_python.TEXT for k in ("name", "phone", "address", "gstin", "city", "pincode")}
+    first, second = takes(f, properties, {})
+    judge = judge_of(f, Judging(function=f.name, how=how, first=first, second=second), small_python.Meter(10**12), {})
+    records = [(rid, title, {**props, "name": title}) for rid, title, props in d.records]
+    return {(m.a, m.b) for m in Matcher(records, tuning=Tuning(judge=judge)).matches()}
 
 
 def public(folder: Path) -> list[Labelled]:
