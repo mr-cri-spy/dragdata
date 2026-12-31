@@ -1084,7 +1084,7 @@ def _distinctive_title(title: str, key: str) -> bool:
 
 
 COMPARED_AT_ONCE = 20_000  # a type with more objects than this is compared after the file is loaded, by ``matching.look_one``
-MAX_COMPARED = 1_000_000   # newest objects of a type that are compared with each other
+MAX_COMPARED = 5_000_000   # newest objects of a type that are compared with each other
 
 
 LESS_LIKELY = "how duplicates of this type are found has changed"  # closes a suggestion that can come back

@@ -167,12 +167,13 @@ two common things are compared as well, such as a name word and a pincode, if at
 | 69,053 records | 9,053 | 0.99, 0.68 | **0.95, 0.81** | 14 s | 160 MB |
 | 100,113 records | 13,113 | 0.99, 0.69 | **0.94, 0.80** | 24 s | 95 MB |
 | 992,637 records | 128,637 | not run | **0.95, 0.75** | 279 s | 550 MB |
+| 2,989,077 records | 389,077 | not run | **0.97, 0.72** | 722 s | 1.6 GB |
 
-Time and memory are for comparing all records once, on one core of a development machine. The last row was measured in PostgreSQL, with the
-records put straight into the database, and includes writing the 101,562 suggestions; a second time took 171 s. A server with 512 MB, such as a free one, has
+Time and memory are for comparing all records once, on one core of a development machine. The last two rows were measured in PostgreSQL, with the
+records put straight into the database, and include writing the 101,562 and 286,473 suggestions; a second time took 171 and 535 s. A server with 512 MB, such as a free one, has
 no room for that many. The first row was measured with an older version that used more memory. That ledger was also loaded as a file into PostgreSQL: 59 s to load, then 22 s in the background until
 the suggestions were there. The settings were chosen on the
-`large-dev` ledger. `python scripts/measure_duplicates.py --large 87000` runs the last row again. A list with several ledgers' worth of
+`large-dev` ledger. `python scripts/measure_duplicates.py --large 87000` runs the second row again. A list with several ledgers' worth of
 businesses is easy to invent and does not show how a real one of this size behaves.
 
 ## Why Splink is not included
@@ -200,7 +201,8 @@ They are not copied into this repository.
 
 ## Limits
 
-- Only the million most recently updated objects of a type are compared.
+- Only the five million most recently updated objects of a type are compared. Three million were tried, and that takes a server with 2 GB of memory to spare.
+- A long list is compared as a whole each time, not only what is new in it. Files are loaded meanwhile, but other long lists wait until it is done.
 - A type with more than 20,000 objects is compared in the background after a file is loaded, at most every ten minutes. The file's summary
   says so. Up to that size, the suggestions are there when the file is done.
 - Two records are compared only if they share something that at most 60 records have: the first
