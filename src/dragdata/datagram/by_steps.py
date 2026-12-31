@@ -175,11 +175,24 @@ class Handed(_Strict):
 Words = Annotated[list[Annotated[str, Field(min_length=1, max_length=100)]], Field(min_length=2, max_length=30)]
 
 
+class Readable(_Strict):
+    """A type whose records the model may look up by itself, and the properties that it sees of them."""
+    type: Word
+    properties: list[Word] = Field(min_length=1, max_length=P.MAX_INPUTS)
+
+
 class AskModel(_Named):
     do: Literal["ask_model"]
     question: str = Field(min_length=1, max_length=1_000)
     gives: _FORM | Words | dict[str, _FORM | Words]
-    hand: list[Handed] = Field(min_length=1, max_length=P.MAX_INPUTS)
+    hand: list[Handed] = Field(default_factory=list, max_length=P.MAX_INPUTS)
+    reads: list[Readable] = Field(default_factory=list, max_length=P.MAX_READABLE)
+
+    @model_validator(mode="after")
+    def _something(self) -> AskModel:
+        if not self.hand and not self.reads:
+            raise ValueError(f"Hand the model a value for {self.name}, or let it look up records")
+        return self
 
     @field_validator("gives")
     @classmethod
@@ -476,9 +489,12 @@ class _Writer:
         return "".join(f", {h.name}={self._value(h.value)}" for h in of)
 
     def _do_ask_model(self, s: AskModel, deep: int) -> None:
-        if "gives" in {h.name for h in s.hand}:
-            raise self._wrong("gives cannot be the name of a value")
-        self._line(deep, f"{self._new(s.name, True)} = ask_model({s.question!r}, gives={s.gives!r}{self._handed(s.hand)})")
+        if some := {"gives", "reads"} & {h.name for h in s.hand}:
+            raise self._wrong(f"{min(some)} cannot be the name of a value")
+        reads = {r.type: r.properties for r in s.reads}
+        if len({name.casefold() for name in reads}) < len(s.reads):
+            raise self._wrong("a type is chosen twice")
+        self._line(deep, f"{self._new(s.name, True)} = ask_model({s.question!r}, gives={s.gives!r}{f', reads={reads!r}' if reads else ''}{self._handed(s.hand)})")
 
     def _do_ask_system(self, s: AskSystem, deep: int) -> None:
         self._line(deep, f"{self._new(s.name, True)} = ask_system({s.system!r}{self._handed(s.hand)})")

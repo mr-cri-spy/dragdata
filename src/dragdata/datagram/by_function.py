@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from contextlib import nullcontext
 from typing import Any
 
@@ -28,7 +29,7 @@ from . import link_limits
 from . import linked as L
 from . import lists
 from . import lookups as LU
-from . import ask_model, labels, outside
+from . import ask_model, labels, looking, outside
 from . import small_python as P
 from .actions import ActionDefinition, ActionError, CodeEdit, CreateEdit, LinkedError, Lookup
 from .pipeline import jsonable
@@ -147,18 +148,49 @@ class World:
         if record.id in self.made:
             return []
         self._question()
-        self.followed.add((end.link_type_id, end.own, record.id))
-        self.sources.add(end.type_id)  # that there is none tells something too
-        k, o = T.links.c, T.objects.c
-        mine, other = (k.source_id, k.target_id) if end.own == "source" else (k.target_id, k.source_id)
-        rows = self.conn.execute(sa.select(T.objects).where(
-            o.workspace_id == self.ws, o.status == "active", o.id.in_(sa.select(other).where(
-                k.workspace_id == self.ws, k.link_type_id == end.link_type_id, k.status == "active", mine == record.id))).order_by(
+        o = T.objects.c
+        rows = self.conn.execute(sa.select(T.objects).where(o.workspace_id == self.ws, o.status == "active", self._over(end, record)).order_by(
             o.key_value, o.id).limit(P.MAX_LIST + 1)).all()
         if len(rows) > P.MAX_LIST:
             raise CodeError(f"{record.title} is linked to more than {P.MAX_LIST:,} {word}. A list can have {P.MAX_LIST:,} values")
         self._went(len(rows))
         return self._met(list(rows))
+
+    def _over(self, end: L.End, record: Record) -> Any:
+        """The condition for the records at the other end of these links."""
+        self.followed.add((end.link_type_id, end.own, record.id))
+        self.sources.add(end.type_id)  # that there is none tells something too
+        k = T.links.c
+        mine, other = (k.source_id, k.target_id) if end.own == "source" else (k.target_id, k.source_id)
+        return T.objects.c.id.in_(sa.select(other).where(
+            k.workspace_id == self.ws, k.link_type_id == end.link_type_id, k.status == "active", mine == record.id))
+
+    def _alike(self, t: dict, p: dict, v: Any) -> Any:
+        """The condition for this value, or None where the database cannot tell."""
+        if p["name"] == t["key_property"]:
+            return T.objects.c.key_value == normalize_key(CF.plain(v))
+        if F.kind_of(p) == F.TEXT and not lists.element(p.get("type")):
+            return sa.cast(T.objects.c.properties[p["name"]].as_string(), sa.Text) == v
+        return None
+
+    def search(self, type_id: str, equal: list[tuple[dict, Any]], holds: Callable[[Any], bool], order: Callable[[Any], Any] | None, down: bool, most: int,
+               near: tuple[L.End, Record] | None = None) -> tuple[int, list[Record]] | None:
+        """The first ``most`` records of a type for which ``holds`` is true, and how many there are, or None when there are too many to go
+        through. ``order`` gives what they are sorted by, with the blank ones last. Only those that come back count as read."""
+        t, o = self.types[type_id], T.objects.c
+        self.sources.add(type_id)
+        where = [o.workspace_id == self.ws, o.status == "active", o.object_type_id == type_id, *([self._over(*near)] if near else [])]
+        where += [c for p, v in equal if (c := self._alike(t, p, v)) is not None]
+        found: list[tuple[Any, str]] = []
+        for n, r in enumerate(self.conn.execute(sa.select(T.objects).where(*where).order_by(o.key_value, o.id).limit(MAX_SEARCHED + 1))):
+            if n == MAX_SEARCHED:
+                return None
+            if holds(r):
+                found.append((order(r) if order else None, r.id))
+        known = sorted((f for f in found if f[0] is not None), key=lambda f: f[0], reverse=down)
+        ids = [i for _, i in [*known, *(f for f in found if f[0] is None)][:most]]
+        rows = {r.id: r for r in self.conn.execute(sa.select(T.objects).where(o.id.in_(ids)))} if ids else {}
+        return len(found), self._met([rows[i] for i in ids if i in rows])
 
     def find(self, type_name: str, values: dict[str, Any]) -> list[Record]:
         t, o = self.type_named(type_name), T.objects.c
@@ -169,11 +201,7 @@ class World:
             self.behind.add((t["id"], p["name"]))
         self._question()
         where = [o.workspace_id == self.ws, o.status == "active", o.object_type_id == t["id"]]
-        for p, v in want:
-            if p["name"] == t["key_property"]:
-                where.append(o.key_value == normalize_key(CF.plain(v)))
-            elif F.kind_of(p) == F.TEXT and not lists.element(p.get("type")):
-                where.append(sa.cast(T.objects.c.properties[p["name"]].as_string(), sa.Text) == v)
+        where += [c for p, v in want if (c := self._alike(t, p, v)) is not None]
         many = self.conn.execute(sa.select(sa.func.count()).select_from(sa.select(o.id).where(*where).limit(MAX_SEARCHED + 1).subquery())).scalar_one()
         if many > MAX_SEARCHED:
             raise CodeError(f"There are more than {MAX_SEARCHED:,} {t['name']} to go through. Search by the key or by a text, or follow a link")
@@ -189,14 +217,15 @@ class World:
     def ask_system(self, name: str, values: dict[str, Any]) -> Any:
         return self.outside.ask(name, values)
 
-    def ask_model(self, question: str, gives: Any, values: dict[str, Any]) -> Any:
+    def ask_model(self, question: str, gives: Any, values: dict[str, Any], reads: dict[str, tuple[str, ...]]) -> Any:
         """What it was read from has to be open to every member, whoever asks. ``view`` sees to that for properties, though not for the names
         and keys of records, which it does not hide."""
+        looker = looking.Looker(self, reads) if reads else None
         if (every := labels.open_types(self.conn, self.ws, None, "viewer")) is not None:
-            for tid in sorted(self.told_by() - every, key=str):
+            for tid in sorted((self.told_by() | (looker.type_ids if looker else set())) - every, key=str):
                 name = self.types[tid]["name"] if tid in self.types else "a type of record"
                 raise CodeError(f"A label closes {name} to some members, so nothing that was read there goes to a model")
-        return self.model.ask(question, gives, values)
+        return self.model.ask(question, gives, values, looker)
 
     def told_by(self) -> set[str | None]:
         """The types of all records that what it knows comes from."""

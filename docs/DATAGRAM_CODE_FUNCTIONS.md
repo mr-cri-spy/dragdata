@@ -263,6 +263,34 @@ under Administration, and it needs a key there or on the server. The setting for
 | One workspace | 30 questions a minute and 500 a day, counted by each server process and from zero after a restart |
 | The whole server | 3 questions at the same time |
 
+### Records that the model looks up by itself
+
+```python
+def meant(mail: text) -> text:
+    """The invoice that a mail means."""
+    return ask_model("Which invoice does this mail mean? Give its number.", gives="text",
+                     reads={"Invoice": ["number", "amount", "due"], "Customer": ["name", "city"]}, mail=mail)
+```
+
+With `reads` the model searches these records as often as it needs before it answers: by conditions on the properties, in an
+order, and along the links between the types that are named. It decides which search comes next from what the last one found.
+
+- **It sees only the types and properties that the code names**, not even the titles of the records. All of them have to be open
+  to every member. Otherwise the function stops before anything is sent.
+- **It can only read.** What it finds is data for it, like the values. A text in a record can still mislead it.
+- **You see what it did.** Below the answer stands each search, how many records it found and the first of them.
+- **The same answer is used again only while the records are the same.** The searches are made again first. When one of them finds something
+  else, the model is asked anew. While an action is applied it is not asked again, and the action is refused instead.
+- A search that makes no sense goes back to the model with the reason, so that it can correct it.
+
+| Limit | |
+|---|---|
+| Named in the code | 5 types with 10 properties each |
+| One question | 12 searches, 60 seconds and 24,000 characters of records in all |
+| One search | The first 20 records and how many there are, out of up to 20,000 that a key, an exact text or a link leaves to go through |
+
+Each time the model goes on after a search counts as a question for the workspace.
+
 It was tested with a stand-in for the model, not yet with a real key. How often the answers are right was not measured.
 
 ## A function from steps, without code
@@ -271,7 +299,7 @@ It was tested with a stand-in for the model, not yet with a real key. How often 
 
 | | Steps |
 |---|---|
-| Read | Find records (of a type, linked to a record, or some of an earlier list), count or add up a list, use another function, ask another system, ask a model |
+| Read | Find records (of a type, linked to a record, or some of an earlier list), count or add up a list, use another function, ask another system, ask a model, which can look up records by itself |
 | Work out | Calculate, write a text with values in it, choose a value by conditions |
 | Go through | Steps for each of a list, steps only when a condition holds, and otherwise others |
 | Change | Change, create, link, unlink or delete a record |
@@ -286,7 +314,8 @@ It was tested with a stand-in for the model, not yet with a real key. How often 
 - A blank meets no condition except "is blank" and "is not", and a calculation with a blank is blank, unless "0 if blank" is ticked.
 - One function has up to 40 steps, three deep inside each other. The text that they make has to fit in the 4,000 characters of any function.
 
-The model answers one question in a fixed form. It cannot look up records or choose the next step itself, as it can in Foundry's AIP Logic.
+In a step that asks a model, tick the types and properties that it may look up. It then searches by itself, and answers in a fixed form. It
+cannot call other functions or actions by itself, as it can in Foundry's AIP Logic: the steps after it do that.
 
 ## In the steps and checks of a table
 
@@ -362,6 +391,6 @@ never shown or handed to the code. But the values do leave DataGram: whoever may
 
 ## What it cannot do
 
-Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Use a library, merge records, or let a model decide which records to read or which step comes next. Foundry can do these.
+Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Use a library, merge records, or let a model decide which function or action comes next. Foundry can do these.
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.

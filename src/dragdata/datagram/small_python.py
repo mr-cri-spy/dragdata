@@ -30,6 +30,7 @@ from .actions import ActionError
 NUMBER, TEXT, DATE, YESNO = "number", "text", "date", "yes or no"
 KINDS = {"number": NUMBER, "text": TEXT, "date": DATE, "yesno": YESNO}  # how an input is written -> what it is
 MAX_CODE, MAX_INPUTS, MAX_TEXT, MAX_LIST, MAX_DEPTH = 4_000, 10, 4_000, 1_000, 40
+MAX_READABLE = 5  # types that a model may look up for one question
 MAX_NAME = 80
 FAR = 5  # functions that call each other, one inside the other
 STEPS = 20_000  # for one call
@@ -86,7 +87,7 @@ class World(Protocol):
     def linked(self, record: Record, word: str) -> list[Record]: ...
     def find(self, type_name: str, values: dict[str, Any]) -> list[Record]: ...
     def ask_system(self, name: str, values: dict[str, Any]) -> Any: ...
-    def ask_model(self, question: str, gives: Any, values: dict[str, Any]) -> Any: ...
+    def ask_model(self, question: str, gives: Any, values: dict[str, Any], reads: dict[str, tuple[str, ...]]) -> Any: ...
     def create(self, type_name: str, values: dict[str, Any]) -> Record: ...
     def change(self, record: Record, values: dict[str, Any]) -> None: ...
     def link(self, a: Record, b: Record, name: str | None = None) -> None: ...
@@ -1181,7 +1182,8 @@ class _Reader:
 
     def of_a_model(self, n: ast.Call) -> Work:
         """``ask_model("What is wanted?", gives=["refund", "repair"], message=note.text)``. The question and the form of the answer are
-        written there, so that nothing in the data can change them."""
+        written there, so that nothing in the data can change them. So are the records that the model may look up by itself, as in
+        ``reads={"Invoice": ["number", "amount"]}``."""
         given = {k.arg: k.value for k in n.keywords}
         question = n.args[0].value if len(n.args) == 1 and isinstance(n.args[0], ast.Constant) else None
         if not isinstance(question, str) or not question.strip() or None in given or "gives" not in given or len(given) < 2:
@@ -1189,6 +1191,12 @@ class _Reader:
         if (shape := _shape(given.pop("gives"))) is None:
             raise self.no(n, 'gives has to be "number", "text", "date", "yesno", a list of up to 30 words such as ["refund", "repair"], '
                              'or a table of these such as {"kind": ["refund", "repair"], "amount": "number"}')
+        reads: dict[str, tuple[str, ...]] = {}
+        if "reads" in given:
+            if (found := _readable(given.pop("reads"))) is None:
+                raise self.no(n, f'reads names up to {MAX_READABLE} types with up to {MAX_INPUTS} of their properties, as in {{"Invoice": ["number", "amount"]}}')
+            reads = found
+            self.types += [(name, properties, n.lineno) for name, properties in reads.items()]
         if len(given) > MAX_INPUTS:
             raise self.no(n, f"The model can be handed {MAX_INPUTS} values")
         values = [(str(k), self.value(v)) for k, v in given.items()]
@@ -1198,7 +1206,7 @@ class _Reader:
             if r.world is None:
                 raise CodeError("This function asks a model, so it cannot be run here")
             r.spend(100)
-            return r.world.ask_model(question, shape, {k: v(r) for k, v in values})
+            return r.world.ask_model(question, shape, {k: v(r) for k, v in values}, reads)
         return run
 
     def said_name(self, n: ast.expr) -> str:
@@ -1302,6 +1310,19 @@ def _shape(n: ast.expr, inside: bool = False) -> Any:
         out = {k.value: _shape(v, True) for k, v in zip(n.keys, n.values) if isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.isidentifier()}
         return out if len(out) == len(n.keys) and all(v is not None for v in out.values()) else None
     return None
+
+
+def _readable(n: ast.expr) -> dict[str, tuple[str, ...]] | None:
+    """The types that a model may look up, each with the properties that it sees. None when it is not written like that."""
+    if not isinstance(n, ast.Dict) or not 1 <= len(n.keys) <= MAX_READABLE:
+        return None
+    out: dict[str, tuple[str, ...]] = {}
+    for k, v in zip(n.keys, n.values):
+        words = [e.value for e in v.elts if isinstance(e, ast.Constant) and isinstance(e.value, str) and e.value] if isinstance(v, ast.List) else []
+        if not (isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value and isinstance(v, ast.List) and 1 <= len(words) <= MAX_INPUTS and len(words) == len(v.elts) == len(set(words))):
+            return None
+        out[k.value] = tuple(words)
+    return out if len({name.casefold() for name in out}) == len(n.keys) else None
 
 
 def _size(v: Any) -> int:

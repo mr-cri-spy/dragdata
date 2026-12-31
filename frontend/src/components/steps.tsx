@@ -5,7 +5,7 @@ import { post, put } from "../api";
 import { show, stamp } from "../format";
 import type { ObjectType, LinkType } from "../pages/Ontology";
 import { Planned, type Change } from "./actions";
-import { Answered, GivenInputs, isList, missingInput, type Answer, type CodeFunction, type Example, type FunctionInput, type Given } from "./code";
+import { Answered, GivenInputs, ModelLooked, isList, missingInput, type Answer, type CodeFunction, type Example, type FunctionInput, type Given } from "./code";
 import { Field, Modal, useAction, useApi } from "./ui";
 
 // --------------------------------------------------------------------------- what the server keeps
@@ -16,6 +16,7 @@ interface Test { left: Val; op: string; right?: Val | null }
 interface Tests { match: "all" | "any"; tests: Test[] }
 interface SetTo { property: string; value: Val }
 interface Handed { name: string; value: Val }
+interface Readable { type: string; properties: string[] }
 type Gives = Form | string[] | Record<string, Form | string[]>;
 /** Every kind of step in one, with the fields that its kind has. */
 export interface Step {
@@ -24,7 +25,7 @@ export interface Step {
   how?: string; of?: string; to?: string; part?: string | null;
   start?: Val; then?: { op: string; value: Val }[]; decimals?: number | null;
   text?: string; cases?: { when: Tests; value: Val }[]; otherwise?: Val | Step[] | null;
-  question?: string; gives?: Gives; hand?: Handed[]; system?: string; function?: string; values?: Val[]; set?: SetTo[]; steps?: Step[]; when?: Tests;
+  question?: string; gives?: Gives; hand?: Handed[]; reads?: Readable[]; system?: string; function?: string; values?: Val[]; set?: SetTo[]; steps?: Step[]; when?: Tests;
 }
 interface StepInput { name: string; kind?: Form | null; type?: string | null; many?: boolean; blank?: boolean }
 interface Out { kind?: Form | null; type?: string | null; many?: boolean; value?: Val | null }
@@ -105,7 +106,7 @@ function lacks(s: Step): string | null {
     case "calculate": return empty(s.start) || s.then?.some((x) => empty(x.value)) ? "the values" : null;
     case "text": return s.text ? null : "the text";
     case "choose": return s.cases?.some((c) => noTest(c.when) || empty(c.value)) ? "a condition and its value" : null;
-    case "ask_model": return !s.question?.trim() ? "the question" : s.hand?.some((h) => !h.name || empty(h.value)) ? "what the model reads" : null;
+    case "ask_model": return !s.question?.trim() ? "the question" : s.hand?.some((h) => !h.name || empty(h.value)) || !s.hand?.length && !s.reads?.length ? "what the model reads" : s.reads?.some((r) => !r.type || !r.properties.length) ? "what the model can look up" : null;
     case "ask_system": return !s.system ? "the system" : s.hand?.some((h) => !h.name || empty(h.value)) ? "what it is asked with" : null;
     case "call": return !s.function ? "the function" : s.values?.some(empty) ? "its values" : null;
     case "create": return !s.type ? "the type" : noSet(s.set) ? "its values" : null;
@@ -214,14 +215,28 @@ function Sets({ of, set, type, known, add, label }: { of: SetTo[]; set: (v: SetT
   </div>;
 }
 
-function Hand({ of, set, known, fixed }: { of: Handed[]; set: (v: Handed[]) => void; known: Known[]; fixed?: boolean }) {
+function Hand({ of, set, known, fixed, none }: { of: Handed[]; set: (v: Handed[]) => void; known: Known[]; fixed?: boolean; none?: boolean }) {
   return <div className="stack tight">
     {of.map((h, i) => <div key={i} className="row wrap" style={{ gap: 6 }}>
       {fixed ? <span className="small mono">{h.name}</span> : <input className="input" style={{ width: 130 }} aria-label={`What value ${i + 1} is called`} placeholder="what it is" value={h.name} onChange={(e) => set(swapped(of, i, { ...h, name: e.target.value.replace(/\W/g, "_") }))} />}
       <Pick label={`Value ${i + 1}`} v={h.value} known={known} whole set={(value) => set(swapped(of, i, { ...h, value }))} />
-      {!fixed && of.length > 1 && <Remove label={`Remove value ${i + 1}`} onClick={() => set(swapped(of, i, null))} />}
+      {!fixed && (of.length > 1 || none) && <Remove label={`Remove value ${i + 1}`} onClick={() => set(swapped(of, i, null))} />}
     </div>)}
-    {!fixed && <Add disabled={of.length >= 8} onClick={() => set([...of, { name: "", value: {} }])}>Another value</Add>}
+    {!fixed && <Add disabled={of.length >= 8} onClick={() => set([...of, { name: "", value: {} }])}>{of.length ? "Another value" : "Hand it a value"}</Add>}
+  </div>;
+}
+
+/** The types whose records the model may search by itself, and what it sees of them. */
+function Reads({ of, set }: { of: Readable[]; set: (v: Readable[]) => void }) {
+  const w = useContext(Around);
+  return <div className="stack tight">
+    {of.map((r, i) => <div key={i} className="stack tight" style={{ borderLeft: "2px solid var(--line)", paddingLeft: 10 }}>
+      <div className="row wrap" style={{ gap: 6 }}><Choice label={`Type ${i + 1} that it can look up`} value={r.type} options={w.types.map((t) => t.name).filter((t) => t === r.type || !of.some((x) => x.type === t))} set={(type) => set(swapped(of, i, { type, properties: [] }))} />
+        <Remove label={`Remove type ${i + 1}`} onClick={() => set(swapped(of, i, null))} /></div>
+      {r.type && <div className="row wrap" role="group" aria-label={`What it sees of each ${r.type}`} style={{ gap: 10 }}>{[...new Set([...propertiesOf(w, r.type), ...r.properties])].map((p) => <label key={p} className="check small"><input type="checkbox" checked={r.properties.includes(p)}
+        disabled={!r.properties.includes(p) && r.properties.length >= 10} onChange={(e) => set(swapped(of, i, { ...r, properties: e.target.checked ? [...r.properties, p] : r.properties.filter((x) => x !== p) }))} />{p}</label>)}</div>}
+    </div>)}
+    <Add disabled={of.length >= 5} onClick={() => set([...of, { type: "", properties: [] }])}>{of.length ? "Another type" : "Let it look up records"}</Add>
   </div>;
 }
 
@@ -339,8 +354,9 @@ function Fields({ s, set, known, at, deep }: { s: Step; set: (s: Step) => void; 
     <Add disabled={(s.cases?.length ?? 0) >= 10} onClick={() => patch({ cases: [...(s.cases ?? []), { when: { match: "all", tests: [TEST] }, value: {} }] })}>Another case</Add>
     <Line><Says>Otherwise</Says>{s.otherwise && !Array.isArray(s.otherwise) ? <><Pick label="Otherwise" v={s.otherwise} known={known} set={(otherwise) => patch({ otherwise })} /><Remove label="Remove the value for otherwise" onClick={() => patch({ otherwise: null })} /></> : <><Says>blank</Says><Add onClick={() => patch({ otherwise: {} })}>Give a value</Add></>}</Line>{into}</>;
   if (s.do === "ask_model") return <><textarea className="input" rows={2} maxLength={1000} aria-label="The question" placeholder="What does the customer want?" value={s.question ?? ""} onChange={(e) => patch({ question: e.target.value })} />
-    <Says>It reads</Says><Hand of={s.hand ?? []} known={known} set={(hand) => patch({ hand })} /><Says>It answers with</Says><GivesField v={s.gives ?? "text"} set={(gives) => patch({ gives })} />
-    <p className="xs muted">What it reads goes to the model that an owner allowed under Administration. It can be wrong, so let a person approve what matters.</p>{into}</>;
+    <Says>It reads</Says><Hand none={!!s.reads?.length} of={s.hand ?? []} known={known} set={(hand) => patch({ hand })} />
+    <Reads of={s.reads ?? []} set={(reads) => patch({ reads })} /><Says>It answers with</Says><GivesField v={s.gives ?? "text"} set={(gives) => patch({ gives })} />
+    <p className="xs muted">{s.reads?.length ? "It searches these records by itself, up to 12 times, and sees only what is ticked. " : ""}What it reads goes to the model that an owner allowed under Administration. It can be wrong, so let a person approve what matters.</p>{into}</>;
   if (s.do === "ask_system") return <>{w.systems.length === 0 ? <p className="small muted">An owner adds a system under Integrations first.</p> : <Line><Choice label="Which system" value={s.system} options={w.systems.map((x) => x.name)} set={(system) => patch({ system, hand: (w.systems.find((x) => x.name === system)?.gaps ?? []).map((name) => ({ name, value: {} })) })} /></Line>}
     {(s.hand?.length ?? 0) > 0 && <Hand fixed of={s.hand ?? []} known={known} set={(hand) => patch({ hand })} />}{into}</>;
   if (s.do === "call") { const f = w.functions.find((x) => x.name === s.function); return <>
@@ -480,7 +496,7 @@ export function EditSteps({ ws, old, onClose, onSaved, onCode }: { ws: string; o
         <GivenInputs ws={ws} inputs={inputs} given={given} setGiven={(v) => { setGiven(v); forget(); }} chosen={(i) => picked[i.name] ?? null} pick={(name, x) => { setPicked({ ...picked, [name]: x }); forget(); }} />
         <button type="button" className="btn" style={{ justifySelf: "start" }} disabled={busy || !fresh?.d || missingInput(inputs, given, (i) => picked[i.name] ?? null)} onClick={tryIt}><Play size={13} /> Try it</button>
         <div aria-live="polite" data-testid="tried" className="stack tight">{out && <>
-          {out.problem ? <p className="small" style={{ color: "var(--bad)" }}>{out.problem}.</p> : out.changes ? (out.changes.length ? <Planned ws={ws} changes={out.changes} /> : <p><b>Nothing would change.</b></p>) : <Answered ws={ws} answer={out} />}
+          {(out.problem || out.changes) && <ModelLooked of={out.model_looked} />}{out.problem ? <p className="small" style={{ color: "var(--bad)" }}>{out.problem}.</p> : out.changes ? (out.changes.length ? <Planned ws={ws} changes={out.changes} /> : <p><b>Nothing would change.</b></p>) : <Answered ws={ws} answer={out} />}
           <p className="xs muted">Nothing was changed. What each step gave stands below it.</p>
           {!onRecords && !out.problem && <Add disabled={examples.length >= 20} onClick={() => setExamples([...examples, { given: inputs.map((i) => given[i.name] ?? (isList(i) ? [] : null)), gives: out.value, today: out.today }])}>This is right, keep it as an example</Add>}
         </>}</div>

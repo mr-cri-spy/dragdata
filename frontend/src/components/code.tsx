@@ -57,7 +57,12 @@ function ListInput({ label, value, onChange }: { label: string; value: Value[]; 
 }
 
 interface Seen { id: string; title: string; type: string }
-export interface Answer { gives: string; today: string | null; value: Given; records: Seen[] | null; looked_at: { count: number; records: Seen[] } }
+export interface Answer { gives: string; today: string | null; value: Given; records: Seen[] | null; looked_at: { count: number; records: Seen[] }; model_looked?: Looked[] }
+/** What a model searched for by itself, for one question. ``what`` is null for a search that could not be made. */
+export interface Looked { question: string; searches: { what: string | null; found: number; titles: string[]; problem: string | null }[] }
+
+export const ModelLooked = ({ of }: { of?: Looked[] }) => <>{(of ?? []).map((q, i) => <details key={i} className="more"><summary>{q.searches.length ? `The model searched ${q.searches.length === 1 ? "once" : `${q.searches.length} times`}` : "The model searched for nothing"}: {q.question}</summary>
+  <ol className="small">{q.searches.map((s, n) => <li key={n}>{s.problem ? <>A search that could not be made: {s.problem}</> : <>{s.what}: {s.found === 0 ? "nothing found" : <><b>{num(s.found)}</b> found{s.titles.length > 0 && <span className="muted"> ({s.titles.join(", ")}{s.found > s.titles.length ? ", …" : ""})</span>}</>}</>}</li>)}</ol></details>)}</>;
 
 /** What a function gives, in words: "list of Invoice record" is a list of Invoice records. */
 const givesText = (gives: string) => (gives.startsWith("list of ") ? `${gives.slice(0, 8)}${gives.endsWith(" record") ? `${gives.slice(8)}s` : gives.slice(8)}` : gives);
@@ -81,6 +86,7 @@ export function Answered({ ws, answer, total = answer.records?.length ?? 0 }: { 
         {total > answer.records.length && <p className="xs muted">The first {answer.records.length} are shown.</p>}</>)
         : <p style={{ fontSize: 20, fontWeight: 600, margin: 0 }}>{plain || "Nothing: a value that it needs is blank"}</p>}
       {answer.today && <p className="xs muted">As of {show(answer.today)}. It can be different on another day.</p>}
+      <ModelLooked of={answer.model_looked} />
       {answer.looked_at.count > 0 && <details className="more"><summary>Looked at {num(answer.looked_at.count)} {answer.looked_at.count === 1 ? "record" : "records"}</summary>
         <div style={{ maxHeight: 260, overflow: "auto" }}><Records ws={ws} items={answer.looked_at.records} /></div>
         {answer.looked_at.count > answer.looked_at.records.length && <p className="xs muted">The first {answer.looked_at.records.length} are shown.</p>}</details>}
@@ -217,7 +223,7 @@ function Edit({ ws, old, start, onClose, onSaved }: { ws: string; old: CodeFunct
           <p className="mono xs">change(invoice, paid=100) create(Booking, amount=100) link(booking, invoice) unlink(booking, invoice) delete(booking)</p>
           <p>One that gives a value can read, follow and search records too, and it can give records: <span className="mono">-&gt; list[Invoice]</span>. Members ask it on this page or on a record, and an action can look up a single value with it.</p>
           <p>It can ask another system that an owner added under Integrations, such as <span className="mono">ask_system("rates", currency="USD")</span>, and work on with the answer, as in <span className="mono">found["rate"]</span>. The answer is blank when that system knows nothing. A formula, metric or rule cannot use such a function.</p>
-          <p>If an owner allows it under Administration, it can ask a model: <span className="mono">ask_model("What does the customer want?", gives=["refund", "repair", "other"], message=note.text)</span>. The answer is one of these words, or <span className="mono">"number"</span>, <span className="mono">"text"</span>, <span className="mono">"date"</span>, <span className="mono">"yesno"</span> or a table of them, and blank when the values do not tell. A model can be wrong, so let a person approve what matters.</p>
+          <p>If an owner allows it under Administration, it can ask a model: <span className="mono">ask_model("What does the customer want?", gives=["refund", "repair", "other"], message=note.text)</span>. The answer is one of these words, or <span className="mono">"number"</span>, <span className="mono">"text"</span>, <span className="mono">"date"</span>, <span className="mono">"yesno"</span> or a table of them, and blank when the values do not tell. A model can be wrong, so let a person approve what matters. With <span className="mono">{'reads={"Invoice": ["number", "amount"]}'}</span> it can look up records of these types by itself, and sees only these properties.</p>
           <p>Nothing changes while it runs. The list of changes is shown first, and all of them are made together, or none is.</p>
         </div>
       </details>
