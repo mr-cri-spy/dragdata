@@ -54,7 +54,7 @@ export function FolderBar({ ws, folders, chosen, onChoose, canEdit, owner, onCha
         </div>}
       </div>
       <div className="panel-body stack tight">
-        {folders.items.length === 0 ? <p className="small muted">Put files and dashboards that belong together in a folder. A security label on a folder covers all of them, also those you add later.</p> : (
+        {folders.items.length === 0 ? <p className="small muted">Put files, dashboards, object types and metrics that belong together in a folder. A security label on a folder covers all of them, also those you add later.</p> : (
           <div className="row wrap" role="group" aria-label="Choose a folder">
             <button className={`btn sm ${chosen === null ? "primary" : "ghost"}`} aria-pressed={chosen === null} onClick={() => onChoose(null)}>All files</button>
             {folders.items.map((f) => (
@@ -106,7 +106,7 @@ function Team({ ws, folder, onClose, onDone }: { ws: string; folder: Placed; onC
       <button className="btn primary" disabled={busy || !members.data} onClick={() => run(() => put(`/workspaces/${ws}/folders/${folder.id}/team`, { people, only_team: only }), "Team saved").then((r) => { if (r) { onDone(); onClose(); } })}>Save</button>
     </>}>
       <div className="stack">
-        <p className="small muted">These people add files to this folder and to those inside it, and make and change dashboards there, also when they can only read the rest. It shows them nothing that is hidden from them.</p>
+        <p className="small muted">These people add files to this folder and to those inside it, and make and change the dashboards, object types and metrics there, also when they can only read the rest. It shows them nothing that is hidden from them.</p>
         <Async state={members} rows={2}>{(d) => <fieldset className="field choices"><legend className="small">People</legend>
           <div className="stack tight" style={{ maxHeight: 220, overflowY: "auto" }}>{d.items.filter((m) => m.role !== "owner" || people.includes(m.id)).map((m) => (
             <label key={m.id} className="check"><input type="checkbox" checked={people.includes(m.id)} onChange={(e) => setPeople(e.target.checked ? [...people, m.id] : people.filter((x) => x !== m.id))} /> {m.name || m.email} <span className="xs muted">{m.role}{m.sees && ", sees only some records, so a team changes nothing for them"}</span></label>
@@ -119,19 +119,38 @@ function Team({ ws, folder, onClose, onDone }: { ws: string; folder: Placed; onC
   );
 }
 
-/** Which folder a file is in, to change it. */
-export function InFolder({ ws, file, folders, canEdit, onChanged }: { ws: string; file: FileRow; folders: Folders; canEdit: boolean; onChanged: () => void }) {
-  const { run, busy } = useAction();
+/** Which folder something is in, to change it. `canEdit` is whether they may change what is in no folder. */
+export function Place({ name, at: now, folders, canEdit, fixed, onMove }: { name: string; at: string | null; folders: Folders; canEdit: boolean; fixed?: boolean; onMove: (to: string | null) => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false);
   if (!folders.items.length) return null;
-  const at = folders.items.find((f) => f.id === file.folder_id);
-  if (!(at ? at.may_change : canEdit)) return at ? <><span className="faint">Folder</span> {at.path}</> : null;
+  const at = folders.items.find((f) => f.id === now);
+  if (fixed || !(at ? at.may_change : canEdit)) return at ? <><span className="faint">Folder</span> {at.path}</> : null;
   return (
     <label className="row"><span className="faint">Folder</span>
-      <select className="input sm" style={{ width: "auto" }} disabled={busy} value={file.folder_id ?? ""} aria-label={`Folder of ${file.filename}`}
-        onChange={(e) => { const to = e.target.value || null; run(() => post(`/workspaces/${ws}/folders/files`, { files: [file.id], folder_id: to }), "Moved, with every version of the file").then(onChanged); }}>
+      <select className="input sm" style={{ width: "auto" }} disabled={busy} value={now ?? ""} aria-label={`Folder of ${name}`}
+        onChange={(e) => { setBusy(true); void onMove(e.target.value || null).finally(() => setBusy(false)); }}>
         {(canEdit || !at) && <option value="">None</option>}
         {folders.items.filter((f) => f.may_change || f.id === at?.id).map((f) => <option key={f.id} value={f.id}>{f.path}{f.covered.length ? ` (${f.covered.join(", ")})` : ""}</option>)}
       </select>
     </label>
   );
+}
+
+/** The folder in which something new is made. With `loose` it can be in none. */
+export function ChooseFolder({ folders, value, loose, onChange }: { folders: Folders; value: string | null; loose: boolean; onChange: (id: string | null) => void }) {
+  const open = folders.items.filter((f) => f.may_change);
+  if (!open.length) return null;
+  return (
+    <Field label="Folder"><select className="input" value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
+      {loose ? <option value="">None</option> : value === null && <option value="" disabled>Choose one</option>}
+      {open.map((f) => <option key={f.id} value={f.id}>{f.path}{f.covered.length ? ` (${f.covered.join(", ")})` : ""}</option>)}
+    </select></Field>
+  );
+}
+
+/** Which folder a file is in. */
+export function InFolder({ ws, file, folders, canEdit, onChanged }: { ws: string; file: FileRow; folders: Folders; canEdit: boolean; onChanged: () => void }) {
+  const { run } = useAction();
+  return <Place name={file.filename} at={file.folder_id ?? null} folders={folders} canEdit={canEdit}
+    onMove={(to) => run(() => post(`/workspaces/${ws}/folders/files`, { files: [file.id], folder_id: to }), "Moved, with every version of the file").then(onChanged)} />;
 }

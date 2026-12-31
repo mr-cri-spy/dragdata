@@ -15,7 +15,7 @@ export interface FunctionInput { name: string; kind: string; blank: boolean; obj
 export type Given = Value | Value[];
 export interface Example { given: Given[]; gives: Given; today?: string | null }
 export interface CodeFunction {
-  on_records?: boolean;
+  on_records?: boolean; asks?: string[]; asks_model?: boolean;
   name: string; version: number; code: string; steps: StepsOf | null; examples: Example[]; by: string | null; at: string; used_by: string[]; use: string; about: string;
   inputs: FunctionInput[]; gives: string | null; problem: string | null; earlier: { version: number; code: string; steps: StepsOf | null; by: string | null; at: string }[];
 }
@@ -60,10 +60,10 @@ export function ListInput({ label, value, onChange }: { label: string; value: Va
 export interface Seen { id: string; title: string; type: string }
 export interface Answer { gives: string; today: string | null; value: Given; records: Seen[] | null; looked_at: { count: number; records: Seen[] }; model_looked?: Looked[] }
 /** What a model did by itself for one question: its searches, and the functions it called, which say what they ``gave``. ``what`` is null for a search that could not be made. */
-export interface Looked { question: string; searches: { what: string | null; found: number; titles: string[]; problem: string | null; gave?: string | null }[] }
+export interface Looked { question: string; searches: { what: string | null; found: number; titles: string[]; problem: string | null; gave?: string | null; noted?: boolean | null }[] }
 
 export const ModelLooked = ({ of }: { of?: Looked[] }) => <>{(of ?? []).map((q, i) => <details key={i} className="more"><summary>{q.searches.length ? `The model took ${q.searches.length === 1 ? "one step" : `${q.searches.length} steps`}` : "The model answered at once"}: {q.question}</summary>
-  <ol className="small">{q.searches.map((s, n) => <li key={n}>{s.problem ? <>{s.what ?? "A search"} did not work: {s.problem}</> : s.gave != null ? <>{s.what} gave <b>{s.gave}</b></> : <>{s.what}: {s.found === 0 ? "nothing found" : <><b>{num(s.found)}</b> found{s.titles.length > 0 && <span className="muted"> ({s.titles.join(", ")}{s.found > s.titles.length ? ", …" : ""})</span>}</>}</>}</li>)}</ol></details>)}</>;
+  <ol className="small">{q.searches.map((s, n) => <li key={n}>{s.problem ? <>{s.what ?? "A search"} did not work: {s.problem}</> : s.noted != null ? <>{s.what} {s.noted ? <>was <b>asked for</b></> : "would change nothing"}</> : s.gave != null ? <>{s.what} gave <b>{s.gave}</b></> : <>{s.what}: {s.found === 0 ? "nothing found" : <><b>{num(s.found)}</b> found{s.titles.length > 0 && <span className="muted"> ({s.titles.join(", ")}{s.found > s.titles.length ? ", …" : ""})</span>}</>}</>}</li>)}</ol></details>)}</>;
 
 /** What a function gives, in words: "list of Invoice record" is a list of Invoice records. */
 const givesText = (gives: string) => (gives.startsWith("list of ") ? `${gives.slice(0, 8)}${gives.endsWith(" record") ? `${gives.slice(8)}s` : gives.slice(8)}` : gives);

@@ -6,7 +6,6 @@ warnings before a change can never disagree."""
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection
 from typing import Any
 
 import sqlalchemy as sa
@@ -19,6 +18,7 @@ from . import graphops as G
 from . import impact
 from . import measures as M
 from .combine import _refs
+from .visibility import EVERYTHING, View
 
 MANY = 40  # files above this are shown together when they fill the same types
 _FILLS = ("key", "property", "link", "linked_property")  # a column that links to a record also makes that record
@@ -38,7 +38,7 @@ class _Graph:
             self.edges.setdefault((a, b), how)
 
 
-def flow(conn: Connection, ws: str, role: str, closed: Collection[str] = ()) -> dict:
+def flow(conn: Connection, ws: str, role: str, view: View = EVERYTHING) -> dict:
     g, owner = _Graph(), role == "owner"
     types = G._type_map(conn, ws)
     f, d, m = T.files.c, T.datasets.c, T.mappings.c
@@ -117,6 +117,8 @@ def flow(conn: Connection, ws: str, role: str, closed: Collection[str] = ()) -> 
     saved = {x.name: (x.id, M.MeasureDefinition.model_validate(x.definition)) for x in conn.execute(
         sa.select(k.id, k.name, k.definition).where(k.workspace_id == ws).order_by(k.title))}
     for mid, md in saved.values():
+        if md.name in view.measures:
+            continue
         g.node(mid, md.kind, md.title, link=f"measure:{md.name}")
     a = T.action_types.c
     actions = {x.name: x.id for x in conn.execute(sa.select(a.id, a.name, a.title).where(a.workspace_id == ws, a.status == "active"))
@@ -125,7 +127,7 @@ def flow(conn: Connection, ws: str, role: str, closed: Collection[str] = ()) -> 
         for _, part in md.uses():
             if part in saved:
                 g.edge(saved[part][0], mid, "is part of it")
-    boards = [b for b in conn.execute(sa.select(T.dashboards).where(T.dashboards.c.workspace_id == ws)) if b.id not in closed]
+    boards = [b for b in conn.execute(sa.select(T.dashboards).where(T.dashboards.c.workspace_id == ws)) if b.id not in view.boards]
     link_types = G._link_type_map(conn, ws)
     direct: dict[str, set[str]] = {}  # dashboard -> the types it lists itself, not through a metric
     for b in boards:

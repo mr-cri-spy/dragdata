@@ -351,13 +351,42 @@ exactly what they work out.
 
 It was tested with a stand-in for the model, not yet with a real key. How often the answers are right was not measured.
 
+### Changes that the model asks for
+
+```python
+def handle(mail: text) -> changes:
+    """What has to be done about a mail."""
+    said = ask_model("What does this mail ask for?", gives=["done", "unclear"],
+                     reads={"Invoice": ["number", "amount"]}, does=[take_off, remind], mail=mail)
+    if said == "unclear":
+        create(Task, text="Read this mail: " + mail)
+```
+
+With `does` the model decides which of up to 5 functions run, how often and with what. They are functions of the workspace that
+[give changes](#a-function-that-decides-everything-an-action-changes), here one that takes something off an invoice and one that makes a task.
+
+- **Nothing is changed while the model works.** What the functions want to change joins the list of the function that asks. The form of the
+  action shows that list, and it is worked out again and compared when the action runs. The undo is that of any action. Let the action need an approval
+  where it matters.
+- **It can only do what these functions do**, with values of the right kind, and only to records that it found with `reads`. It cannot make up a record.
+- **You see each request** next to the searches when you try the function, also one that did not work, and why. The model hears only whether it was noted.
+- One that stops halfway leaves nothing in the list. The same request with the same values counts once for each question.
+- A function that asks a model or another system itself cannot be named. The one that asks has to give changes too.
+- A type that a label closes to someone stops it before anything is sent, also when only a named function works with that type.
+- An answer is used again only if the same requests still lead to the same changes. Otherwise the model is asked anew.
+
+These are functions, not actions: the checks, the role and the approval are those of the action that calls the first function, and those of other
+actions are not looked at. Searches, calls and requests count together towards the 12.
+
+It was tested with a stand-in for the model, not yet with a real key, so how well a model chooses was not measured.
+
 ## A function from steps, without code
 
 "New function without code" on the same page opens a form. Say what goes in, add the steps, and say what comes out:
 
 | | Steps |
 |---|---|
-| Read | Find records (of a type, linked to a record, or some of an earlier list), count or add up a list, use another function, ask another system, ask a model, which can look up records and use functions by itself |
+| Read | Find records (of a type, linked to a record, or some of an earlier list), count or add up a list, use another function, ask another system, ask a model, which can look up records, use functions and ask for changes by itself |
 | Work out | Calculate, write a text with values in it, choose a value by conditions |
 | Go through | Steps for each of a list, steps only when a condition holds, and otherwise others |
 | Change | Change, create, link, unlink or delete a record |
@@ -372,8 +401,8 @@ It was tested with a stand-in for the model, not yet with a real key. How often 
 - A blank meets no condition except "is blank" and "is not", and a calculation with a blank is blank, unless "0 if blank" is ticked.
 - One function has up to 40 steps, three deep inside each other. The text that they make has to fit in the 4,000 characters of any function.
 
-In a step that asks a model, tick the types and properties that it may look up. It then searches by itself, and answers in a fixed form. It
-cannot call other functions or actions by itself, as it can in Foundry's AIP Logic: the steps after it do that.
+In a step that asks a model, tick the types and properties that it may look up. It then searches by itself, and answers in a fixed form.
+Tick functions for it to use, and, when the function gives what it changes, those whose changes it may ask for.
 
 ## Cases that a function has to get right
 
@@ -470,6 +499,6 @@ never shown or handed to the code. But the values do leave DataGram: whoever may
 
 ## What it cannot do
 
-Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Import a library (it can ask [a function on your server](#functions-with-libraries-on-your-own-server) that does), merge records, or let a model decide which function or action comes next. Foundry can do these.
+Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Import a library (it can ask [a function on your server](#functions-with-libraries-on-your-own-server) that does), merge records, or let a model run an action with that action's own checks and approval. Foundry can do these.
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.

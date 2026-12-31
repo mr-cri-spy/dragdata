@@ -20,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 48
+SCHEMA_VERSION = 49
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -770,6 +770,17 @@ model_answers = sa.Table(  # what a language model answered a function, see ``as
 folder_boards = sa.Table(
     "folder_boards", metadata,
     sa.Column("dashboard_id", sa.String(40), sa.ForeignKey("dashboards.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), nullable=False, index=True))
+
+# The same for a kind of record, and for a metric or rule.
+folder_types = sa.Table(
+    "folder_types", metadata,
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), nullable=False, index=True))
+
+folder_measures = sa.Table(
+    "folder_measures", metadata,
+    sa.Column("measure_id", sa.String(40), sa.ForeignKey("measures.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), nullable=False, index=True))
 
 explorations = sa.Table(

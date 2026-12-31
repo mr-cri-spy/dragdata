@@ -2,9 +2,10 @@ import { DetailedLinksPanel, type DetailedLink } from "../components/detailed";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Check, Eye, Info, Pencil, Plus, X } from "lucide-react";
-import { patch, put } from "../api";
+import { draftOf, patch, post, put } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Modal, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { Place, useFolders, type Folders } from "../components/folders";
 import { FormatProperty } from "../components/format";
 import { RenameProperty } from "../components/rename";
 import { CodeFunctionsPanel } from "../components/code";
@@ -29,14 +30,15 @@ const SEES: Record<Role, string> = { viewer: "Everyone", editor: "Editors and ow
 
 export interface ObjectType {
   id: string; name: string; concept: string; key_property: string | null; title_property: string | null; description: string | null;
-  status: string; origin: string; properties: { name: string; type: string; description?: string; declared?: boolean; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[]; format?: Format; group?: InGroup }[]; version: number; object_count: number; formulas: Formula[]; linked: LinkedName[];
+  status: string; origin: string; properties: { name: string; type: string; description?: string; declared?: boolean; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[]; format?: Format; group?: InGroup }[]; version: number; object_count: number; folder_id: string | null; may_change: boolean; formulas: Formula[]; linked: LinkedName[];
 }
 export interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number; one_target: boolean; one_source: boolean; most_targets: number; most_sources: number; over_limit: number }
 interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; shared_properties: SharedProperty[]; formula_functions: FormulaFunction[]; detailed_links: DetailedLink[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
 interface Action { id: string; name: string; required_role: string; allowed: boolean; audit_action: string; rollback: string; times_used: number }
 
-function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t: ObjectType; shared: SharedProperty[]; functions: FormulaFunction[]; ws: string; canEdit: boolean; isOwner: boolean; onChanged: () => void }) {
+function TypeCard({ t, shared, functions, ws, folders, editor, isOwner, onChanged }: { t: ObjectType; folders: Folders; shared: SharedProperty[]; functions: FormulaFunction[]; ws: string; editor: boolean; isOwner: boolean; onChanged: () => void }) {
   const { run, busy } = useAction();
+  const canEdit = t.may_change;
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(t.name);
   const [property, setProperty] = useState<string | null>(null);
@@ -71,6 +73,7 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
       </div>
       <div className="panel-body stack tight">
         {t.description && <p className="small muted">{t.description}</p>}
+        <div className="small"><Place name={t.name} at={t.folder_id} folders={folders} canEdit={editor} fixed={!!draftOf(ws)} onMove={(to) => run(() => post(`/workspaces/${ws}/folders/types`, { object_type_id: t.id, folder_id: to }), `${t.name} moved`).then(() => { folders.reload(); onChanged(); })} /></div>
         <dl className="kv">
           <dt>Identity key</dt><dd className="mono xs">{t.key_property ?? "none (matched by title)"}</dd>
           <dt>Title property</dt>
@@ -198,8 +201,9 @@ type OTab = "types" | "functions" | "interfaces" | "shared" | "links" | "mapping
 export function Ontology() {
   const { ws = "" } = useParams();
   const { workspaces } = useSession();
-  const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer";
+  const own = workspaces.find((w) => w.id === ws), role = own?.role ?? "viewer";
   const canEdit = role !== "viewer";
+  const folders = useFolders(ws, own?.limited), adds = canEdit || folders.items.some((f) => f.may_change); // the team of a folder adds types to it
   const state = useApi<OntologyData>(`/workspaces/${ws}/ontology`, [ws]);
   const actions = useApi<{ role: string; items: Action[] }>(`/workspaces/${ws}/actions`, [ws]);
   useOnEvents(state.reload, 1500);
@@ -213,6 +217,7 @@ export function Ontology() {
         actions={canEdit && <DraftButton ws={ws} />} />
       <Async state={state}>
         {(d) => {
+          const mine = new Set(d.object_types.filter((t) => t.may_change).map((t) => t.id));
           const names = new Map(d.object_types.map((t) => [t.id, t.name]));
           return (
             <>
@@ -226,13 +231,13 @@ export function Ontology() {
                 { id: "versions", label: "Version history" },
                 { id: "actions", label: "Actions" },
               ]} />
-              {adding === "type" && <NewType onClose={() => setAdding(null)} onSaved={added} />}
+              {adding === "type" && <NewType folders={folders} loose={canEdit} onClose={() => setAdding(null)} onSaved={added} />}
               {adding === "link" && <NewLink types={d.object_types} onClose={() => setAdding(null)} onSaved={added} />}
-              {canEdit && tab === "types" && <div className="row" style={{ justifyContent: "flex-end", marginBottom: 12 }}><button className="btn primary" onClick={() => setAdding("type")}><Plus size={14} /> New object type</button></div>}
+              {adds && tab === "types" && <div className="row" style={{ justifyContent: "flex-end", marginBottom: 12 }}><button className="btn primary" onClick={() => setAdding("type")}><Plus size={14} /> New object type</button></div>}
               {canEdit && tab === "links" && d.object_types.length > 0 && <div className="row" style={{ justifyContent: "flex-end", marginBottom: 12 }}><button className="btn primary" onClick={() => setAdding("link")}><Plus size={14} /> New link</button></div>}
               {tab === "types" && (d.object_types.length === 0 ? <div className="panel"><Empty title="No object types yet"><p>Upload files and DataGram will propose types from their columns. Or write the first one down yourself.</p></Empty></div> : (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))", gap: 16 }}>
-                  {d.object_types.map((t) => <TypeCard key={t.id} t={t} shared={d.shared_properties} functions={d.formula_functions} ws={ws} canEdit={canEdit} isOwner={role === "owner"} onChanged={state.reload} />)}
+                  {d.object_types.map((t) => <TypeCard key={t.id} t={t} shared={d.shared_properties} functions={d.formula_functions} ws={ws} folders={folders} editor={canEdit} isOwner={role === "owner"} onChanged={state.reload} />)}
                 </div>
               ))}
               {tab === "interfaces" && <InterfacesPanel ws={ws} items={d.interfaces} types={d.object_types} links={d.link_types} canEdit={canEdit} onChanged={state.reload} />}
@@ -250,9 +255,9 @@ export function Ontology() {
                             <td><TypeChip name={names.get(l.target_type_id)} /></td>
                             <td className="mono xs">{l.via_property?.startsWith("manual:") ? "by hand" : l.via_property?.replace("column:", "") ?? "–"}</td>
                             <td className="num">{num(l.link_count)}</td>
-                            <td><LinkLimit ws={ws} link={l} source={names.get(l.source_type_id) ?? "record"} target={names.get(l.target_type_id) ?? "record"} canEdit={canEdit} onChanged={state.reload} /></td>
+                            <td><LinkLimit ws={ws} link={l} source={names.get(l.source_type_id) ?? "record"} target={names.get(l.target_type_id) ?? "record"} canEdit={mine.has(l.source_type_id) && mine.has(l.target_type_id)} onChanged={state.reload} /></td>
                             <td className="small" style={{ maxWidth: 380 }}>{l.rationale ?? "–"}</td>
-                            <td><span className="row nowrap"><StatusPill state={l.status} />{canEdit && l.link_count === 0 && /^(manual|column):/.test(l.via_property ?? "") && <DeleteLink link={l} onDeleted={state.reload} />}</span></td>
+                            <td><span className="row nowrap"><StatusPill state={l.status} />{mine.has(l.source_type_id) && mine.has(l.target_type_id) && l.link_count === 0 && /^(manual|column):/.test(l.via_property ?? "") && <DeleteLink link={l} onDeleted={state.reload} />}</span></td>
                           </tr>
                         ))}
                       </tbody>

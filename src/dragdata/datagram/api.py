@@ -121,6 +121,7 @@ class MemberLimitBody(BaseModel):
 
 
 log = logging.getLogger("dragdata.datagram")
+_OF_MEASURES = ("metric.", "rule.", "measure.")  # what the audit log calls what happened to a metric or rule
 SHOWN_AT_ONCE = 300  # review tasks on a page
 NOT_KEPT = "The file of this old version was not kept. What it said is still in the history of the records"
 
@@ -179,6 +180,18 @@ class ToFolder(BaseModel):
 class BoardToFolder(BaseModel):
     """``folder_id`` null takes the dashboard out."""
     dashboard_id: str = Field(max_length=40)
+    folder_id: str | None = Field(max_length=40)
+
+
+class TypeToFolder(BaseModel):
+    """``folder_id`` null takes the kind of record out."""
+    object_type_id: str = Field(max_length=40)
+    folder_id: str | None = Field(max_length=40)
+
+
+class MeasureToFolder(BaseModel):
+    """``folder_id`` null takes the metric or rule out."""
+    name: str = Field(max_length=120)
     folder_id: str | None = Field(max_length=40)
 
 
@@ -777,6 +790,35 @@ def build_router(rt: Runtime) -> APIRouter:
             role = ws_guard(conn, ws, user)  # the team of a folder may more there
             name, touched = DB.move(conn, ws, body.dashboard_id, body.folder_id, View.load(conn, ws, role, user["id"]), user["id"], role)
             audit(conn, ws, user, "dashboard.moved", body.dashboard_id, {"name": name, "folder_id": body.folder_id, "labels": sorted(touched)})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/folders/types")
+    def move_type(ws: str, body: TypeToFolder, user: dict = Depends(current_user)) -> dict:
+        """Put a kind of record in a folder, or take it out. A label on the folder covers its records with their names."""
+        with engine.begin() as conn, _said_plainly():
+            role, t = ws_guard(conn, ws, user), T.object_types.c
+            folders.in_turn(conn, ws)
+            here = T.hold(conn, T.object_types, t.workspace_id == ws, t.id == body.object_type_id)
+            if not here or body.object_type_id in View.load(conn, ws, role, user["id"]).closed:
+                raise HTTPException(404, "Object type not found")
+            touched = folders.put_in(conn, ws, T.folder_types, body.object_type_id, body.folder_id, user["id"], role)
+            _covers(conn, ws, touched)
+            name = conn.execute(sa.select(t.name).where(t.id == body.object_type_id)).scalar_one()
+            audit(conn, ws, user, "type.moved", body.object_type_id, {"name": name, "folder_id": body.folder_id, "labels": sorted(touched)})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/folders/measures")
+    def move_measure(ws: str, body: MeasureToFolder, user: dict = Depends(current_user)) -> dict:
+        """Put a metric or rule in a folder, or take it out."""
+        with engine.begin() as conn, _said_plainly():
+            role, m = ws_guard(conn, ws, user), T.measures.c
+            folders.in_turn(conn, ws)
+            here = T.hold(conn, T.measures, m.workspace_id == ws, m.name == body.name)
+            if not here or body.name in View.load(conn, ws, role, user["id"]).measures:
+                raise HTTPException(404, "Metric or rule not found")
+            mid = conn.execute(sa.select(m.id).where(m.workspace_id == ws, m.name == body.name)).scalar_one()
+            touched = folders.put_in(conn, ws, T.folder_measures, mid, body.folder_id, user["id"], role)
+            audit(conn, ws, user, "measure.moved", mid, {"name": body.name, "folder_id": body.folder_id, "labels": sorted(touched)})
         return {"ok": True}
 
     @router.put("/workspaces/{ws}/folders/{did}/team")
@@ -1520,7 +1562,10 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/ontology")
     def ontology(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         with DR.reading(engine, ws, user, draft) if draft else engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
+            role = ws_guard(conn, ws, user)
+            view = View.load(conn, ws, role, user["id"])
+            at, rights = folders.within(conn, ws, T.folder_types), folders.Rights(conn, ws, user["id"], role)
+            metrics, sees_all = set(conn.execute(sa.select(T.measures.c.name).where(T.measures.c.workspace_id == ws)).scalars()), labels.sees_all(conn, ws, user["id"], role)
             types = conn.execute(sa.select(T.object_types).where(T.object_types.c.workspace_id == ws)
                                  .order_by(T.object_types.c.created_at)).mappings().all()
             counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
@@ -1542,7 +1587,7 @@ def build_router(rt: Runtime) -> APIRouter:
             by_id = {t["id"]: dict(t) for t in types}
             versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
                                     .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
-        return {"object_types": [{**t, "object_count": counts.get(t["id"], 0), "properties": [
+        return {"object_types": [{**t, "object_count": counts.get(t["id"], 0), "folder_id": at.get(t["id"]), "may_change": rights.may(at.get(t["id"])), "properties": [
                     {**p, "visible_to": limits.get(t["id"], {}).get(p["name"], "viewer"),
                      "labels": labelled.get((t["id"], p["name"]), [])} for p in view.described(t["id"], t["properties"])],
                                   "formulas": calculated.get(t["id"], []), "linked": linked.names(linked.ends(by_id, ltypes, t["id"]))}
@@ -1553,12 +1598,13 @@ def build_router(rt: Runtime) -> APIRouter:
                 "detailed_links": detailed,
                 "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
                                 "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],
-                "mappings": [view.mapping(m) for m in maps], "versions": [{**v, "change": P.FM.history(v["change"] or {}, types, view)} for v in versions]}
+                "mappings": [view.mapping(m) for m in maps], "versions": [{**v, "change": P.FM.history(v["change"] or {}, types, view)} for v in versions
+                                                                                    if P.M.told(v["change"] or {}, metrics, view, sees_all)]}
 
     @router.put("/workspaces/{ws}/ontology/types")
-    def add_type(ws: str, body: P.MD.NewType, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
-        """Write down an object type before there is a file about it."""
-        return P.ask(engine, ws, user, "save_type", body, draft=draft)
+    def add_type(ws: str, body: P.MD.NewType, folder_id: str | None = Query(None, max_length=40), user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Write down an object type before there is a file about it. ``folder_id`` is where it is made."""
+        return P.ask(engine, ws, user, "save_type", body, folder_id or "", draft=draft)
 
     @router.delete("/workspaces/{ws}/ontology/types/{tid}")
     def delete_type(ws: str, tid: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
@@ -1599,7 +1645,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def _called(ws: str, user: dict, table: sa.Table, rid: str, draft: str | None) -> str:
         """The name of a type or link, which the review task and the audit log then show."""
         with DR.reading(engine, ws, user, draft) if draft else engine.connect() as conn:
-            ws_guard(conn, ws, user, "editor")
+            P.may_ask(conn, ws, user)
             name = conn.execute(sa.select(table.c.name).where(table.c.workspace_id == ws, table.c.id == rid)).scalar()
         if name is None:
             raise HTTPException(404, "Not found")
@@ -1614,7 +1660,7 @@ def build_router(rt: Runtime) -> APIRouter:
         """Where data comes in, what is made from it and what uses it. For readers from whom nothing is hidden."""
         with engine.connect() as conn:
             role = ws_guard(conn, ws, user)
-            return jsonable(flow(conn, ws, role, View.load(conn, ws, role, user["id"]).boards))
+            return jsonable(flow(conn, ws, role, View.load(conn, ws, role, user["id"])))
 
     @router.get("/workspaces/{ws}/ontology/types/{tid}/usage")
     def type_usage(ws: str, tid: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
@@ -2346,10 +2392,16 @@ def build_router(rt: Runtime) -> APIRouter:
                 .where(T.audit_events.c.workspace_id == ws).order_by(T.audit_events.c.id.desc()).limit(300)).mappings().all()
             told = labels.audited(conn, ws, user["id"], role)
             seen = [x for r in rows if (x := told(dict(r)))]
-            # Nobody can tell any more which folder a deleted dashboard was in, and so not which label covered it.
+            m = T.measures.c
+            named = {i: n for i, n in conn.execute(sa.select(m.id, m.name).where(m.workspace_id == ws))}
+            # Nobody can tell any more which folder a deleted dashboard or metric was in, and so not which label covered it.
             lost = set() if role == "owner" and labels.sees_all(conn, ws, user["id"], role) else {
-                r["target"] for r in seen if str(r["action"]).startswith("dashboard.")} - set(conn.execute(sa.select(T.dashboards.c.id).where(T.dashboards.c.workspace_id == ws)).scalars())
-        return {"items": [{**r, "detail": {}} if view or r["target"] in view.boards or r["target"] in lost else r for r in seen]}
+                r["target"] for r in seen if str(r["action"]).startswith(("dashboard.", *_OF_MEASURES))} - set(conn.execute(sa.select(T.dashboards.c.id).where(
+                    T.dashboards.c.workspace_id == ws)).scalars()) - named.keys()
+            kept = view.boards | {i for i, n in named.items() if n in view.measures} | view.measures | lost
+        # A deleted metric is known there by its name.
+        return {"items": [{**r, "detail": {}, **({"target": None} if r["action"] == "measure.deleted" else {})} if r["target"] in kept
+                          else {**r, "detail": {}} if view else r for r in seen]}
 
     @router.get("/domain-packs")
     def domain_packs(user: dict = Depends(current_user)) -> dict:

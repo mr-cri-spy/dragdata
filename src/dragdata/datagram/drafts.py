@@ -187,7 +187,9 @@ def _add(engine: Engine, ws: str, user: dict, rid: str, op: str, body: BaseModel
         before = task["payload"]["steps"]
         if len(before) >= MAX_STEPS:
             raise ActionError(f"A draft can hold {MAX_STEPS} changes. Finish this one first", 409)
-        P.make_all(conn, ws, task, reader=role, view=View.load(conn, ws, role, user["id"]))
+        view = View.load(conn, ws, role, user["id"])
+        P.make_all(conn, ws, task, reader=role, view=view)
+        P.in_the_open(conn, ws, op, at, body, view)
         step, done = _tried(conn, ws, (user, role), op, at, body, T.new_id("st"))
     _replace(engine, ws, user, rid, before, [*before, step])
     return {"ok": True, "drafted": True, **({"id": done["id"]} if "id" in done else {})}

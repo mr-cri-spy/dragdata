@@ -217,10 +217,11 @@ class World:
     def ask_system(self, name: str, values: dict[str, Any]) -> Any:
         return self.outside.ask(name, values)
 
-    def ask_model(self, question: str, gives: Any, values: dict[str, Any], reads: dict[str, tuple[str, ...]], calls: dict[str, P.Usable]) -> Any:
+    def ask_model(self, question: str, gives: Any, values: dict[str, Any], reads: dict[str, tuple[str, ...]], calls: dict[str, P.Usable],
+                  does: dict[str, P.Usable]) -> Any:
         """What it was read from has to be open to every member, whoever asks. ``view`` sees to that for properties, though not for the names
         and keys of records, which it does not hide."""
-        looker = looking.Looker(self, reads, calls) if reads or calls else None
+        looker = looking.Looker(self, reads, calls, does) if reads or calls or does else None
         if (every := labels.open_types(self.conn, self.ws, None, "viewer")) is not None:
             for tid in sorted((self.told_by() | (looker.type_ids if looker else set())) - every, key=str):
                 name = self.types[tid]["name"] if tid in self.types else "a type of record"
@@ -232,6 +233,14 @@ class World:
         return self.sources | {r.object_type_id for r in self.rows.values()} | {tid for tid, _ in self.behind}
 
     # ----------------------------------------------------------------- changing
+    def noted(self) -> tuple[Any, ...]:
+        """Every change so far, to go ``back`` to if what comes next stops halfway."""
+        return {i: dict(v) for i, v in self.values.items()}, dict(self.made), dict(self.joined), dict(self.cut), dict(self.gone)
+
+    def back(self, noted: tuple[Any, ...]) -> None:
+        values, made, joined, cut, gone = noted
+        self.values, self.made, self.joined, self.cut, self.gone = {i: dict(v) for i, v in values.items()}, dict(made), dict(joined), dict(cut), dict(gone)
+
     def _fits(self, t: dict, p: dict, v: Any) -> None:
         kind, got = F.kind_of(p), P._kind(v)
         if v in (None, ""):
@@ -379,6 +388,7 @@ def touches(conn: Connection, ws: str, names: set[str], type_id: str) -> list[st
     if not names:
         return []
     ready, t = CF.ready(conn, ws), G._type_map(conn, ws)[type_id]
+    names = _with_behind(names, ready)
     have, before = {p["name"] for p in t["properties"]}, current_names(t["properties"])
     used = {before.get(p, p) for n in names if n in ready for word, props, _ in ready[n].names
             if not word or word.casefold() == t["name"].casefold() for p in props}
@@ -386,12 +396,17 @@ def touches(conn: Connection, ws: str, names: set[str], type_id: str) -> list[st
     return sorted(used & have)
 
 
+def _with_behind(names: set[str], ready: dict[str, P.Function]) -> set[str]:
+    """Also those that a model may run for them, which work on records of their own."""
+    return names.union(*(P.behind(ready[n], ready) for n in names if n in ready))
+
+
 def about(conn: Connection, ws: str, names: set[str], type_id: str) -> list[str | None]:
     """``touches``, or None alone for a type of which they read the records and no property, as ``len(find(Booking))`` does."""
     if used := touches(conn, ws, names, type_id):
         return [*used]
     ready, own = CF.ready(conn, ws), G._type_map(conn, ws)[type_id]["name"].casefold()
-    return [None] if any(word.casefold() == own for n in names if n in ready for word, _, _ in ready[n].names) else []
+    return [None] if any(word.casefold() == own for n in _with_behind(names, ready) if n in ready for word, _, _ in ready[n].names) else []
 
 
 def names_problem(conn: Connection, ws: str, f: P.Function) -> str | None:
@@ -438,8 +453,9 @@ def check(conn: Connection, ws: str, d: ActionDefinition) -> None:
 def _named(conn: Connection, ws: str, ready: dict[str, P.Function], name: str) -> P.Function:
     if (f := ready.get(name)) is None:
         raise ActionError(f"There is no function {name!r}")
-    if problem := names_problem(conn, ws, f):
-        raise ActionError(f"{f.name}: {problem}")
+    for one in (f, *(ready[n] for n in sorted(P.behind(f, ready)))):
+        if problem := names_problem(conn, ws, one):
+            raise ActionError(f"{one.name}: {problem}")
     return f
 
 

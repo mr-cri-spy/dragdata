@@ -559,7 +559,8 @@ def _log(changes: list[dict]) -> str:
     for c in sorted(changes, key=lambda x: x["version"], reverse=True):
         ch = c["change"] or {}
         op = ch.get("op", "change")
-        what = ch.get("type") or ch.get("name") or ch.get("column") or ""
+        # The bundle holds no metrics and rules, and a label can hide their names from whoever reads it.
+        what = "" if op.endswith(("_metric", "_rule")) else ch.get("type") or ch.get("name") or ch.get("column") or ""
         word = "Creation" if op.startswith("create") else "Update"
         detail = op.replace("_", " ")
         if ch.get("properties"):

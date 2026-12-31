@@ -66,7 +66,7 @@ def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer", view: V
     may = {x["id"] for x in [*X.listed(conn, ws, view), *SQ.listed(conn, ws, view)]} if view is not None and role != "viewer" else set()
     found = [{**u, "reads": _joined(u["reads"])} for u in _uses(conn, ws, type_id)
              if u["reads"] and (role == "owner" or u["kind"] not in ("automation", "member")) and (u["kind"] not in ("exploration", "query") or u["name"] in may)
-             and not (view is not None and u["kind"] == "dashboard" and u["name"] in view.boards)]
+             and not (view is not None and (u["kind"] == "dashboard" and u["name"] in view.boards or u["kind"] in ("metric", "rule") and u["name"] in view.measures))]
     return {"type": {"id": t["id"], "name": t["name"]}, "properties": list(dict.fromkeys([p["name"] for p in t["properties"]] + [x["name"] for x in F.listed(conn, ws).get(type_id, [])])),
             "fed_by": [{k: r[k] for k in ("property", "column", "table", "file_id", "filename")} for r in fed], "used_by": found}
 
@@ -307,7 +307,7 @@ def _without(conn: Connection, ws: str, file_id: str, view: View) -> dict:
 
     before, had = objects(), links()
     touched_types = {tid for tid, *_ in before.values()}
-    names = _touched_measures(conn, ws, touched_types)
+    names = [n for n in _touched_measures(conn, ws, touched_types) if n not in view.measures]
     old = {n: _value(conn, ws, n, view) for n in names[:MAX_MEASURES]}
     remove_file(conn, ws, file_id, "preview")
     after = {}

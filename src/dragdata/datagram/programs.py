@@ -578,6 +578,8 @@ def _measures(conn: Connection, ws: str, view: View) -> list[dict]:
     """The metrics a program may ask for. Their values are not worked out for a list of names."""
     out = []
     for r in conn.execute(sa.select(T.measures).where(T.measures.c.workspace_id == ws, T.measures.c.kind == "metric")).mappings():
+        if r["name"] in view.measures:
+            continue
         try:
             d = M.MeasureDefinition.model_validate(r["definition"])
             M._check_references(conn, ws, d, view)

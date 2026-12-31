@@ -96,15 +96,35 @@ def _said(body: BaseModel) -> dict:
 
 
 def _save_measure(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
-    return {"id": M.save(conn, ws, body, by.user, by.view)}
+    """``at`` is the folder where a new one is made."""
+    new = at and _measure(conn, ws, body.name) is None
+    mid = M.save(conn, ws, body, by.user, by.view)
+    if new:
+        _into(conn, ws, T.folder_measures, mid, at, by)
+    return {"id": mid}
+
+
+def _measure(conn: Connection, ws: str, name: str) -> str | None:
+    m = T.measures.c
+    return conn.execute(sa.select(m.id).where(m.workspace_id == ws, m.name == name)).scalar()
+
+
+def _into(conn: Connection, ws: str, table: sa.Table, thing: str, folder: str, by: By) -> None:
+    """Something new goes into a folder at once."""
+    folders.stays(conn, ws, folder)
+    if labels.shuts(conn, ws, folder, by.user["id"], by.role):
+        raise ActionError("A security label covers that folder, and you do not hold it", 403)
+    folders.made_in(conn, table, thing, folder)
 
 
 def _delete_measure(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    mid = None if body.name in by.view.measures else _measure(conn, ws, body.name)
+    if mid is None:
+        raise ActionError("Metric or rule not found", 404)
     if users := M.used_by(conn, ws, body.name):
         raise ActionError(f"{users[0]} uses this metric. Change or delete that one first", 409)
-    m = T.measures
-    if not conn.execute(m.delete().where(m.c.workspace_id == ws, m.c.name == body.name)).rowcount:
-        raise ActionError("Metric or rule not found", 404)
+    conn.execute(T.folder_measures.delete().where(T.folder_measures.c.measure_id == mid))
+    conn.execute(T.measures.delete().where(T.measures.c.id == mid))
     return {}
 
 
@@ -185,7 +205,11 @@ def _update_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
 
 
 def _save_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
-    return MD.add_type(conn, ws, body, by.user)
+    """``at`` is the folder where it is made."""
+    done = MD.add_type(conn, ws, body, by.user)
+    if at:
+        _into(conn, ws, T.folder_types, done["id"], at, by)
+    return done
 
 
 def _delete_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
@@ -265,7 +289,7 @@ def _update_mapping(conn: Connection, ws: str, at: str, body: Any, by: By) -> di
 
 def _not_covered(conn: Connection, ws: str, board: str) -> None:
     """A dashboard is changed through here in a draft only, which others read."""
-    if any(board in ids for ids in folders.labelled_boards(conn, ws).values()):
+    if any(board in ids for ids in folders.labelled_in(conn, ws, T.folder_boards).values()):
         raise ActionError("A security label covers the folder of this dashboard, and others can read a draft. Leave the draft to change it", 409)
 
 
@@ -432,7 +456,7 @@ OPS = {
     "limit_link": Op(LinkLimitBody, _limit, _limit_now, "ontology.link_limited", "link"),
     "save_detailed_link": Op(DL.DetailedLink, _save_detailed, _detailed_now, "ontology.detailed_link_saved", "link with details"),
     "delete_detailed_link": Op(Named, _delete_detailed, _detailed_now, "ontology.detailed_link_deleted", "link with details"),
-    "save_type": Op(MD.NewType, _save_type, MD.type_now, "ontology.type_added", "object type"),
+    "save_type": Op(MD.NewType, _save_type, lambda conn, ws, at, body: MD.type_now(conn, ws, "", body), "ontology.type_added", "object type"),
     "delete_type": Op(Named, _delete_type, MD.type_now, "ontology.type_deleted", "object type"),
     "save_property": Op(MD.AnyProperty, _save_property, MD.property_now, "ontology.property_saved", "property"),
     "delete_property": Op(Named, _delete_property, MD.property_now, "ontology.property_deleted", "property"),
@@ -481,7 +505,81 @@ def answering() -> Iterator[None]:
         raise HTTPException(409, "The same change was submitted twice at once. Reload and check the result") from exc
 
 
+_OF_A_TYPE = {"save_formula", "delete_formula", "update_type", "rename_property", "format_property", "delete_type", "save_property", "delete_property",
+              "save_property_group", "delete_property_group"}
+_SHARED = {"rename_property", "format_property", "save_property", "delete_property"}  # these can reach the other types that share the property
+
+
+def _touched(conn: Connection, ws: str, op: str, at: str, body: Any) -> tuple[set[str], bool] | None:
+    """The types that a change is about, and whether it is also about the whole workspace. None is for what is no type."""
+    links = G._link_type_map(conn, ws)
+
+    def ends(*ids: str) -> set[str]:
+        return {links[i][k] for i in ids if i in links for k in ("source_type_id", "target_type_id")}
+    if op in _OF_A_TYPE:
+        return {at, *(SP.types_with(conn, ws, at, getattr(body, "property", None) or body.name) if op in _SHARED else ())}, False
+    if op == "update_mapping":
+        m = _row(conn, ws, T.mappings, at)
+        return {m["object_type_id"]} - {None} if m else set(), False
+    if op == "save_link":
+        return {body.source_type_id, body.target_type_id}, False
+    if op in ("delete_link", "limit_link"):
+        return ends(at), False
+    if op in ("save_detailed_link", "delete_detailed_link"):
+        ways = [w for w in (DL.now(conn, ws, body.name), body.model_dump() if op.startswith("save") else None) if w]
+        return {t for w in ways for t in (w["through"], *ends(w["from_link"], w["to_link"]))}, False
+    if op in ("save_interface", "delete_interface"):  # a type is touched where what it says about the interface comes, goes or changes
+        was, then = _interface_now(conn, ws, at, body) or {}, I._stored(body) if op == "save_interface" else {}
+        a, b = ({i["object_type_id"]: i for i in d.get("implementations", ())} for d in (was, then))
+        return {t for t in a.keys() | b.keys() if a.get(t) != b.get(t)}, True
+    if op in ("save_shared_property", "delete_shared_property"):
+        was, then = SP.now(conn, ws, body) or {}, SP.stored(body) if op == "save_shared_property" else {}
+        old, new = set(was.get("used_by", ())), set(then.get("used_by", ()))
+        return old | new if any(was.get(k) != then.get(k) for k in ("name", "type")) else old ^ new, True
+    return None
+
+
+def _allowed(conn: Connection, ws: str, op: str, at: str, body: Any, by: By) -> None:
+    """Refuse a change by somebody who may not change what is in the folder where it lies. What is in no folder, or about the whole
+    workspace, takes the editor role."""
+    if by.role == "owner" or op in ("save_dashboard", "delete_dashboard"):  # ``dashboards`` sees to those
+        return
+    places: set[str | None]
+    if op in ("save_measure", "delete_measure"):
+        if body.name in by.view.measures:
+            return  # it is refused as if nobody had said that there is one
+        mid = _measure(conn, ws, body.name)
+        places = {folders.within(conn, ws, T.folder_measures).get(mid) if mid else at or None}
+    elif op == "save_type":
+        places = {at or None}
+    elif (found := _touched(conn, ws, op, at, body)) is None:
+        places = {None}
+    else:
+        where = folders.within(conn, ws, T.folder_types)
+        places = {where.get(t) for t in found[0]} | ({None} if found[1] or not found[0] else set())
+    rights = folders.Rights(conn, ws, by.user["id"], by.role)
+    for fid in sorted(places, key=str):
+        if not rights.may(fid):
+            raise ActionError(folders.NOT_YOURS if fid else "This needs the editor role", 403)
+
+
+def may_ask(conn: Connection, ws: str, user: dict) -> str:
+    """The role of somebody who may change definitions, at least those in the folder of their team."""
+    role = require_role(conn, ws, user, "viewer")
+    return role if role != "viewer" or folders.in_a_team(conn, ws, user["id"]) else require_role(conn, ws, user, "editor")
+
+
+def in_the_open(conn: Connection, ws: str, op: str, at: str, body: Any, view: View) -> None:
+    """Refuse to keep a change of a metric or rule where everybody can read it, when a label hides it."""
+    if op in ("save_measure", "delete_measure") and body.name not in view.measures:
+        mid = _measure(conn, ws, body.name)
+        if any(mid in ids for ids in folders.labelled_in(conn, ws, T.folder_measures).values()) if mid else folders.labels_at(conn, ws, at or None):
+            raise ActionError("A security label covers the folder of this metric or rule, and others can read a draft or what waits for approval. "
+                              "An owner can change it outside a draft", 409)
+
+
 def _make(conn: Connection, ws: str, op: str, at: str, body: Any, by: By, approver: dict | None = None) -> dict:
+    _allowed(conn, ws, op, at, body, by)
     done = OPS[op].make(conn, ws, at, body, by)
     detail = {"name": body.name} if hasattr(body, "name") and op != "update_type" else _said(body)
     conn.execute(T.audit_events.insert().values(
@@ -502,11 +600,14 @@ def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str =
         return add(engine, ws, user, draft, op, body, at)
     with answering():
         with engine.begin() as conn:
-            role = require_role(conn, ws, user, "editor")
+            role = may_ask(conn, ws, user)
+            if at and op in ("save_measure", "save_type") or folders.decides(conn, ws):
+                folders.in_turn(conn, ws)  # or it is moved to another folder between this look and the change
             if role == "owner" or not reviewed(conn, ws):
                 done = _make(conn, ws, op, at, body, _by(conn, ws, user, role))
                 return {"ok": True, **({"updated": done["updated"]} if done.pop("renamed", False) else done)}
         with taken_back(engine) as conn:  # so that what can never be made is refused while the editor can still correct it
+            in_the_open(conn, ws, op, at, body, View.load(conn, ws, role, user["id"]))
             was = OPS[op].now(conn, ws, at, body)
             title, rows = _words(conn, ws, op, at, body, was)
             _make(conn, ws, op, at, body, _by(conn, ws, user, role))
@@ -531,7 +632,7 @@ def asker(conn: Connection, ws: str, p: dict) -> tuple[dict, str]:
     """The person who asked for a change, if they may still make changes, and their role. ``p`` says who it was."""
     user = conn.execute(sa.select(T.users).where(T.users.c.id == p["by"], T.users.c.is_active.is_(True))).mappings().first()
     role = membership(conn, ws, dict(user)) if user else None
-    if user is None or role is None or ROLES[role] < ROLES["editor"]:
+    if user is None or role is None or ROLES[role] < ROLES["editor"] and not folders.in_a_team(conn, ws, p["by"]):
         raise ActionError(f"{p['by_email']} is no longer an editor here. Reject this, or make the change yourself", 409)
     return dict(user), role
 
@@ -602,6 +703,8 @@ def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None,
     known: dict[str, tuple[dict, str]] = {}
     new = unfamiliar(conn, ws, task) if view else ()
     out = []
+    if folders.decides(conn, ws):
+        folders.in_turn(conn, ws)
     for s in steps(task):
         p = s if "by" in s else task["payload"]  # several people can work in one draft
         op, at, body = s["op"], s["at"], OPS[s["op"]].body.model_validate(s["body"])

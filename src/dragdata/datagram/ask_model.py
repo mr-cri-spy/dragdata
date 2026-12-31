@@ -183,6 +183,7 @@ class _Notes:
         self.user_id = user_id
         self.questions: Counter[tuple[str, str]] = Counter()  # by the workspace and the function
         self.answers: dict[str, tuple[str, bytes]] = {}  # by the question: the workspace and the answer
+        self.does: dict[tuple[str, str], set[str]] = defaultdict(set)  # the functions whose changes it could ask for
         self.looked: dict[tuple[str, str], set[str]] = defaultdict(set)  # the types of the records that the model could look up
 
     def keep(self, conn: Connection) -> None:
@@ -197,7 +198,8 @@ class _Notes:
                 {"id": k, "workspace_id": ws, "answer": v.decode(), "created_at": now} for k, (ws, v) in sorted(self.answers.items())])
         for (ws, name), n in sorted(self.questions.items()):
             conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=self.user_id, action="function.asked_model", target=name,
-                                                        detail={"questions": n, **({"could_look_up": sorted(self.looked[ws, name])} if (ws, name) in self.looked else {})}, created_at=now))
+                                                        detail={"questions": n, **({"could_look_up": sorted(self.looked[ws, name])} if (ws, name) in self.looked else {}),
+                                                                **({"could_ask_for": sorted(self.does[ws, name])} if (ws, name) in self.does else {})}, created_at=now))
 
 
 _NOTES: ContextVar[_Notes | None] = ContextVar("asked_of_a_model", default=None)
@@ -327,7 +329,8 @@ class Asker:
             raise CodeError(f"The model can be handed {MAX_SENT:,} characters at once, and these are {len(text):,}")
         text = text.replace("<", "\\u003c")  # so that no value can end the part that holds them
         settings = outside._settings(self.conn)
-        mark = hashlib.sha256(json.dumps([self.ws, settings.assistant_model, question, schema(shape), text, *(looker.tools() if looker else [])]).encode()).hexdigest()
+        mark = hashlib.sha256(json.dumps([self.ws, settings.assistant_model, question, schema(shape), text, *(looker.tools() if looker else []),
+                                           *([self.times] if looker and looker.does else [])]).encode()).hexdigest()
         out = self._still(self.said.get(mark), looker)
         if out is None and mark in self.said:
             raise CodeError("Someone else was changing the records that the model looked up. Try again")
@@ -340,6 +343,8 @@ class Asker:
                     key, _ = _load_key(self.conn, settings, self.ws)
                     if not key:
                         raise CodeError("There is no key for a model. An owner can add one under Administration")
+                    if looker and looker.does:
+                        notes.does[self.ws, self.name] |= looker.does.keys()
                     if looker and looker.types:
                         notes.looked[self.ws, self.name] |= looker.types.keys()
 

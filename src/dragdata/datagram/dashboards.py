@@ -191,7 +191,7 @@ def move(conn: Connection, ws: str, did: str, folder: str | None, view: View, us
     """Put a dashboard in a folder, or in none. Returns its name, and the labels that came or went."""
     folders.in_turn(conn, ws)
     name = _row(conn, ws, did, change=True, view=view).name  # it is not deleted meanwhile
-    return name, folders.put_board(conn, ws, did, folder, user_id, role)
+    return name, folders.put_in(conn, ws, T.folder_boards, did, folder, user_id, role)
 
 
 def save(conn: Connection, ws: str, did: str | None, body: DashboardBody, view: View, user: dict, role: str = "editor", folder: str | None = None) -> str:
@@ -239,8 +239,10 @@ def delete(conn: Connection, ws: str, did: str, view: View, user_id: str, role: 
     return row.name
 
 
-def _definition(conn: Connection, ws: str, t: Tile) -> M.MeasureDefinition:
-    """The metric or rule behind a tile. A list of a whole type is a count of it."""
+def _definition(conn: Connection, ws: str, t: Tile, view: View | None = None) -> M.MeasureDefinition:
+    """The metric or rule behind a tile, unless a label keeps it from ``view``. A list of a whole type is a count of it."""
+    if view is not None and t.measure in view.measures:
+        raise ActionError(M.KEPT, 403)
     if t.object_type_id:
         return M.MeasureDefinition(kind="metric", name="all_of_them", title="All of them", object_type_id=t.object_type_id)
     found = M._saved(conn, ws, t.measure or "")
@@ -303,7 +305,7 @@ def _check(conn: Connection, ws: str, t: Tile, view: View) -> set[str]:
     if t.kind == "function":
         ASK.check(conn, ws, t.function or "", t.inputs, t.takes, _followed(conn, ws, t.follows).name if t.follows else None)
         return set()
-    d = _definition(conn, ws, t)
+    d = _definition(conn, ws, t, view)
     about = M._check_references(conn, ws, d, view)
     known = _known(about)
     if t.needs:
@@ -360,6 +362,8 @@ def show(conn: Connection, ws: str, did: str, view: View, chosen: list[Chosen], 
         out = {**t.model_dump(mode="json"), "problem": None}
         if t.query and told is not None and t.query not in told:
             out |= {"query": None, "inputs": {}, "takes": None}
+        if t.measure in view.measures:
+            out["measure"] = None
         if t.kind != "note" and t.page == page:
             try:
                 record = records.get(t.needs or "")
@@ -446,7 +450,7 @@ def _flat(f: M._Formula) -> list[tuple[str, M._Formula]]:
 
 def _work(conn: Connection, ws: str, t: Tile, view: View, chosen: list[Chosen], day: date | None,
           record: str | None, rows: Rows = EVERY_ROW) -> dict:
-    plain = _definition(conn, ws, t)
+    plain = _definition(conn, ws, t, view)
     M._check_references(conn, ws, plain, view)
     d, only, not_used = _narrowed(conn, ws, plain, view, [] if t.kind == "record" else chosen)
     def of(x: M.MeasureDefinition) -> M.Of:
