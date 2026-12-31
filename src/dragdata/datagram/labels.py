@@ -280,6 +280,18 @@ def closed_files(conn: Connection, ws: str, user_id: str | None, role: str = "vi
     return {i for lid, ids in files(conn, ws).items() if lid in shut for i in ids}
 
 
+def closed_boards(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str]:
+    """The dashboards that someone does not see, because of a label on their folder."""
+    if not (shut := _shut(conn, ws, user_id, role)):
+        return set()
+    return {b for lid, ids in folders.labelled_boards(conn, ws).items() if lid in shut for b in ids}
+
+
+def shuts(conn: Connection, ws: str, fid: str, user_id: str, role: str) -> bool:
+    """Whether a label on this folder, or on one around it, closes it to someone."""
+    return bool(folders.labels_at(conn, ws, fid) & _shut(conn, ws, user_id, role))
+
+
 def unseen(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[tuple[str, str]]:
     """What someone cannot see: for an owner, what a label with keepers covers and they do not hold, or what asks for a reason they
     did not give. Without a person, as for an agent, that is everything labelled."""
@@ -416,6 +428,7 @@ def leave(conn: Connection, ws: str, user_id: str) -> None:
     """Someone who is taken out of the workspace gives their labels back."""
     shut_again(conn, ws, user_id)
     working.leave(conn, ws, user_id)
+    folders.leave(conn, ws, user_id)
     here = sa.select(L.id).where(L.workspace_id == ws)
     conn.execute(T.label_people.delete().where(WHO.user_id == user_id, WHO.label_id.in_(here)))
     conn.execute(T.directory_labels.delete().where(RULED.user_id == user_id, RULED.label_id.in_(here)))

@@ -376,7 +376,8 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/dashboards")
     def dashboards(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         with reading(ws, user, draft) as conn:
-            return {"items": DB.listed(conn, ws, _rows(conn, ws, user, require_role(conn, ws, user, "viewer"), draft))}
+            role = require_role(conn, ws, user, "viewer")
+            return {"items": DB.listed(conn, ws, View.load(conn, ws, role, user["id"]), user["id"], role, _rows(conn, ws, user, role, draft))}
 
     @router.get("/workspaces/{ws}/dashboards/{board}")
     def dashboard(ws: str, board: str, on: date | None = None, only: str = Query("[]", max_length=4000),
@@ -394,18 +395,21 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             view, rows = View.load(conn, ws, role, user["id"]), _rows(conn, ws, user, role, draft)
             return jsonable(DB.show(conn, ws, board, view, chosen, on, page, records, rows))
 
-    def _keep(ws: str, board: str | None, body: DB.DashboardBody, user: dict, draft: str | None) -> dict:
+    def _keep(ws: str, board: str | None, body: DB.DashboardBody, user: dict, draft: str | None, folder: str | None = None) -> dict:
         if draft:
+            if folder:
+                raise HTTPException(409, "A draft makes a dashboard outside the folders. Move it when the draft is done")
             return P.ask(rt.engine, ws, user, "save_dashboard", body, board or "", draft=draft)
         with change() as conn:
-            role = require_role(conn, ws, user, "editor")
-            board = DB.save(conn, ws, board, body, View.load(conn, ws, role, user["id"]), user, role == "owner")
+            role = require_role(conn, ws, user, "viewer")  # the team of a folder may more there
+            board = DB.save(conn, ws, board, body, View.load(conn, ws, role, user["id"]), user, role, folder)
             audit(conn, ws, user, "dashboard.saved", board, {"name": body.name})
         return {"id": board}
 
     @router.post("/workspaces/{ws}/dashboards")
-    def new_dashboard(ws: str, body: DB.DashboardBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
-        return _keep(ws, None, body, user, draft)
+    def new_dashboard(ws: str, body: DB.DashboardBody, folder_id: str | None = Query(None, max_length=40),
+                      user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return _keep(ws, None, body, user, draft, folder_id)
 
     @router.put("/workspaces/{ws}/dashboards/{board}")
     def save_dashboard(ws: str, board: str, body: DB.DashboardBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
@@ -416,8 +420,8 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         if draft:
             return P.ask(rt.engine, ws, user, "delete_dashboard", P.Named(name=_named(ws, user, T.dashboards, board, draft)), board, draft=draft)
         with change() as conn:
-            role = require_role(conn, ws, user, "editor")
-            audit(conn, ws, user, "dashboard.deleted", board, {"name": DB.delete(conn, ws, board, role == "owner")})
+            role = require_role(conn, ws, user, "viewer")
+            audit(conn, ws, user, "dashboard.deleted", board, {"name": DB.delete(conn, ws, board, View.load(conn, ws, role, user["id"]), user["id"], role)})
         return {"ok": True}
 
     # ---------------------------------------------------------------- explore

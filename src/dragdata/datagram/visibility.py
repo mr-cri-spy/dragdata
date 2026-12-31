@@ -36,11 +36,12 @@ class View:
 
     def __init__(self, hidden: dict[str, set[str]] | None = None, columns: dict[str, set[str]] | None = None,
                  shared: dict[str, dict[str, dict[str, str]]] | None = None, files: Iterable[str] = (), tables: Iterable[str] = (),
-                 closed: Iterable[str] = ()):
+                 closed: Iterable[str] = (), boards: Iterable[str] = ()):
         self.hidden = hidden or {}  # object type id -> property names
         self.columns = columns or {}  # dataset id -> source columns that feed them
         self.files, self.tables = frozenset(files), frozenset(tables)  # files that a label closes as a whole, and their datasets
         self.closed = frozenset(closed)  # types that a label closes with their names. ``Rows`` leaves out their records
+        self.boards = frozenset(boards)  # dashboards in a folder that a label closes. Their values are hidden by the rest, so this alone hides no page
         self.shared = shared or {}  # interface id -> object type id -> shared name -> the type's own
 
     def __bool__(self) -> bool:
@@ -79,7 +80,7 @@ class View:
         if hidden or files:
             from .interfaces import list_interfaces  # it builds on this module
             shared = {i["id"]: {t["object_type_id"]: t["properties"] for t in i["implementations"]} for i in list_interfaces(conn, ws)}
-        return cls(dict(hidden), dict(columns), shared, files, tables, closed)
+        return cls(dict(hidden), dict(columns), shared, files, tables, closed, labels.closed_boards(conn, ws, user_id, role))
 
     # ------------------------------------------------------------------ objects
     def hides(self, type_id: str | None, prop: str | None) -> bool:
@@ -343,7 +344,7 @@ CLEARED = {
                                  "/events/stream", "/merges", "/graph", "/graph/neighbors/{oid}", "/graph/path",
                                  "/graph/stats", "/actions", "/ontology", "/functions",
                                  "/ontology/interfaces/suggestion", "/ontology/types/{tid}/usage", "/ontology/links/{lid}/over")),
-    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/work/choose", "/batches", "/uploads", "/folders/files", "/files/{fid}/finalize", "/files/{fid}/cancel",
+    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/work/choose", "/batches", "/uploads", "/folders/files", "/folders/dashboards", "/files/{fid}/finalize", "/files/{fid}/cancel",
                                   "/files/{fid}/retry", "/files/{fid}/reprocess", "/links", "/links/{lid}/remove", "/objects/{oid}/delete", "/objects/{oid}/merge",
                                   "/merges/{mid}/undo", "/notices/read", "/domain-packs/{pack}/import")),
     ("DELETE", _WS + "/measures/{name}"),
@@ -393,7 +394,7 @@ CLEARED = {
 # Only owners reach these, and they show no property value that a label keeps from them. An owner whom a label keeps out needs them to run the workspace.
 FOR_OWNERS = {
     *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/work", "/ontology/types/{tid}/values", "/ontology/types/{tid}/matching", "/ontology/types/{tid}/duplicates", "/webhooks", "/agent-tokens", "/web-pages", "/library", "/library/{language}", "/packages", "/packages/{package}/versions/{number}/{language}", "/files/{fid}/impact")),
-    *(("PUT", _WS + p) for p in ("/directory", "/groups", "/labels", "/work", "/work/rule", "/web-pages/{pid}", "/members/{uid}/limit", "/ontology/types/{tid}/visibility", "/ontology/types/{tid}/matching", "/assistant/key")),
+    *(("PUT", _WS + p) for p in ("/directory", "/groups", "/labels", "/folders/{did}/team", "/work", "/work/rule", "/web-pages/{pid}", "/members/{uid}/limit", "/ontology/types/{tid}/visibility", "/ontology/types/{tid}/matching", "/assistant/key")),
     *(("POST", _WS + p) for p in ("/members", "/webhooks", "/webhooks/{wid}/test", "/webhook-deliveries/{mid}/retry", "/agent-tokens", "/web-pages", "/packages", "/packages/{package}/versions",
                                   "/files/{fid}/load-anyway", "/ontology/types/{tid}/duplicates", "/ontology/types/{tid}/duplicates/{mrid}/undo", "/ontology/types/{tid}/rename-property")),
     *(("DELETE", _WS + p) for p in ("", "/members/{uid}", "/groups/{gid}", "/labels/{lid}", "/work/{kid}", "/webhooks/{wid}", "/agent-tokens/{tid}", "/web-pages/{pid}", "/files/{fid}", "/packages/{package}/versions/{number}",

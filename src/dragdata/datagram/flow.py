@@ -6,6 +6,7 @@ warnings before a change can never disagree."""
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Collection
 from typing import Any
 
 import sqlalchemy as sa
@@ -37,7 +38,7 @@ class _Graph:
             self.edges.setdefault((a, b), how)
 
 
-def flow(conn: Connection, ws: str, role: str) -> dict:
+def flow(conn: Connection, ws: str, role: str, closed: Collection[str] = ()) -> dict:
     g, owner = _Graph(), role == "owner"
     types = G._type_map(conn, ws)
     f, d, m = T.files.c, T.datasets.c, T.mappings.c
@@ -124,7 +125,7 @@ def flow(conn: Connection, ws: str, role: str) -> dict:
         for _, part in md.uses():
             if part in saved:
                 g.edge(saved[part][0], mid, "is part of it")
-    boards = conn.execute(sa.select(T.dashboards).where(T.dashboards.c.workspace_id == ws)).all()
+    boards = [b for b in conn.execute(sa.select(T.dashboards).where(T.dashboards.c.workspace_id == ws)) if b.id not in closed]
     link_types = G._link_type_map(conn, ws)
     direct: dict[str, set[str]] = {}  # dashboard -> the types it lists itself, not through a metric
     for b in boards:

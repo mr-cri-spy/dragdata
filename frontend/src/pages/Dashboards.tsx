@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { ArrowLeft, ArrowRight, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { del, get, post, put } from "../api";
 import { DraftButton } from "../components/drafts";
+import { useFolders, type Folders } from "../components/folders";
 import { RunAction, type ActionType } from "../components/actions";
 import { Answered, canAsk, isList, isPlain, plainInputs, type Answer as Said, type CodeFunction } from "../components/code";
 import type { Interface } from "../components/interfaces";
@@ -197,13 +198,14 @@ function EditTile({ tile, pages, from, onKeep, onClose }: { tile: Tile; pages: s
   );
 }
 
-interface Draft { id: string | null; name: string; version: number | null; tiles: Tile[]; filters: string[]; pages: string[]; for_limited: boolean }
+interface Draft { id: string | null; name: string; version: number | null; tiles: Tile[]; filters: string[]; pages: string[]; for_limited: boolean; folder_id: string | null }
 
-function Editor({ ws, start, from, owner, onSaved, onClose }: { ws: string; start: Draft; owner: boolean; from: Choices; onSaved: (id: string) => void; onClose: () => void }) {
+function Editor({ ws, start, from, owner, folders, loose, onSaved, onClose }: { folders: Folders; loose: boolean; ws: string; start: Draft; owner: boolean; from: Choices; onSaved: (id: string) => void; onClose: () => void }) {
   const [d, setD] = useState(start);
   const [at, setAt] = useState<number | null>(null); // the tile that is open; the length means a new one
   const { run, busy } = useAction();
   const [page, setPage] = useState(0);
+  const [moved, setMoved] = useState(start.folder_id); // where it is now
   const here = d.tiles.map((t, i) => ({ t, i })).filter((x) => (x.t.page ?? 0) === page);
   const swap = (a: number, b: number) => { const tiles = [...d.tiles]; [tiles[a], tiles[b]] = [tiles[b], tiles[a]]; setD({ ...d, tiles }); };
   const addPage = () => { const pages = d.pages.length ? d.pages : ["Page 1"]; let n = pages.length + 1; while (pages.includes(`Page ${n}`)) n += 1; setD({ ...d, pages: [...pages, `Page ${n}`] }); setPage(pages.length); };
@@ -213,11 +215,19 @@ function Editor({ ws, start, from, owner, onSaved, onClose }: { ws: string; star
   const props = Array.from(new Set(d.tiles.flatMap((t) => typeOf(t)?.properties.map((p) => p.name) ?? []))).sort();
   const filters = d.filters.filter((f) => props.includes(f));
   const says = (t: Tile) => t.kind === "note" ? t.text : t.kind === "query" ? t.title || from.queries.find((s) => s.id === t.query)?.name || "A saved query that is gone" : t.kind === "function" ? t.title || from.functions.find((f) => f.name === t.function)?.use || `${t.function}, which cannot be asked here`: t.kind === "record" ? t.title || `The chosen ${typeOf(t)?.name}` : t.title || from.measures.find((m) => m.name === t.measure)?.title || typeOf(t)?.name || t.measure;
-  const save = () => { const body = { name: d.name.trim(), tiles: d.tiles, filters, pages: d.pages.map((p) => p.trim()), version: d.version, for_limited: d.for_limited }; run(() => (d.id ? put<{ id: string }>(`/workspaces/${ws}/dashboards/${d.id}`, body) : post<{ id: string }>(`/workspaces/${ws}/dashboards`, body)), "Dashboard saved").then((r) => { if (r) onSaved(r.id); }); };
+  const save = () => { const body = { name: d.name.trim(), tiles: d.tiles, filters, pages: d.pages.map((p) => p.trim()), version: d.version, for_limited: d.for_limited }; run(async () => {
+    if (!d.id) return post<{ id: string }>(`/workspaces/${ws}/dashboards${d.folder_id ? `?folder_id=${d.folder_id}` : ""}`, body);
+    // Moved first: if that is refused, nothing else has changed yet, and the page still holds the edit.
+    if (d.folder_id !== moved) { await post(`/workspaces/${ws}/folders/dashboards`, { dashboard_id: d.id, folder_id: d.folder_id }); setMoved(d.folder_id); }
+    return put<{ id: string }>(`/workspaces/${ws}/dashboards/${d.id}`, body);
+  }, "Dashboard saved").then((r) => { if (r) onSaved(r.id); }); };
   return (
     <div className="stack">
       <div className="row between wrap">
         <Field label="Name"><input className="input" value={d.name} maxLength={80} onChange={(e) => setD({ ...d, name: e.target.value })} /></Field>
+        {folders.items.length > 0 && <Field label="Folder"><select className="input" value={d.folder_id ?? ""} onChange={(e) => setD({ ...d, folder_id: e.target.value || null })}>
+          {loose && <option value="">None</option>}{folders.items.filter((f) => f.may_change).map((f) => <option key={f.id} value={f.id}>{f.path}{f.covered.length ? ` (${f.covered.join(", ")})` : ""}</option>)}
+        </select></Field>}
         <span className="row"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !d.name.trim()} onClick={save}>Save dashboard</button></span>
       </div>
       {!d.id && d.tiles.length === 0 && from.types.some((t) => t.count > 0 && t.leads.length > 0) && (
@@ -276,9 +286,12 @@ export function Dashboards() {
   const [q, setQ] = useSearchParams();
   const { workspaces } = useSession();
   const own = workspaces.find((w) => w.id === ws), limited = own?.limited ?? false, owner = own?.role === "owner";
-  const canEdit = (own?.role ?? "viewer") !== "viewer" && !limited;
-  const all = useApi<{ items: { id: string; name: string }[] }>(`/workspaces/${ws}/dashboards`, [ws]);
+  const editor = (own?.role ?? "viewer") !== "viewer" && !limited; // of what is in no folder, or in one without a team of its own
+  const all = useApi<{ items: { id: string; name: string; folder_id: string | null; may_change: boolean }[] }>(`/workspaces/${ws}/dashboards`, [ws]);
   const id = did ?? all.data?.items[0]?.id;
+  const folders = useFolders(ws, limited);
+  const canEdit = editor || folders.items.some((f) => f.may_change), listed = all.data?.items.find((x) => x.id === id);
+  const pathOf = (f: string | null) => { const at = folders.items.find((x) => x.id === f); return at ? `${at.path} / ` : ""; };
   let only: Only[] = [];
   try { only = JSON.parse(q.get("only") ?? "[]") as Only[]; } catch { /* a link that was cut off */ }
   const day = q.get("on") ?? "";
@@ -307,19 +320,19 @@ export function Dashboards() {
   const forget = (type: string) => go(only, day, page, Object.fromEntries(Object.entries(of).filter(([k]) => k !== type)));
   const pick = (o: Only) => go([...only.filter((x) => x.property !== o.property), o]);
   const drop = (p: string) => go(only.filter((x) => x.property !== p));
-  const blank = (name: string, tiles: Tile[]): Draft => ({ id: null, name, version: null, tiles, filters: [], pages: [], for_limited: false });
+  const blank = (name: string, tiles: Tile[]): Draft => ({ id: null, name, version: null, tiles, filters: [], pages: [], for_limited: false, folder_id: editor ? null : folders.items.find((f) => f.may_change)?.id ?? null });
   const ready = !!measures.data && !!onto.data && !!queries.data && !!written.data;
   const ideas = starter(from.measures);
   return (
     <>
       <PageHead title={draft ? (draft.id ? "Edit dashboard" : "New dashboard") : state.data?.name ?? "Dashboards"} sub={limited ? "Numbers and lists over the records you see." : "Put your numbers, lists and notes on a page, or build a small application with several. Everyone sees their own numbers, worked out when they open it."}
-        actions={!draft && <>{canEdit && <DraftButton ws={ws} />}
-          {(all.data?.items.length ?? 0) > 1 && <select className="input" style={{ width: 200 }} aria-label="Dashboard" value={id} onChange={(e) => nav(`/w/${ws}/dashboards/${e.target.value}`)}>{all.data?.items.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>}
-          {canEdit && state.data && id && (owner || !state.data.for_limited) && <button className="btn" disabled={!ready} onClick={() => { const d = state.data; if (d) setDraft({ id: d.id, name: d.name, version: d.version, tiles: d.tiles.map(stored), filters: d.filters.map((f) => f.property), pages: d.pages, for_limited: d.for_limited }); }}><Pencil /> Edit</button>}
-          {canEdit && state.data && id && (owner || !state.data.for_limited) && <button className="btn icon ghost" aria-label={`Delete ${state.data.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/dashboards/${id}`), "Dashboard deleted").then((r) => { if (r) { nav(`/w/${ws}/dashboards`); all.reload(); } })}><Trash2 /></button>}
+        actions={!draft && <>{editor && <DraftButton ws={ws} />}
+          {(all.data?.items.length ?? 0) > 1 && <select className="input" style={{ width: 200 }} aria-label="Dashboard" value={id} onChange={(e) => nav(`/w/${ws}/dashboards/${e.target.value}`)}>{all.data?.items.map((x) => <option key={x.id} value={x.id}>{pathOf(x.folder_id)}{x.name}</option>)}</select>}
+          {listed?.may_change && state.data && id && (owner || !state.data.for_limited) && <button className="btn" disabled={!ready} onClick={() => { const d = state.data; if (d) setDraft({ id: d.id, name: d.name, version: d.version, tiles: d.tiles.map(stored), filters: d.filters.map((f) => f.property), pages: d.pages, for_limited: d.for_limited, folder_id: listed.folder_id }); }}><Pencil /> Edit</button>}
+          {listed?.may_change && state.data && id && (owner || !state.data.for_limited) && <button className="btn icon ghost" aria-label={`Delete ${state.data.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/dashboards/${id}`), "Dashboard deleted").then((r) => { if (r) { nav(`/w/${ws}/dashboards`); all.reload(); } })}><Trash2 /></button>}
           {canEdit && <button className="btn primary" disabled={!ready} onClick={() => setDraft(blank("", []))}><Plus /> New dashboard</button>}
         </>} />
-      {draft ? <Editor ws={ws} start={draft} from={from} owner={owner} onClose={() => setDraft(null)} onSaved={(saved) => { setDraft(null); all.reload(); state.reload(); nav(`/w/${ws}/dashboards/${saved}`); }} /> : (
+      {draft ? <Editor ws={ws} start={draft} from={from} owner={owner} folders={folders} loose={editor} onClose={() => setDraft(null)} onSaved={(saved) => { setDraft(null); all.reload(); folders.reload(); state.reload(); nav(`/w/${ws}/dashboards/${saved}`); }} /> : (
         <Async state={all}>{(list) => list.items.length === 0 ? (
           <div className="panel"><Empty title="No dashboards yet">
             <p>{canEdit ? "A dashboard shows your metrics, the lists that need attention and your own notes on one page." : limited ? "An owner of this workspace can open one to you." : "An editor of this workspace can make one."}</p>
@@ -343,7 +356,7 @@ export function Dashboards() {
                   {!limited && <label className="row small"><span>As known at the end of</span><input type="date" className="input" value={day} max={new Date().toISOString().slice(0, 10)} onChange={(e) => go(only, e.target.value)} /></label>}
                   {(only.length > 0 || day) && <button className="btn sm ghost" onClick={() => go([], "")}>Clear</button>}
                 </div>
-                {d.tiles.every((t) => (t.page ?? 0) !== d.page) ? <div className="panel"><Empty title="This page is empty">{canEdit && <p>Choose Edit to add a tile.</p>}</Empty></div> : (
+                {d.tiles.every((t) => (t.page ?? 0) !== d.page) ? <div className="panel"><Empty title="This page is empty">{listed?.may_change && <p>Choose Edit to add a tile.</p>}</Empty></div> : (
                   <div className="tiles">{d.tiles.map((t, i) => (t.page ?? 0) === d.page && <TileView key={i} ws={ws} t={t} formatOf={formatOf} d={d} only={only} day={day} actions={from.actions} onPick={pick} onChoose={(type, oid, opens) => go(only, day, opens ?? d.page, { ...of, [type]: oid })} onAct={(a, oid) => setActing({ a, oid })} />)}</div>
                 )}
                 {d.left_out > 0 && <p className="small muted">{d.left_out === 1 ? "One tile is" : `${num(d.left_out)} tiles are`} left out here, because {d.left_out === 1 ? "it uses" : "they use"} more than the records you see.</p>}

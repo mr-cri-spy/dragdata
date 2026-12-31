@@ -1,4 +1,4 @@
-"""Folders for the files of a workspace, which a security label can cover as a whole.
+"""Folders for the files and dashboards of a workspace, which a security label can cover as a whole.
 
 What lies in a folder is a file's **name**, as with a label on a file: every version of it is then in the same place, and the next one is
 covered before it is read. The tables that DataGram pulls or makes have such a name as well. A name is in one folder at most.
@@ -6,6 +6,10 @@ covered before it is read. The tables that DataGram pulls or makes have such a n
 A label on a folder covers the files in it and in the folders inside it. So putting a file in, taking it out, or moving a folder can
 show or close values, and where a label comes or goes only those may do it who can change that label. There is one exception:
 anybody who may upload can add a file with a new name to a folder that has a label, because that shows nothing.
+
+A folder can have a **team**, which owners choose. Its people may change the dashboards and upload the files in the folder and in those
+inside it, also when they can only read the rest of the workspace. With ``only_team`` nobody else but an owner may. A team gives no
+right to see anything: labels, hidden properties and limits are decided elsewhere, as for everybody.
 """
 from __future__ import annotations
 
@@ -19,6 +23,8 @@ from sqlalchemy.engine import Connection
 from . import db as T
 
 F, IN, ON = T.folders.c, T.folder_names.c, T.label_folders.c
+WHO, BOARD, CLOSED = T.folder_people.c, T.folder_boards.c, T.folders_closed.c
+NOT_YOURS = "Only the team of that folder and the owners can change what is in it"
 MOST, DEEPEST = 500, 8
 
 
@@ -55,12 +61,88 @@ def labelled(conn: Connection, ws: str) -> dict[str, set[str]]:
     return dict(out)
 
 
-def _labels_at(conn: Connection, ws: str, fid: str | None) -> set[str]:
+def _parents(conn: Connection, ws: str) -> dict[str, str | None]:
+    return {i: p for i, p in conn.execute(sa.select(F.id, F.parent_id).where(F.workspace_id == ws))}
+
+
+def labels_at(conn: Connection, ws: str, fid: str | None) -> set[str]:
     """The labels that cover what is in this folder."""
-    if fid is None:
-        return set()
-    parents = {i: p for i, p in conn.execute(sa.select(F.id, F.parent_id).where(F.workspace_id == ws))}
-    return set(conn.execute(sa.select(ON.label_id).where(ON.folder_id.in_(_path(parents, fid)))).scalars())
+    return set() if fid is None else set(conn.execute(sa.select(ON.label_id).where(ON.folder_id.in_(_path(_parents(conn, ws), fid)))).scalars())
+
+
+def labelled_boards(conn: Connection, ws: str) -> dict[str, set[str]]:
+    """The ids of the dashboards that each label covers."""
+    out: dict[str, set[str]] = defaultdict(set)
+    at = conn.execute(sa.select(BOARD.dashboard_id, BOARD.folder_id).join(T.folders, F.id == BOARD.folder_id).where(F.workspace_id == ws)).all()
+    on = conn.execute(sa.select(ON.folder_id, ON.label_id).join(T.folders, F.id == ON.folder_id).where(F.workspace_id == ws)).all() if at else ()
+    below = inside(conn, ws) if on else {}
+    for fid, lid in on:
+        out[lid] |= {b for b, f in at if f in below[fid]}
+    return dict(out)
+
+
+# --------------------------------------------------------------------------- who may change what is in it
+class Rights:
+    """What one person may change in which folder. Read once for a whole list."""
+
+    def __init__(self, conn: Connection, ws: str, by: str, role: str):
+        self.role, self.parents = role, _parents(conn, ws)
+        self.closed = set(conn.execute(sa.select(CLOSED.folder_id).join(T.folders, F.id == CLOSED.folder_id).where(F.workspace_id == ws)).scalars())
+        self.team = set(conn.execute(sa.select(WHO.folder_id).join(T.folders, F.id == WHO.folder_id).where(F.workspace_id == ws, WHO.user_id == by)).scalars())
+
+    def may(self, fid: str | None) -> bool:
+        """Whether they may change what is in this folder, or what is in none."""
+        if self.role == "owner":
+            return True
+        path = set(_path(self.parents, fid))
+        return bool(path & self.team) or self.role == "editor" and not path & self.closed
+
+
+def may(conn: Connection, ws: str, fid: str | None, by: str, role: str) -> bool:
+    return role == "owner" or Rights(conn, ws, by, role).may(fid)
+
+
+def _need(conn: Connection, ws: str, fid: str | None, by: str, role: str) -> None:
+    if not may(conn, ws, fid, by, role):
+        raise PermissionError(NOT_YOURS if fid else "This needs the editor role")
+
+
+def in_a_team(conn: Connection, ws: str, by: str) -> bool:
+    return conn.execute(sa.select(WHO.folder_id).join(T.folders, F.id == WHO.folder_id).where(F.workspace_id == ws, WHO.user_id == by).limit(1)).first() is not None
+
+
+def _around(conn: Connection, ws: str, fid: str | None) -> tuple[set[str], bool]:
+    """Who is in a team there, and whether nobody else may change it."""
+    path = _path(_parents(conn, ws), fid)
+    return (set(conn.execute(sa.select(WHO.user_id).where(WHO.folder_id.in_(path))).scalars()),
+            conn.execute(sa.select(CLOSED.folder_id).where(CLOSED.folder_id.in_(path)).limit(1)).first() is not None)
+
+
+def _same_people(conn: Connection, ws: str, role: str, a: str | None, b: str | None) -> None:
+    if role != "owner" and _around(conn, ws, a) != _around(conn, ws, b):
+        raise PermissionError("That changes who may work on what is in the folder. Only an owner can do it")
+
+
+def set_team(conn: Connection, ws: str, fid: str, people: Iterable[str], only_team: bool) -> str:
+    """Who may change what is in the folder. The caller is an owner. Returns its name."""
+    in_turn(conn, ws)
+    stays(conn, ws, fid)
+    m, wanted = T.memberships.c, sorted(set(people))
+    here = set(conn.execute(sa.select(m.user_id).where(m.workspace_id == ws, m.user_id.in_(wanted)).with_for_update(read=True)).scalars())
+    if set(wanted) - here:
+        raise LookupError("Somebody in that list is not a member here")
+    conn.execute(T.folder_people.delete().where(WHO.folder_id == fid))
+    conn.execute(T.folders_closed.delete().where(CLOSED.folder_id == fid))
+    if wanted:
+        conn.execute(T.folder_people.insert(), [{"folder_id": fid, "user_id": u} for u in wanted])
+    if only_team:
+        conn.execute(T.folders_closed.insert().values(folder_id=fid))
+    return conn.execute(sa.select(F.name).where(F.id == fid)).scalar_one()
+
+
+def leave(conn: Connection, ws: str, by: str) -> None:
+    """Somebody is taken out of the workspace. Coming back does not bring them back into a team."""
+    conn.execute(T.folder_people.delete().where(WHO.user_id == by, WHO.folder_id.in_(sa.select(F.id).where(F.workspace_id == ws))))
 
 
 def _may(conn: Connection, ws: str, by: str, role: str, before: set[str], after: set[str]) -> set[str]:
@@ -74,7 +156,7 @@ def _may(conn: Connection, ws: str, by: str, role: str, before: set[str], after:
     return other
 
 
-def _here(conn: Connection, ws: str, fid: str | None, going: bool = False) -> None:
+def stays(conn: Connection, ws: str, fid: str | None, going: bool = False) -> None:
     """The folder stays until the end of the transaction, or nobody puts a label on it while it is ``going``."""
     if fid is not None and conn.execute(sa.select(F.id).where(F.workspace_id == ws, F.id == fid).with_for_update(read=not going)).first() is None:
         raise LookupError("That folder does not exist")
@@ -100,8 +182,8 @@ def save(conn: Connection, ws: str, fid: str | None, name: str, parent: str | No
     in_turn(conn, ws)
     if not (name := " ".join(name.split())) or "/" in name:
         raise ValueError("Give the folder a name without a slash")
-    _here(conn, ws, fid)
-    _here(conn, ws, parent)
+    stays(conn, ws, fid)
+    stays(conn, ws, parent)
     all_ = conn.execute(sa.select(F.id, F.name, F.parent_id).where(F.workspace_id == ws)).all()
     if any(r.id != fid and r.parent_id == parent and r.name.casefold() == name.casefold() for r in all_):
         raise ValueError(f"There is already a folder named {name} there")
@@ -111,14 +193,17 @@ def save(conn: Connection, ws: str, fid: str | None, name: str, parent: str | No
     height = max((len(_path(parents, i)) for i in below[fid]), default=0) - len(_path(parents, fid)) if fid else 0
     if len(_path(parents, parent)) + 1 + height > DEEPEST:
         raise ValueError(f"Folders can be {DEEPEST} deep at most")
+    _need(conn, ws, parent, by, role)
     if fid is None:
         if len(all_) >= MOST:
             raise ValueError(f"A workspace can have {MOST} folders at most")
         fid = T.new_id("fdr")
         conn.execute(T.folders.insert().values(id=fid, workspace_id=ws, name=name, parent_id=parent, created_at=T.now()))
         return fid, set()  # it is empty
+    _need(conn, ws, fid, by, role)
+    _same_people(conn, ws, role, parents[fid], parent)
     own = set(conn.execute(sa.select(ON.label_id).where(ON.folder_id == fid)).scalars())  # they go with it
-    touched = _may(conn, ws, by, role, _labels_at(conn, ws, parents[fid]) | own, _labels_at(conn, ws, parent) | own)
+    touched = _may(conn, ws, by, role, labels_at(conn, ws, parents[fid]) | own, labels_at(conn, ws, parent) | own)
     conn.execute(T.folders.update().where(F.id == fid).values(name=name, parent_id=parent))
     return fid, touched
 
@@ -126,9 +211,11 @@ def save(conn: Connection, ws: str, fid: str | None, name: str, parent: str | No
 def delete(conn: Connection, ws: str, fid: str, by: str, role: str) -> tuple[str, set[str]]:
     """What is in it goes to the folder around it. Returns its name, and the labels that covered it."""
     in_turn(conn, ws)
-    _here(conn, ws, fid, going=True)
+    stays(conn, ws, fid, going=True)
     name, parent = conn.execute(sa.select(F.name, F.parent_id).where(F.id == fid)).one()
-    touched = _may(conn, ws, by, role, _labels_at(conn, ws, fid), _labels_at(conn, ws, parent))
+    _need(conn, ws, fid, by, role)
+    _same_people(conn, ws, role, fid, parent)
+    touched = _may(conn, ws, by, role, labels_at(conn, ws, fid), labels_at(conn, ws, parent))
     moving = {n.casefold() for n in conn.execute(sa.select(F.name).where(F.parent_id == fid)).scalars()}
     there = {n.casefold() for n in conn.execute(sa.select(F.name).where(
         F.workspace_id == ws, F.id != fid, F.parent_id == parent if parent else F.parent_id.is_(None))).scalars()}
@@ -137,9 +224,13 @@ def delete(conn: Connection, ws: str, fid: str, by: str, role: str) -> tuple[str
     conn.execute(T.folders.update().where(F.parent_id == fid).values(parent_id=parent))
     if parent:
         conn.execute(T.folder_names.update().where(IN.folder_id == fid).values(folder_id=parent))
+        conn.execute(T.folder_boards.update().where(BOARD.folder_id == fid).values(folder_id=parent))
     else:
         conn.execute(T.folder_names.delete().where(IN.folder_id == fid))
+        conn.execute(T.folder_boards.delete().where(BOARD.folder_id == fid))
     conn.execute(T.label_folders.delete().where(ON.folder_id == fid))
+    conn.execute(T.folder_people.delete().where(WHO.folder_id == fid))
+    conn.execute(T.folders_closed.delete().where(CLOSED.folder_id == fid))
     conn.execute(T.folders.delete().where(F.id == fid))
     return name, touched
 
@@ -147,11 +238,14 @@ def delete(conn: Connection, ws: str, fid: str, by: str, role: str) -> tuple[str
 def put(conn: Connection, ws: str, filenames: Iterable[str], fid: str | None, by: str, role: str) -> set[str]:
     """Move files, or take them out with None. Returns the labels that now cover something else."""
     in_turn(conn, ws)
-    _here(conn, ws, fid)
-    after, touched = _labels_at(conn, ws, fid), set()
+    stays(conn, ws, fid)
+    _need(conn, ws, fid, by, role)
+    after, touched = labels_at(conn, ws, fid), set()
     names = {n.casefold(): n for n in filenames}
     for key, name in sorted(names.items()):
-        touched |= _may(conn, ws, by, role, _labels_at(conn, ws, place(conn, ws, key)), after)
+        was = place(conn, ws, key)
+        _need(conn, ws, was, by, role)
+        touched |= _may(conn, ws, by, role, labels_at(conn, ws, was), after)
         _set(conn, ws, name, fid)
     return touched
 
@@ -162,22 +256,43 @@ def _set(conn: Connection, ws: str, name: str, fid: str | None) -> None:
         conn.execute(T.folder_names.insert().values(workspace_id=ws, name=name.casefold(), folder_id=fid))
 
 
+def boards(conn: Connection, ws: str) -> dict[str, str]:
+    """The folder of each dashboard that is in one."""
+    return {b: f for b, f in conn.execute(sa.select(BOARD.dashboard_id, BOARD.folder_id).join(T.folders, F.id == BOARD.folder_id).where(F.workspace_id == ws))}
+
+
+def put_board(conn: Connection, ws: str, board: str, fid: str | None, by: str, role: str) -> set[str]:
+    """Move a dashboard, or take it out with None. Returns the labels that now cover something else."""
+    in_turn(conn, ws)
+    stays(conn, ws, fid)
+    was = boards(conn, ws).get(board)
+    for at in (was, fid):
+        _need(conn, ws, at, by, role)
+    touched = _may(conn, ws, by, role, labels_at(conn, ws, was), labels_at(conn, ws, fid))
+    conn.execute(T.folder_boards.delete().where(BOARD.dashboard_id == board))
+    if fid is not None:
+        conn.execute(T.folder_boards.insert().values(dashboard_id=board, folder_id=fid))
+    return touched
+
+
 def uploaded(conn: Connection, ws: str, name: str, fid: str, by: str, role: str) -> set[str]:
     """A file is uploaded to a folder. One with a new name may go anywhere, and an earlier one is moved as in ``put``."""
     in_turn(conn, ws)
-    _here(conn, ws, fid)
+    stays(conn, ws, fid)
+    _need(conn, ws, fid, by, role)
     known = place(conn, ws, name)
     f = T.files.c  # also a deleted one, whose values the records still have
     if known is None and name.casefold() not in {n.casefold() for n in conn.execute(sa.select(f.filename).where(f.workspace_id == ws).distinct()).scalars()}:
         _set(conn, ws, name, fid)
         return set()
+    _need(conn, ws, known, by, role)
     return set() if known == fid else put(conn, ws, [name], fid, by, role)
 
 
 def choose(conn: Connection, ws: str, lid: str, chosen: list[str]) -> None:
     """The folders that a label covers from now on. The caller has taken its turn."""
     for fid in sorted(set(chosen)):
-        _here(conn, ws, fid)
+        stays(conn, ws, fid)
     conn.execute(T.label_folders.delete().where(ON.label_id == lid))
     if chosen:
         conn.execute(T.label_folders.insert(), [{"label_id": lid, "folder_id": f} for f in sorted(set(chosen))])
@@ -194,8 +309,9 @@ def files_in(conn: Connection, ws: str, fid: str, most: int) -> list[str]:
     return list(islice(found, most))
 
 
-def listed(conn: Connection, ws: str) -> list[dict]:
-    """The folders with the names of the labels on them, for the tree on the page, and how many files lie directly in each."""
+def listed(conn: Connection, ws: str, by: str, role: str) -> list[dict]:
+    """The folders with the names of the labels on them, for the tree on the page, how many files lie directly in each, and whether
+    this person may change what is in it. Owners also read who is in the team."""
     f, at = T.files.c, places(conn, ws)
     names = {n.casefold() for n in conn.execute(sa.select(f.filename).where(f.workspace_id == ws, f.deleted_at.is_(None)).distinct()).scalars()} if at else set()
     many = Counter(fid for n, fid in at.items() if n in names)
@@ -203,5 +319,10 @@ def listed(conn: Connection, ws: str) -> list[dict]:
     for fid, name in conn.execute(sa.select(ON.folder_id, T.labels.c.name).join(T.labels, T.labels.c.id == ON.label_id).where(
             T.labels.c.workspace_id == ws).order_by(T.labels.c.name)):
         on[fid].append(name)
-    return [{"id": r.id, "name": r.name, "parent_id": r.parent_id, "labels": on[r.id], "files": many[r.id]} for r in conn.execute(
+    rights, team = Rights(conn, ws, by, role), defaultdict(list)
+    if role == "owner":
+        for fid, uid in conn.execute(sa.select(WHO.folder_id, WHO.user_id).join(T.folders, F.id == WHO.folder_id).where(F.workspace_id == ws).order_by(WHO.user_id)):
+            team[fid].append(uid)
+    return [{"id": r.id, "name": r.name, "parent_id": r.parent_id, "labels": on[r.id], "files": many[r.id], "may_change": rights.may(r.id),
+             "only_team": r.id in rights.closed, **({"people": team[r.id]} if role == "owner" else {})} for r in conn.execute(
         sa.select(F.id, F.name, F.parent_id).where(F.workspace_id == ws).order_by(F.name))]

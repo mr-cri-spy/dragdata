@@ -19,7 +19,7 @@ const PHASE_LABEL: Record<string, string> = {
   rejected: "Rejected", duplicate: "Duplicate", error: "Upload failed", aborted: "Cancelled", handed_off: "Queued",
 };
 
-function DropZone({ onFiles, disabled }: { onFiles: (f: File[]) => void; disabled?: boolean }) {
+function DropZone({ onFiles, disabled, canPreview }: { onFiles: (f: File[]) => void; disabled?: boolean; canPreview: boolean }) {
   const [trying, setTrying] = useState<File | null>(null);
   const one = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
@@ -68,7 +68,7 @@ function DropZone({ onFiles, disabled }: { onFiles: (f: File[]) => void; disable
           e.target.value = "";
         }}
       />
-      <button className="btn" onClick={() => one.current?.click()} disabled={disabled} title="See what a file would change before you upload it">Preview a file</button>
+      {canPreview && <button className="btn" onClick={() => one.current?.click()} disabled={disabled} title="See what a file would change before you upload it">Preview a file</button>}
       {trying && <PreviewUpload file={trying} onClose={() => setTrying(null)} onUpload={() => onFiles([trying])} />}
     </div>
   );
@@ -289,8 +289,8 @@ export function Uploads() {
     <>
       <PageHead title="Uploads" sub="Drop files in, watch each one move through the pipeline, and retry or reprocess when needed." />
       <div className="stack loose">
-        {canEdit ? <DropZone onFiles={onFiles} /> : <div className="note-box">You have view access to this workspace, so uploading is turned off.</div>}
-        <FolderBar ws={ws} folders={folders} chosen={folder} onChoose={setFolder} canEdit={canEdit} onChanged={reloadAll} />
+        {(folder ? folders.items.some((f) => f.id === folder && f.may_change) : canEdit) ? <DropZone onFiles={onFiles} canPreview={canEdit} /> : <div className="note-box">{folder && canEdit ? "Only the team of this folder and the owners add files to it." : folders.items.some((f) => f.may_change) ? "You can add files to the folders whose team you are in. Choose one below." : "You have view access to this workspace, so uploading is turned off."}</div>}
+        <FolderBar ws={ws} folders={folders} chosen={folder} onChoose={setFolder} canEdit={canEdit} owner={role === "owner"} onChanged={reloadAll} />
         {canEdit && <SamplePacks />}
 
         <div>
@@ -330,7 +330,7 @@ export function Uploads() {
                               </div>
                             </div>
                             {g.files.map((f) => (
-                              <FileLine key={f.id} f={f} local={localByFile.get(f.id)} events={byFile.get(f.id) ?? []} canEdit={canEdit} isOwner={role === "owner"} folders={folders} onChanged={reloadAll} />
+                              <FileLine key={f.id} f={f} local={localByFile.get(f.id)} events={byFile.get(f.id) ?? []} canEdit={folders.items.find((x) => x.id === f.folder_id)?.may_change ?? canEdit} isOwner={role === "owner"} folders={folders} onChanged={reloadAll} />
                             ))}
                           </section>
                         );

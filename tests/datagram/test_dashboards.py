@@ -47,7 +47,7 @@ def _show(w, did, only=(), client=None, **q):
 
 def test_every_kind_of_tile(w):
     did = _make(w, NUMBER, CHART, LIST, NOTE, {"kind": "list", "object_type_id": w.types["Customer"]["id"], "columns": ["city"], "sort": "name", "rows": 1})["id"]
-    assert w.get("dashboards")["items"] == [{"id": did, "name": "Money"}]
+    assert w.get("dashboards")["items"] == [{"id": did, "name": "Money", "folder_id": None, "may_change": True}]
     n, c, x, note, all_of = _show(w, did)["tiles"]
     assert n["result"]["value"] == 135 and n["about"]["title"] == "Still to pay"
     assert {g["group"]: g["value"] for g in c["result"]["groups"]} == {"open": 175, "paid": 200}

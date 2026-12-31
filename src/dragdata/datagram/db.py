@@ -20,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -585,6 +585,17 @@ folder_names = sa.Table(
     sa.Column("name", sa.String(900), primary_key=True),  # without capitals, which can take more letters
     sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), nullable=False, index=True))
 
+# The people who may change what is in a folder and in those inside it, whatever their role here.
+folder_people = sa.Table(
+    "folder_people", metadata,
+    sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True))
+
+# Folders where only those people and the owners may change something.
+folders_closed = sa.Table(
+    "folders_closed", metadata,
+    sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), primary_key=True))
+
 # Folders that a label covers, with everything that is or comes in them.
 label_folders = sa.Table(
     "security_label_folders", metadata,
@@ -717,6 +728,12 @@ dashboards = sa.Table(
     sa.Column("created_by", sa.String(40)), sa.Column("updated_by", sa.String(40)),
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("workspace_id", "name", name="uq_dashboard_name"))
+
+# The folder of a dashboard. One without a row is in none.
+folder_boards = sa.Table(
+    "folder_boards", metadata,
+    sa.Column("dashboard_id", sa.String(40), sa.ForeignKey("dashboards.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), nullable=False, index=True))
 
 explorations = sa.Table(
     "explorations", metadata, _id(), _ws(),

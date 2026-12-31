@@ -31,6 +31,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
+from . import dashboards as DB
 from . import attached, attached_text, code_functions, detailed_links, file_checks, folders, formulas, impact, knowledge, labels, link_limits, linked, matching, merging, own_pages, row_limits, shared_properties, working
 from . import search as S
 from . import valid_time as V
@@ -172,6 +173,18 @@ class ToFolder(BaseModel):
     """``folder_id`` null takes the files out."""
     files: list[Annotated[str, Field(max_length=40)]] = Field(min_length=1, max_length=500)
     folder_id: str | None = Field(max_length=40)
+
+
+class BoardToFolder(BaseModel):
+    """``folder_id`` null takes the dashboard out."""
+    dashboard_id: str = Field(max_length=40)
+    folder_id: str | None = Field(max_length=40)
+
+
+class TeamBody(BaseModel):
+    """``people`` are ids of members. With ``only_team`` nobody else but an owner changes what is in the folder."""
+    people: list[Annotated[str, Field(max_length=40)]] = Field(max_length=200)
+    only_team: bool = False
 
 
 class ReasonBody(BaseModel):
@@ -719,8 +732,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/folders")
     def list_folders(ws: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            ws_guard(conn, ws, user)
-            return {"items": folders.listed(conn, ws)}
+            return {"items": folders.listed(conn, ws, user["id"], ws_guard(conn, ws, user))}
 
     @router.put("/workspaces/{ws}/folders")
     def save_folder(ws: str, body: FolderBody, user: dict = Depends(current_user)) -> dict:
@@ -746,7 +758,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def move_files(ws: str, body: ToFolder, user: dict = Depends(current_user)) -> dict:
         """Move files, with every version of them, or take them out of their folder."""
         with engine.begin() as conn, _said_plainly():
-            role = ws_guard(conn, ws, user, "editor")
+            role = ws_guard(conn, ws, user)  # the team of a folder may more there
             f = T.files.c
             found = dict(conn.execute(sa.select(f.id, f.filename).where(f.workspace_id == ws, f.id.in_(body.files), f.deleted_at.is_(None))).all())
             if set(body.files) - found.keys():
@@ -755,6 +767,24 @@ def build_router(rt: Runtime) -> APIRouter:
             touched = folders.put(conn, ws, names, body.folder_id, user["id"], role)
             _covers(conn, ws, touched)
             audit(conn, ws, user, "folder.files_moved", body.folder_id, {"files": names, "labels": sorted(touched)})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/folders/dashboards")
+    def move_dashboard(ws: str, body: BoardToFolder, user: dict = Depends(current_user)) -> dict:
+        """Put a dashboard in a folder, or take it out."""
+        with engine.begin() as conn, _said_plainly(), P.answering():
+            role = ws_guard(conn, ws, user)  # the team of a folder may more there
+            name, touched = DB.move(conn, ws, body.dashboard_id, body.folder_id, View.load(conn, ws, role, user["id"]), user["id"], role)
+            audit(conn, ws, user, "dashboard.moved", body.dashboard_id, {"name": name, "folder_id": body.folder_id, "labels": sorted(touched)})
+        return {"ok": True}
+
+    @router.put("/workspaces/{ws}/folders/{did}/team")
+    def save_team(ws: str, did: str, body: TeamBody, user: dict = Depends(current_user)) -> dict:
+        """Say who may change what is in a folder, whatever their role in the workspace."""
+        with engine.begin() as conn, _said_plainly():
+            ws_guard(conn, ws, user, "owner")
+            name = folders.set_team(conn, ws, did, body.people, body.only_team)
+            audit(conn, ws, user, "folder.team_saved", did, {"name": name, "people": sorted(set(body.people)), "only_team": body.only_team})
         return {"ok": True}
 
     @router.put("/workspaces/{ws}/labels")
@@ -953,7 +983,8 @@ def build_router(rt: Runtime) -> APIRouter:
         bid = T.new_id("bat")
         name = body.name.strip() or f"Upload {datetime.now().strftime('%d %b %Y %H:%M')}"
         with engine.begin() as conn:
-            ws_guard(conn, ws, user, "editor")
+            if ws_guard(conn, ws, user) == "viewer" and not folders.in_a_team(conn, ws, user["id"]):
+                ws_guard(conn, ws, user, "editor")
             conn.execute(T.batches.insert().values(id=bid, workspace_id=ws, name=name, created_by=user["id"],
                                                    created_at=T.now()))
         return {"id": bid, "name": name}
@@ -978,9 +1009,13 @@ def build_router(rt: Runtime) -> APIRouter:
         out = []
         touched: set[str] = set()
         with engine.begin() as conn:
-            role = ws_guard(conn, ws, user, "editor")
-            if body.folder_id and all(x["id"] != body.folder_id for x in folders.listed(conn, ws)):
+            role = ws_guard(conn, ws, user)
+            if body.folder_id and body.folder_id not in folders.inside(conn, ws):
                 raise HTTPException(404, "That folder does not exist")
+            if not (rights := folders.Rights(conn, ws, user["id"], role)).may(body.folder_id):
+                if body.folder_id:
+                    raise HTTPException(403, folders.NOT_YOURS)
+                ws_guard(conn, ws, user, "editor")
             if body.batch_id and conn.execute(sa.select(T.batches.c.id).where(
                     T.batches.c.id == body.batch_id, T.batches.c.workspace_id == ws)).first() is None:
                 raise HTTPException(404, "Batch not found")
@@ -1004,6 +1039,9 @@ def build_router(rt: Runtime) -> APIRouter:
                     continue
                 if used + f.size > settings.workspace_quota_bytes:
                     out.append({**base, "status": "REJECTED", "error": "Workspace storage quota would be exceeded"})
+                    continue
+                if (there := folders.place(conn, ws, name)) and not rights.may(there):  # its next version would replace the one there
+                    out.append({**base, "status": "REJECTED", "error": f"There is a file with this name in another folder. {folders.NOT_YOURS}"})
                     continue
                 dup, replaced = earlier_file(conn, ws, name, f.sha256)
                 key = f"ws/{ws}/files/{fid}/{name}"
@@ -1083,6 +1121,17 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(404, "File not found")
         return f
 
+    def _to_change(conn, ws: str, fid: str, user: dict):
+        """The file, for someone who may change what is in its folder."""
+        role = ws_guard(conn, ws, user)
+        rights = folders.Rights(conn, ws, user["id"], role)
+        if role == "viewer" and not rights.team:
+            ws_guard(conn, ws, user, "editor")
+        f = _file(conn, ws, fid)
+        if not rights.may(at := folders.place(conn, ws, f.filename)):
+            raise HTTPException(403, folders.NOT_YOURS if at else "This action needs the editor role")
+        return f
+
     def _queue(conn, ws: str, fid: str, kind: str = "ingest") -> str:
         active = conn.execute(sa.select(T.jobs.c.id).where(T.jobs.c.file_id == fid,
                                                            T.jobs.c.state.in_(ACTIVE_STATES))).scalar()
@@ -1097,8 +1146,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/files/{fid}/finalize")
     def finalize(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
-            ws_guard(conn, ws, user, "editor")
-            f = _file(conn, ws, fid)
+            f = _to_change(conn, ws, fid, user)
             if f.status not in ("CREATED", "UPLOADED"):
                 raise HTTPException(409, f"File is already {f.status}")
             if f.uploaded_by != user["id"]:
@@ -1150,8 +1198,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/files/{fid}/cancel")
     def cancel(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
-            ws_guard(conn, ws, user, "editor")
-            f = _file(conn, ws, fid)
+            f = _to_change(conn, ws, fid, user)
             job = conn.execute(sa.select(T.jobs).where(T.jobs.c.file_id == fid, T.jobs.c.state.in_(ACTIVE_STATES))).first()
             if job is None and f.status in ("CREATED", "UPLOADED"):
                 conn.execute(T.files.update().where(T.files.c.id == fid).values(status="CANCELLED"))
@@ -1191,8 +1238,9 @@ def build_router(rt: Runtime) -> APIRouter:
     def _requeue(ws, fid, user, allowed, action, role="editor", kind="ingest") -> dict:
         doing = action.split(".")[1].replace("_", " ")
         with engine.begin() as conn:
-            ws_guard(conn, ws, user, role)
-            f = _file(conn, ws, fid)
+            if role == "owner":
+                ws_guard(conn, ws, user, role)
+            f = _to_change(conn, ws, fid, user)
             if f.status not in allowed:
                 raise HTTPException(409, f"Cannot {doing} a file that is {f.status}")
             if not f.sha256:
@@ -1563,7 +1611,8 @@ def build_router(rt: Runtime) -> APIRouter:
     def data_flow(ws: str, user: dict = Depends(current_user)) -> dict:
         """Where data comes in, what is made from it and what uses it. For readers from whom nothing is hidden."""
         with engine.connect() as conn:
-            return jsonable(flow(conn, ws, ws_guard(conn, ws, user)))
+            role = ws_guard(conn, ws, user)
+            return jsonable(flow(conn, ws, role, View.load(conn, ws, role, user["id"]).boards))
 
     @router.get("/workspaces/{ws}/ontology/types/{tid}/usage")
     def type_usage(ws: str, tid: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
@@ -2296,7 +2345,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 .where(T.audit_events.c.workspace_id == ws).order_by(T.audit_events.c.id.desc()).limit(300)).mappings().all()
             told = labels.audited(conn, ws, user["id"], role)
             seen = [x for r in rows if (x := told(dict(r)))]
-        return {"items": [{**r, "detail": {}} if view else r for r in seen]}
+        return {"items": [{**r, "detail": {}} if view or r["target"] in view.boards else r for r in seen]}
 
     @router.get("/domain-packs")
     def domain_packs(user: dict = Depends(current_user)) -> dict:
