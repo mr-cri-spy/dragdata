@@ -4,12 +4,14 @@ from __future__ import annotations
 import http.client
 import io
 import os
+import threading
 from datetime import timedelta
 
 import psycopg
 import pytest
 import sqlalchemy as sa
 
+from dragdata.datagram import actions, modelling
 from dragdata.datagram import db as T
 from dragdata.datagram import sources as S
 
@@ -170,6 +172,36 @@ def test_what_does_not_identify_the_rows_is_refused(w, last):
     w.call("POST", f"objects/{one}/properties", {"property": "points", "value": 7, "note": "counted again"})
     assert "changed, linked, merged or deleted 1 record of Guest by hand" in w.call("PATCH", at, {"key_property": "full"}, 409)["detail"]
     assert _type_of(w, "Guest")["key_property"] is None
+
+
+@pytest.mark.parametrize("edit_first", [True, False])
+def test_an_edit_and_the_choice_of_the_key_wait_for_each_other(w, edit_first):
+    """Whichever is second sees what the first one did, on both databases."""
+    w.add(name="Guests")
+    w.pull(_people(5))
+    t, one = _type_of(w, "Guest"), w.call("GET", "graph")["nodes"][0]["id"]
+    with w.dg.rt.engine.connect() as conn:
+        me = dict(conn.execute(sa.select(T.users)).mappings().first())
+    steps = [lambda c: actions.set_property(c, w.ws, one, "points", 7, me["email"]), lambda c: modelling.choose_key(c, w.ws, t["id"], "desk", me)]
+    first, then = steps if edit_first else reversed(steps)
+    done, went = [], []
+
+    def later():
+        try:
+            with w.dg.rt.engine.begin() as conn:
+                then(conn)
+        except actions.ActionError as exc:
+            went.append(str(exc))
+        done.append(1)
+    thread = threading.Thread(target=later)
+    with w.dg.rt.engine.begin() as conn:
+        first(conn)
+        thread.start()
+        thread.join(1)
+        assert not done
+    thread.join(20)
+    assert done and ("by hand" if edit_first else "Choose Reprocess") in went[0]
+    assert _type_of(w, "Guest")["key_property"] == (None if edit_first else "desk")
 
 
 # --------------------------------------------------------------------------- the schedule and the guards

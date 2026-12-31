@@ -209,6 +209,7 @@ def choose_key(conn: Connection, ws: str, type_id: str, name: str, user: dict) -
     The records that are here were known by all they say. Once their files are read again they are known by this property,
     and the old ones step back. What a person did to one of them would be left behind with it, so then it is refused."""
     _one_at_a_time(conn, ws)
+    T.hold(conn, T.object_types, T.object_types.c.id == type_id)  # before the look at what was done by hand: see graphops.replaced_soon
     t = _type(conn, ws, type_id)
     if t["origin"] in FIXED:
         raise ActionError(f"DataGram fills in {t['name']} itself, so what identifies it is fixed", 409)

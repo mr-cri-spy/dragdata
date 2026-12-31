@@ -397,6 +397,8 @@ def replaced_soon(conn: Connection, o: Any) -> str | None:
     if not str(o.key_value or "").startswith("row:"):
         return None
     ot = T.object_types.c  # held, so that nobody chooses it between this look and the change
+    if conn.dialect.name == "sqlite":  # which passes over the lock below
+        T.hold(conn, T.object_types, ot.id == o.object_type_id)
     t = conn.execute(sa.select(ot.name, ot.key_property, ot.properties).where(ot.id == o.object_type_id).with_for_update(key_share=True, read=True)).one()
     if not any(p.get("identifies") and p["name"] == t.key_property for p in t.properties):
         return None
