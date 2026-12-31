@@ -261,9 +261,10 @@ and formulas, metrics, rules and table steps cannot.
   is no number.
 - **The key** has to be sent with each question. Whoever has it can call every function on that server. The owner's server
   sees the values that it is asked about, and writes its own errors to its own log. DataGram only says that a function failed.
-- **When a function changes** its inputs or what it gives, calls fail until an owner opens the form and saves it again, which
-  makes a new version. One that is gone is an error, and not a blank.
-- **A name that is taken** by a function or system made here is never replaced.
+- **When a function changes** its inputs or what it gives, open the form and save it again, which makes a new version. Until then
+  a call that does not fit any more fails, and one that still fits goes on. One that is gone is an error, and not a blank.
+- **A name that is taken** by a function or system made here is never replaced, and neither is one that came
+  from the server and was changed here. Delete it first to take the one from the server.
 
 Tried with a scikit-learn model behind gunicorn on the same computer, not yet over the internet or with a company's own model.
 

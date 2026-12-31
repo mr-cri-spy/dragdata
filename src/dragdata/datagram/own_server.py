@@ -6,7 +6,7 @@ the functions, on a server they choose. DataGram reads there which functions exi
 * **Each one becomes two things that were there before**: a system to ask (``outside``), and a function in code that asks it. All
   that holds for those holds here: the key, the limits, who may call it, and that a person sees what an action would change first.
 * **The server is not trusted.** What it says about a function is checked, and becomes code only through names and kinds.
-* **Nothing changes by itself.** When a function gets other inputs there, calls fail until an owner adds it again. A function
+* **Nothing changes by itself.** When a function gets other inputs there, calls that do not fit fail until an owner adds it again. A function
   that is gone is an error, and never a blank.
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ from .actions import ActionError, _Strict
 FILE = "datagram_functions.py"
 MOST = 200  # functions that one server can list
 _ID = r"^[a-z][a-z0-9_]{0,39}$"
-_OURS = re.compile(r'def (\w+)\([^\n]*\) -> [^\n]*:\n(?:    """[^\n]*"""\n)?    found = ask_system\("\1", [^\n]*\)\n    return [^\n]*\n?')
+_CODE = re.compile(r'def (\w+)\(([^()\n]*)\) -> ([^\n]*):\n(?:    """[^\n]*"""\n)?((?:    [^\n]*\n?)+)')
 
 
 def file() -> str:
@@ -117,7 +117,7 @@ def _system(url: str, name: str, **more: Any) -> O.System:
 def _key(conn: Connection, ws: str, body: LookBody) -> str:
     if body.secret and body.secret.strip():
         return body.secret.strip()
-    for s in O.listed(conn, ws):
+    for s in sorted(O.listed(conn, ws), key=lambda s: s["updated_at"], reverse=True):  # an older one can have a key from before it changed
         if s["has_secret"] and s["secret_in"] == "bearer" and s["url"] == f"{body.url}/{s['name']}":
             return O._secret(conn, O._one(conn, ws, s["name"]))
     raise ActionError("Enter the key of the server")
@@ -145,10 +145,30 @@ def _there(conn: Connection, ws: str) -> tuple[dict[str, dict], dict[str, dict]]
     return {s["name"]: s for s in O.listed(conn, ws)}, {f["name"]: f for f in CF.listed(conn, ws)}
 
 
+def _made(code: str) -> _Offered | None:
+    """What a server listed when this code was made from it. None for code that someone wrote or changed here."""
+    if (m := _CODE.fullmatch(code.strip() + "\n")) is None:
+        return None
+    try:
+        f = _Offered(name=m[1], gives=m[3], inputs=[_Input(name=n, kind=k) for n, _, k in (i.partition(": ") for i in m[2].split(", "))])
+    except ValidationError:
+        return None
+    return f if f.code.split("\n", 1)[1] == m[4] else None
+
+
+def _ours(system: dict, function: dict | None, url: str) -> bool:
+    """Whether this page made both, and nobody changed them since. What was added by hand has no other copy, so it is never replaced."""
+    name = system["name"]
+    if system["method"] != "POST" or system["secret_in"] != "bearer" or system["answer"] or not system["url"].endswith(f"/{name}"):
+        return False
+    if function:
+        return (was := _made(function["code"])) is not None and system["body"] == was.body
+    return system["url"] == f"{url}/{name}" and system["body"] == json.dumps({g: f"{{{g}}}" for g in system["gaps"]})
+
+
 def _state(f: _Offered, url: str, system: dict | None, function: dict | None) -> str:
-    """``new``, ``same``, ``changed``, ``elsewhere`` for one that another address serves so far, or ``taken`` by something that is not from a server."""
-    if (system and not (system["method"] == "POST" and system["secret_in"] == "bearer" and system["url"].endswith(f"/{f.name}"))) or (
-            function and not (system and _OURS.fullmatch(function["code"]))):
+    """``new``, ``same``, ``changed``, ``elsewhere`` for one that another address serves so far, or ``taken`` by something that was made or changed here."""
+    if (function and not system) or (system and not _ours(system, function, url)):
         return "taken"
     if system and system["url"] != f"{url}/{f.name}":
         return "elsewhere"
@@ -179,7 +199,7 @@ def add(conn: Connection, ws: str, body: AddBody, key: str, found: list[_Offered
             raise ActionError(f"The server has no function {name} any more", 409)
         old = functions.get(name)
         if (state := _state(f, body.url, systems.get(name), old)) == "taken":
-            raise ActionError(f"There is already something else called {name} here. Give the function on your server another name", 409)
+            raise ActionError(f"There is already something else called {name} here, or it was changed here. Delete that first, or give the function on your server another name", 409)
         was = {"keep_minutes": 10, "for_programs": False, **(systems.get(name) or {})}
         s = _system(body.url, name, about=f.said, method="POST", body=f.body, **{
             k: was[k] if (said := getattr(body, k)) is None else said for k in ("keep_minutes", "for_programs")})

@@ -254,6 +254,48 @@ def test_what_is_there_under_the_same_name_is_not_replaced(w):
         assert "already something else" in w.add(name, status=409)["detail"]
 
 
+@pytest.mark.parametrize("change", ["answer", "body", "code", "alone"])
+def test_what_an_owner_changed_here_is_not_replaced(w, change):
+    w.add()
+    system = {"name": "credit_risk", "url": f"{URL}/credit_risk", "method": "POST", "secret_in": "bearer", "body": '{"amount": "{amount}", "days_late": "{days_late}"}'}
+    url = URL
+    if change == "code":
+        code = next(f["code"] for f in w.get("functions")["items"] if f["name"] == "credit_risk")
+        w.call("PUT", "functions", {"code": code.replace('found["gives"]', 'found["gives"] * 2'), "examples": [], "replaces": 1})
+    elif change == "alone":  # what someone made by hand for another server, with no function
+        url = "https://new.example.com/risk"
+        w.call("DELETE", "functions/credit_risk?version=1")
+        assert w.states()["credit_risk"] == "new"
+    else:
+        w.call("PUT", "outside-systems", {**system, **({"answer": "gives"} if change == "answer" else {"body": '{"amount": "{amount}", "days_late": "{days_late}", "by": "us"}'})})
+    before = w.get("outside-systems")["items"], w.get("functions")["items"]
+    assert w.states(url=url)["credit_risk"] == "taken"
+    assert "changed here" in w.add("credit_risk", url=url, status=409)["detail"]
+    assert (w.get("outside-systems")["items"], w.get("functions")["items"]) == before
+
+
+def test_functions_of_every_kind_are_known_again(w):
+    def dates(day: date, on: bool) -> list[date]:
+        return [day]
+    dates.__doc__ = "x" * 199 + " y"  # cut at the gap
+
+    def maybe(a: Decimal) -> date | None: ...
+    w.app = Functions(key=KEY)
+    for f in (dates, maybe):
+        w.app.function(f)
+    w.add("dates", "maybe")
+    assert w.states() == {"dates": "same", "maybe": "same"}
+    assert set(w.states(url="https://new.example.com/risk").values()) == {"elsewhere"}
+
+
+def test_the_newest_key_of_a_server_is_used_again(w):
+    w.add()
+    new = "another-example-key"
+    w.app = _app(key=new)
+    w.add("next_visit", secret=new)
+    assert w.states(secret=None)["next_visit"] == "same"
+
+
 def test_a_server_that_moves_is_followed_with_its_key(w):
     w.add("credit_risk")
     assert w.states(url="https://new.example.com/risk")["credit_risk"] == "elsewhere"
