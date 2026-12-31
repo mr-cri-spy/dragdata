@@ -1,11 +1,12 @@
 /** Functions that an owner writes in code, with the examples that each version has to get right. */
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, MessageCircleQuestion, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Check, ListChecks, MessageCircleQuestion, Pencil, Plus, Trash2, X } from "lucide-react";
 import { del, post, put } from "../api";
 import { num, show, stamp } from "../format";
 import { PickObject } from "./actions";
 import type { Kind } from "./savedsql";
+import { CasesDialog } from "./cases";
 import { EditSteps, type StepsOf } from "./steps";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
 
@@ -36,27 +37,27 @@ const CHANGES = `def settle(customer: Customer, received: number) -> changes:
             change(invoice, paid=invoice.paid + part)
             received -= part
 `;
-const said = (v: Value | undefined) => (v === null || v === undefined ? "" : v === true ? "yes" : v === false ? "no" : String(v));
+export const said = (v: Value | undefined) => (v === null || v === undefined ? "" : v === true ? "yes" : v === false ? "no" : String(v));
 export const isList = (i: FunctionInput) => i.kind.startsWith("list of ");
 const fits = (e: Example, inputs: FunctionInput[], gives = ""): Example => ({ ...e, gives: !gives ? e.gives : gives.startsWith("list of ") ? (Array.isArray(e.gives) || e.gives === null ? e.gives : [e.gives]) : Array.isArray(e.gives) ? e.gives[0] ?? null : e.gives, given: inputs.map((input, i) => {
   const v = e.given[i] ?? null;
   return isList(input) ? (Array.isArray(v) ? v : v === null ? [] : [v]) : Array.isArray(v) ? v[0] ?? null : v;
 }) });
 // The values of a list with ; between them. One that is blank has nothing before its ; and so the last one needs its own.
-const listed = (v: Value[]) => v.map(said).join("; ") + (v.length > 0 && !said(v[v.length - 1]) ? ";" : "");
+export const listed = (v: Value[]) => v.map(said).join("; ") + (v.length > 0 && !said(v[v.length - 1]) ? ";" : "");
 const unlisted = (text: string): Value[] => {
   const parts = text.split(";").map((p) => p.trim());
   return (parts[parts.length - 1] ? parts : parts.slice(0, -1)).map((p) => p || null);
 };
 
 /** Keeps what is typed as it is typed, so that a ; at the end does not vanish. */
-function ListInput({ label, value, onChange }: { label: string; value: Value[]; onChange: (v: Value[]) => void }) {
+export function ListInput({ label, value, onChange }: { label: string; value: Value[]; onChange: (v: Value[]) => void }) {
   const [text, setText] = useState(listed(value));
   const shown = JSON.stringify(unlisted(text)) === JSON.stringify(value.map((v) => said(v) || null)) ? text : listed(value);
   return <input className="input" aria-label={label} value={shown} placeholder="1; 2; 3" onChange={(e) => { setText(e.target.value); onChange(unlisted(e.target.value)); }} />;
 }
 
-interface Seen { id: string; title: string; type: string }
+export interface Seen { id: string; title: string; type: string }
 export interface Answer { gives: string; today: string | null; value: Given; records: Seen[] | null; looked_at: { count: number; records: Seen[] }; model_looked?: Looked[] }
 /** What a model did by itself for one question: its searches, and the functions it called, which say what they ``gave``. ``what`` is null for a search that could not be made. */
 export interface Looked { question: string; searches: { what: string | null; found: number; titles: string[]; problem: string | null; gave?: string | null }[] }
@@ -242,6 +243,7 @@ export function CodeFunctionsPanel({ ws, isOwner, onChanged }: { ws: string; isO
   const [editing, setEditing] = useState<CodeFunction | "new" | "steps" | null>(null);
   const [code, setCode] = useState<string | null>(null);  // steps that go on as code
   const [asking, setAsking] = useState<CodeFunction | null>(null);
+  const [cases, setCases] = useState<CodeFunction | null>(null);
   const { run, busy } = useAction();
   const changed = () => { state.reload(); onChanged(); };
   return (
@@ -263,6 +265,7 @@ export function CodeFunctionsPanel({ ws, isOwner, onChanged }: { ws: string; isO
               <td className="small nowrap">{f.version}, {stamp(f.at)}<div className="xs muted">{f.by}</div></td>
               <td><span className="row">
                 {canAsk(f) && <button className="btn sm" aria-label={`Ask function ${f.name}`} onClick={() => setAsking(f)}><MessageCircleQuestion size={12} /> Ask</button>}
+                {isOwner && canAsk(f) && f.on_records && <button className="btn sm" aria-label={`Cases of ${f.name}`} onClick={() => setCases(f)}><ListChecks size={12} /> Cases</button>}
                 {isOwner && <>
                 <button className="btn sm ghost icon" aria-label={`Edit function ${f.name}`} onClick={() => setEditing(f)}><Pencil size={12} /></button>
                 <button className="btn sm ghost icon" aria-label={`Delete function ${f.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/functions/${f.name}?version=${f.version}`), "Function deleted").then((r) => { if (r) changed(); })}><Trash2 size={12} /></button></>}
@@ -270,6 +273,7 @@ export function CodeFunctionsPanel({ ws, isOwner, onChanged }: { ws: string; isO
             </tr>))}</tbody>
         </table></div>)}</Async></div>
       {asking && <AskFunction ws={ws} functions={[asking]} onClose={() => setAsking(null)} />}
+      {cases && <CasesDialog ws={ws} f={cases} onClose={() => setCases(null)} />}
       {editing && (code === null && (editing === "steps" || editing !== "new" && editing.steps)
         ? <EditSteps ws={ws} old={editing === "steps" ? null : editing} onClose={() => setEditing(null)} onSaved={changed} onCode={setCode} />
         : <Edit ws={ws} old={typeof editing === "string" ? null : editing} start={code ?? undefined} onClose={() => { setEditing(null); setCode(null); }} onSaved={changed} />)}

@@ -131,7 +131,7 @@ def run(conn: Connection, ws: str, body: RunBody, view: View) -> dict:
     value = jsonable(CF.plain(out)) if given else None
     return {"use": f.use, "gives": f.gives, "problem": problem, "today": today.isoformat() if CF.dated(f, ready) else None,
             "value": [AX.exact(v) for v in value] if isinstance(value, list) else AX.exact(value),
-            "records": None if records is None else [_named(world, r) for r in records[:MAX_SHOWN]], "changes": plan, "model_looked": world.model.trail,
+            "records": None if records is None else [_named(world, r) for r in records[:MAX_SHOWN]], "of": len(records or ()), "changes": plan, "model_looked": world.model.trail,
             "seen": [{"line": n, "step": body.steps.step_at(n) if body.steps else None, "name": lines[n - 1].split("=")[0].strip(" +-*/"), **at}
                      for n, at in sorted(seen.items())],
             "looked_at": {"count": len(world.rows), "records": [_named(world, r) for r in list(world.rows.values())[:MAX_SHOWN]]}}

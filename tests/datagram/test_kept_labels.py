@@ -43,6 +43,17 @@ def test_no_route_shows_an_owner_what_a_label_keeps_them_out_of(s):
     assert _leaks(s.everything(s.other))
 
 
+def test_cases_of_a_function_are_closed_to_an_owner_who_is_kept_out(s):
+    s.call("PUT", "functions", {"code": "def cap(c: Customer) -> number:\n    return c.creditLimit\n", "examples": [], "replaces": 0})
+    case = {"inputs": {"c": s.ids["C2"]}, "gives": 48213}
+    made = s.call("POST", "functions/cap/cases", case)["id"]
+    s.call("GET", "functions/cap/cases", client=s.other)
+    s.label()
+    for method, path, body in (("GET", "", None), ("POST", "", case), ("PUT", f"/{made}", case), ("DELETE", f"/{made}", None), ("POST", f"/{made}/try", None)):
+        assert not SECRET.search(str(s.call(method, f"functions/cap/cases{path}", body, 403, s.other)))
+    assert s.call("POST", f"functions/cap/cases/{made}/try")["right"] is True
+
+
 def test_an_owner_who_is_kept_out_still_runs_the_workspace(s):
     s.label()
     for path in ("labels", "groups", "directory", "webhooks", "agent-tokens", "members", "files", "objects"):

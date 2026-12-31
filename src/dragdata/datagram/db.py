@@ -20,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 47
+SCHEMA_VERSION = 48
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -725,6 +725,20 @@ function_steps = sa.Table(
     "function_steps", metadata,
     sa.Column("function_id", sa.String(40), sa.ForeignKey("code_functions.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("definition", sa.JSON, nullable=False))
+
+function_cases = sa.Table(  # what a function that reads records or asks elsewhere has to give, see ``function_cases``
+    "function_cases", metadata, _id(), _ws(),
+    sa.Column("function", sa.String(80), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),  # what goes in, and what has to come out
+    sa.Column("updated_by", sa.String(320)),
+    _ts("created_at"), _ts("updated_at"))
+
+function_case_tries = sa.Table(  # how each came out the last time with a version. Never what it gave
+    "function_case_tries", metadata,
+    sa.Column("case_id", sa.String(40), sa.ForeignKey("function_cases.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("version", sa.Integer, primary_key=True),
+    sa.Column("right", sa.Boolean, nullable=False),
+    _ts("tried_at"))
 
 outside_systems = sa.Table(  # what a function in code can ask, see ``outside``
     "outside_systems", metadata, _id(), _ws(),

@@ -374,6 +374,26 @@ It was tested with a stand-in for the model, not yet with a real key. How often 
 In a step that asks a model, tick the types and properties that it may look up. It then searches by itself, and answers in a fixed form. It
 cannot call other functions or actions by itself, as it can in Foundry's AIP Logic: the steps after it do that.
 
+## Cases that a function has to get right
+
+A function on values has examples, and is not saved while one comes out different. That does not work for one that reads records,
+which change, or that asks a model or another system, which can answer in another way. For these an owner keeps **Cases**, with
+the button of that name beside the function: what goes in, and what has to come out.
+
+- **Right can be loose**: exactly this, a number near this, a text with certain words, or a list with at least certain values.
+  Records are named by their titles, so a case still fits after a file is loaded again.
+- **See what it gives now** fills in the answer of today. Correct it if it is wrong; that is what the case is for.
+- **Try all** runs every case and shows what came out. Choose an earlier version to try that one, and see how many each version gets right.
+- **Nothing is stopped by a case.** A new version is saved at once, also when it gets fewer right. Try the cases after a change, and put the earlier version back
+  if that one was better.
+- A case uses the records of now, so it can turn wrong because a record changed. One that asks a model sends its values each time, and costs what a question costs.
+- What a function gave is not kept, only whether it was right. An owner from whom something is hidden cannot open the cases.
+- Up to 50 cases for each function. One that decides changes has none.
+
+It was tested with a stand-in for the model. [AIP Evals](https://www.palantir.com/docs/foundry/aip-evals/overview)
+in Foundry also takes measures that you write yourself, among them a model that judges an answer, and compares several models. DataGram
+cannot.
+
 ## In the steps and checks of a table
 
 A [cleaning step](DATAGRAM_SOURCES.md#cleaning-the-rows-on-the-way-in), a step of a [combined table](DATAGRAM_COMBINED_TABLES.md)

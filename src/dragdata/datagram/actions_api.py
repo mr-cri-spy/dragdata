@@ -28,6 +28,7 @@ from . import forms as FO
 from . import asking as ASK
 from . import code_functions as CF
 from . import formulas as FX
+from . import function_cases as FCS
 from . import intake
 from . import interfaces as I
 from . import lookups as LU
@@ -545,6 +546,47 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with ask_model.noted(rt.engine, user["id"]), DR.reading(rt.engine, ws, user, draft) if draft else one_moment() as conn:
             role = require_role(conn, ws, user, "viewer")
             return ASK.ask(conn, ws, name, body.inputs, View.load(conn, ws, role, user["id"]), models=True)
+
+    @router.get("/workspaces/{ws}/functions/{name}/cases")
+    def function_cases(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        """What the function has to give for some inputs, and how often each version did."""
+        with one_moment() as conn:
+            role = require_role(conn, ws, user, "owner")
+            return jsonable(FCS.listed(conn, ws, name, View.load(conn, ws, role, user["id"])))
+
+    @router.post("/workspaces/{ws}/functions/{name}/cases")
+    def new_function_case(ws: str, name: str, body: FCS.Case, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            role = require_role(conn, ws, user, "owner")
+            cid = FCS.save(conn, ws, name, body, user, View.load(conn, ws, role, user["id"]))
+            audit(conn, ws, user, "function_case.saved", name, {"case": cid})
+        return {"id": cid}
+
+    @router.put("/workspaces/{ws}/functions/{name}/cases/{cid}")
+    def change_function_case(ws: str, name: str, cid: str, body: FCS.Case, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            role = require_role(conn, ws, user, "owner")
+            FCS.save(conn, ws, name, body, user, View.load(conn, ws, role, user["id"]), cid)
+            audit(conn, ws, user, "function_case.saved", name, {"case": cid})
+        return {"id": cid}
+
+    @router.delete("/workspaces/{ws}/functions/{name}/cases/{cid}")
+    def delete_function_case(ws: str, name: str, cid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            FCS.delete(conn, ws, name, cid)
+            audit(conn, ws, user, "function_case.deleted", name, {"case": cid})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/functions/{name}/cases/{cid}/try")
+    def try_function_case(ws: str, name: str, cid: str, version: int | None = None, user: dict = Depends(current_user)) -> dict:
+        """Run it now with the newest version or an earlier one. It changes no record, and only whether it came out right is kept."""
+        with ask_model.noted(rt.engine, user["id"]), one_moment() as conn:
+            role = require_role(conn, ws, user, "owner")
+            out = FCS.tried(conn, ws, name, cid, version, View.load(conn, ws, role, user["id"]))
+        with change() as conn:
+            FCS.note(conn, ws, cid, out)
+        return jsonable({k: v for k, v in out.items() if k != "of"})
 
     @router.put("/workspaces/{ws}/functions")
     def save_function(ws: str, body: CF.CodeBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
