@@ -33,7 +33,7 @@ from .interfaces import _one_at_a_time
 from .lists import GROUPED, element, fields, problem, read
 from .places import point
 from .pipeline import _record_ontology_change, ensure_link_type, ensure_object_type, jsonable, recompute_objects, type_id_for
-from .profiling import pascal, singular, table_concept, tokens
+from .profiling import normalize_key, pascal, singular, table_concept, tokens
 from .renames import FIXED, current_names
 from .shared_properties import types_with
 from .visibility import View
@@ -192,9 +192,15 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
     return {}
 
 
-def tells_apart(p: dict) -> bool:
-    """Whether a column, by its profile, can identify the rows of its table."""
-    return bool(p["count"]) and p["null_rate"] <= 0.05 and p["uniqueness"] >= 0.98
+def _tells_apart(conn: Connection, dataset_id: str, column: str) -> bool:
+    """Whether every row of a table has its own value here, compared as keys are. A row without one would have no record."""
+    r, seen = T.records.c, set()
+    for data in conn.execute(sa.select(r.data).where(r.dataset_id == dataset_id).execution_options(yield_per=1000)).scalars():
+        k = normalize_key(data.get(column))
+        if k is None or k in seen:
+            return False
+        seen.add(k)
+    return True
 
 
 def choose_key(conn: Connection, ws: str, type_id: str, name: str, user: dict) -> list[dict]:
@@ -232,7 +238,7 @@ def choose_key(conn: Connection, ws: str, type_id: str, name: str, user: dict) -
                           "when the files are read again", 409)
     tables: dict[str, Any] = {}
     fed: dict[str, list[str]] = defaultdict(list)
-    for r in conn.execute(sa.select(d.id, d.name, d.profile, d.file_id, f.filename, m.source_column, m.property_name).select_from(
+    for r in conn.execute(sa.select(d.id, d.file_id, f.filename, m.source_column, m.property_name).select_from(
             T.datasets.join(T.files, f.id == d.file_id).outerjoin(T.mappings, sa.and_(m.dataset_id == d.id, m.object_type_id == type_id, m.kind == "property"))).where(
             d.workspace_id == ws, d.object_type_id == type_id, f.deleted_at.is_(None), f.status.not_in(("SUPERSEDED", "DUPLICATE"))).order_by(f.created_at, d.id)):
         tables[r.id] = r
@@ -241,7 +247,9 @@ def choose_key(conn: Connection, ws: str, type_id: str, name: str, user: dict) -
     for i, r in tables.items():
         if not fed[i]:
             raise ActionError(f"{r.filename} has no column for {name}, so its rows could not be told apart", 409)
-        if not any(tells_apart(r.profile[c]) for c in fed[i]):
+        if conn.execute(sa.select(T.made_files.c.file_id).where(T.made_files.c.file_id == r.file_id)).first():
+            raise ActionError(f"{r.filename} is combined from other tables, and its rows are identified by what they are combined by", 409)
+        if not any(_tells_apart(conn, i, c) for c in fed[i]):
             raise ActionError(f"{name} is empty in some rows of {r.filename}, or the same in several, so it does not identify them", 409)
     props = [{**x, "identifies": True} if x["name"] == name else x for x in t["properties"]]
     conn.execute(T.object_types.update().where(T.object_types.c.id == type_id).values(
@@ -488,15 +496,24 @@ class Said:
         return any(self.view.hides(self.ids.get(concept, ""), n) for p in own for n in (p, now.get(p, p)))
 
     def shows(self, plan: TablePlan) -> bool:
-        """Whether a link of this plan would show what not everyone may see."""
-        return any(m.kind == "link" and self._closed(plan.concept, m) for m in plan.mappings)
+        """Whether a key or a link of this plan would show what not everyone may see."""
+        return any(m.kind in ("key", "link") and self._closed(plan.concept, m) for m in plan.mappings)
+
+    def shows_key(self, plan: TablePlan) -> bool:
+        return any(m.kind == "key" and self._closed(plan.concept, m) for m in plan.mappings)
 
     def key_column(self, t: Table, profiles: dict[str, dict]) -> str | None:
         """The column that holds the key a person chose for the type this table is about."""
         concept = self.concept_of(t.name)
         if (key := self.keys.get(concept)) is None:
             return None
-        return next((c for c in t.columns if self.names[concept].get(property_name(c), property_name(c)) == key and tells_apart(profiles[c])), None)
+        return next((c for c in t.columns if self.names[concept].get(property_name(c), property_name(c)) == key and profiles[c]["count"]
+                     and profiles[c]["null_rate"] <= 0.05 and profiles[c]["uniqueness"] >= 0.98), None)
+
+    def known_column(self, t: Table) -> str | None:
+        """The column that identified the records of this type so far, without a person having chosen it."""
+        concept = self.concept_of(t.name)
+        return next((c for c in t.columns if self.names.get(concept, {}).get(property_name(c), property_name(c)) == self.target_keys.get(concept)), None)
 
     def follow(self, plan: TablePlan, profiles: dict[str, dict], plain: set[str]) -> None:
         """Change how a table is read to what was said by hand."""
@@ -549,8 +566,9 @@ class Said:
             m.property_name = key
 
 
-def plan_own(t: Table, profiles: dict[str, dict], concepts: set[str], about: str, key: str | None, repeats: set[str] | None = None) -> TablePlan:
-    return plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, repeats=repeats, own_key=key, about=about)
+def plan_own(t: Table, profiles: dict[str, dict], concepts: set[str], about: str, key: str | None, repeats: set[str] | None = None,
+             plain: set[str] | None = None, known: str | None = None) -> TablePlan:
+    return plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, repeats=repeats, plain=plain, own_key=key, about=about, known=known)
 
 
 def misfits(plan: TablePlan, rows: list[dict], normal: Any) -> list[dict]:

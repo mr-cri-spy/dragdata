@@ -91,7 +91,7 @@ page after some thousand rows, and the pull stops and says so. Both went through
 real shop or CRM was tried.
 
 Where no column is an ID, a column of names such as `csv-import` tells the rows apart, if there are at least 20, all different, and none
-holds a space. Without one, the file says that a row which changes becomes a new record. If a column does identify the rows, choose it as the
+holds a space. It goes on doing so when a later pull has fewer rows. A column that is hidden from some people is never used. Without one, the file says that a row which changes becomes a new record. If a column does identify the rows, choose it as the
 identity key of the type on the [Ontology page](DATAGRAM_MODELLING.md#choosing-the-key-later).
 
 ## Rows that another system sends

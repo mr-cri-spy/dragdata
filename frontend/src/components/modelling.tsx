@@ -66,14 +66,20 @@ export function NewType({ folders, loose, onClose, onSaved }: { folders: Folders
 /** For a type whose files had no key that DataGram could tell: a person says which property it is, and the files are read again. */
 export function ChooseKey({ type, onChanged }: { type: ObjectType; onChanged: () => void }) {
   const { ws = "" } = useParams();
-  const [key, setKey] = useState("");
+  const [key, setKey] = useState(""), [unread, setUnread] = useState<string[]>([]);  // files that could not be read again
   const { run, busy } = useAction();
   const could = type.properties.filter((p) => !isGroups(p.type) && !p.type.startsWith("list of ") && p.type !== "file" && p.type !== "area" && p.visible_to === "viewer" && !p.labels.length);
   const save = () => run(async () => {
     const done = await patch<{ files?: { id: string; name: string }[] }>(`/workspaces/${ws}/ontology/types/${type.id}`, { key_property: key });
-    if (!draftOf(ws)) for (const f of done.files ?? []) await post(`/workspaces/${ws}/files/${f.id}/reprocess`);
+    const left: string[] = [];
+    if (!draftOf(ws)) for (const f of done.files ?? []) await post(`/workspaces/${ws}/files/${f.id}/reprocess`).catch(() => left.push(f.name));
+    setUnread(left);
     return done;
   }, `Each ${type.name} is identified by its ${key}`).then(() => { setKey(""); onChanged(); });
+  if (type.key_property) return <>
+    <span className="mono xs">{type.key_property}</span>
+    {unread.length > 0 && <p className="xs" style={{ color: "var(--warn)" }} role="alert">Not read again yet: {unread.join(", ")}. Choose Reprocess for {unread.length === 1 ? "it" : "them"} on the Uploads page.</p>}
+  </>;
   return <>
     <select className="input" style={{ height: 26 }} value="" disabled={busy} onChange={(e) => setKey(e.target.value)} aria-label={`Identity key for ${type.name}`}>
       <option value="">none (known by all it says)</option>

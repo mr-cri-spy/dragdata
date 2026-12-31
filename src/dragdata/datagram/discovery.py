@@ -94,13 +94,17 @@ def _history_key(id_cols: list[str], unique: list[str], concept: str, existing: 
         next((c for c in able if id_concept(c) in existing), None) or next(iter(able), None)
 
 
-def _technical_name(columns: list[str], concept: str, profiles: dict[str, dict], rows: list[dict], never: set[str]) -> str | None:
+def _technical_name(columns: list[str], concept: str, profiles: dict[str, dict], rows: list[dict], never: set[str], known: str | None) -> str | None:
     """A column of names such as ``csv-import`` that tell the rows of a table without an ID apart. The names of people and companies do
-    not: two can have the same one, and a longer list of them always holds some with a space."""
+    not: two can have the same one, and a longer list of them always holds some with a space. ``known`` identified the records so far, so
+    it goes on doing so in a shorter table, or each of them would become a new record."""
     for c in columns:
-        p = profiles[c]
-        if (norm_name(c) in {"name", "slug", norm_name(concept) + "name"} and c not in never and p["type"] == "text" and p["count"] >= ENOUGH_NAMES
-                and p["nulls"] == 0 and p["uniqueness"] == 1.0 and not any(ch.isspace() for r in rows for ch in str(r.get(c) or "").strip())):
+        if norm_name(c) not in {"name", "slug", norm_name(concept) + "name"} or c in never:
+            continue
+        keys = [normalize_key(r.get(c)) for r in rows]
+        if None in keys or len(set(keys)) < len(keys):
+            continue
+        if c == known or profiles[c]["type"] == "text" and len(rows) >= ENOUGH_NAMES and not any(" " in str(k) for k in keys):
             return c
     return None
 
@@ -114,10 +118,11 @@ def is_own_key(column: str, table_name: str) -> bool:
 def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
                existing_concepts: set[str], document: bool = False, rows: list[dict] | None = None,
                repeats: set[str] | None = None, plain: set[str] | None = None, whole: bool = False,
-               own_key: str | None = None, about: str | None = None) -> TablePlan:
+               own_key: str | None = None, about: str | None = None, known: str | None = None) -> TablePlan:
     """``repeats`` names the columns that repeat in an earlier table with the same columns, and ``plain`` those that can
     only be a property, because some people may not see them. ``whole`` takes the whole name of the table for its type.
-    ``own_key`` is the column that a person chose to identify the records of this table, and ``about`` the type that a person wrote down for it."""
+    ``own_key`` is the column that a person chose to identify the records of this table, and ``about`` the type that a person wrote down for it.
+    ``known`` is the column that identified the records of this type so far."""
     plain = plain or set()
     tconcept = about or table_concept(table_name, whole)
     short = table_concept(table_name)  # ticket_id in service_tickets is the id of a service ticket, if no Ticket is known
@@ -160,8 +165,9 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         p = profiles[first]
         if p["count"] and p["null_rate"] == 0 and p["uniqueness"] == 1.0 and p["type"] in ("integer", "text", "mixed"):
             key, why = first, f"no identifier-named column; '{first}' is complete and unique"
-    if key is None and rows and (name := _technical_name(columns, tconcept, profiles, rows, by_chance | plain)):
-        key, why = name, f"no identifier-named column; '{name}' is complete and unique, and no value holds a space, as in names that programs use"
+    if key is None and rows and (name := _technical_name(columns, tconcept, profiles, rows, by_chance | plain, known)):
+        key, why = name, f"no identifier-named column; '{name}' is complete and unique, " + (
+            f"and identified each {pascal(tconcept)} so far" if name == known else "and no value holds a space, as in names that programs use")
     concept = concept_of(key) if key and not own_key and not about else tconcept
     if not key:
         why = "no complete, unique identifier: each row becomes its own object identified by its content"

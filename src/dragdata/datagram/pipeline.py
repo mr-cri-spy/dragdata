@@ -1251,15 +1251,17 @@ def _read_with_a_key(conn: Connection, ws: str, name: str, profile: dict[str, di
                         "Reprocess it on the Uploads page, and both are read the same way"}]
 
 
-def _known_by_content(conn: Connection, file_id: str) -> list[dict]:
+def _known_by_content(conn: Connection, ws: str, file_id: str, concept: str) -> list[dict]:
     """In a table that is loaded again and again, a row without a key cannot be followed. Who set the pull up should know."""
     from .carry import PULLED
     j = T.jobs.c
     if conn.execute(sa.select(j.id).where(j.file_id == file_id, j.kind == PULLED).limit(1)).first() is None:
         return []
+    was = conn.execute(sa.select(T.object_types.c.key_property).where(T.object_types.c.id == type_id_for(ws, concept))).scalar()
     return [{"severity": "warning", "column": None, "code": "NO_KEY",
              "message": "No column tells the rows apart, so a row that changes becomes a new record, without the history of the old one. "
-                        "If one does, choose it as the identity key of the type on the Ontology page"}]
+                        + (f"So far {was} did, but it is missing here, or empty or the same in some rows" if was else
+                           "If one does, choose it as the identity key of the type on the Ontology page")}]
 
 
 def tell_again(conn: Connection, ws: str) -> None:
@@ -1285,12 +1287,19 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
     plans = []
     for t, prof in zip(extraction.tables, profiles):
         repeats = _repeats_before(conn, ws, t)
-        plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats) if plain is None \
-            else plan_made(t, prof, concepts, repeats, plain)
-        if said or said.view:  # what a person wrote down counts more than what the table looks like
-            about = said.concept_of(t.name)
-            if plain is None and ((key := said.key_column(t, prof)) or about != table_concept(t.name)):
-                plan = plan_own(t, prof, concepts, about, key, repeats)
+        hidden: set[str] = set()  # everyone sees a key, so a column that is hidden from some is none
+        while True:
+            known = said.known_column(t)
+            plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats, plain=hidden, known=known) if plain is None \
+                else plan_made(t, prof, concepts, repeats, plain | hidden)
+            if said or said.view:  # what a person wrote down counts more than what the table looks like
+                about = said.concept_of(t.name)
+                if plain is None and ((key := said.key_column(t, prof)) or about != table_concept(t.name)):
+                    plan = plan_own(t, prof, concepts, about, key, repeats, hidden, known)
+            if plan.key_column is None or plan.key_column in hidden or not said.shows_key(plan):
+                break
+            hidden.add(plan.key_column)
+        if said or said.view:
             said.follow(plan, prof, plain or set())
         plan.said = said.about({plan.concept, *plan.link_concepts(), *said.names_of(t.name)})
         concepts.add(plan.concept)
@@ -1358,7 +1367,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
             quality += [{"severity": "info", "column": None, "code": "EXTRACTION_NOTE", "message": n}
                         for n in t.notes]
         if not plan.key_column:
-            quality += _read_with_a_key(conn, ws, t.name, prof, fid) + _known_by_content(conn, fid)
+            quality += _read_with_a_key(conn, ws, t.name, prof, fid) + _known_by_content(conn, ws, fid, plan.concept)
         quality += misfits(plan, t.rows, lambda v, c, kind, p=prof: normalize_value(v, kind, p[c].get("day_month") == "month", p[c].get("mark")))
         prev = old_by_part.get(t.part or t.name)
         ds_name = t.name if not file_row.dataset_name else (

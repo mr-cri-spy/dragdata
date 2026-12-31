@@ -94,6 +94,38 @@ def test_other_names_are_no_key_and_a_pull_without_one_says_so(w, rows):
     assert "NO_KEY" in _told(w)
 
 
+def test_a_technical_name_goes_on_identifying_a_shorter_table(w):
+    """Below the number that is enough to see it at first, so that nobody becomes a new record."""
+    sid = w.add(name="Gems")
+    w.pull(_gems(20))
+    first = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert w.again(sid, _gems(14, more=1))["status"] == "loaded"
+    now = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert len(now) == 14 and now.items() <= first.items()
+    assert w.again(sid, _gems(14, more=1) + b"Another,CSV-gem-1,5\n")["status"] == "loaded"
+    assert not w.keys() & {"csv-gem-1"} and "NO_KEY" in _told(w)
+
+
+def test_names_that_differ_only_in_capitals_are_no_key(w):
+    w.add(name="Gems")
+    w.pull(_gems(20) + b"Another,CSV-gem-3,5\n")
+    assert "csv-gem-3" not in w.keys() and len(w.keys()) == 21
+
+
+def test_a_column_that_is_hidden_from_some_becomes_no_key(w):
+    """Everyone sees a key. Below 20 rows it was a property, and an owner limited it."""
+    sid = w.add(name="Gems")
+    def slugs(n):
+        return _gems(n).replace(b"name", b"slug", 1)
+    w.pull(slugs(19))
+    t = _type_of(w, "Gem")
+    w.call("PATCH", f"ontology/types/{t['id']}", {"title_property": "info"})
+    w.call("PUT", f"ontology/types/{t['id']}/visibility", {"property": "slug", "visible_to": "owner"})
+    assert w.again(sid, slugs(25))["status"] == "loaded"
+    assert len(w.keys()) == 25 and all(k.startswith("row:") for k in w.keys())
+    assert _type_of(w, "Gem")["key_property"] is None
+
+
 def _type_of(w, name):
     return next(t for t in w.call("GET", "ontology")["object_types"] if t["name"] == name)
 
@@ -110,6 +142,8 @@ def test_a_person_says_what_identifies_the_rows(w):
     assert t["key_property"] is None and "NO_KEY" in _told(w)
     done = w.call("PATCH", f"ontology/types/{t['id']}", {"key_property": "desk"})
     assert [f["name"] for f in done["files"]] == ["Guests.csv"]
+    old = w.call("GET", "graph")["nodes"][0]["id"]  # goes in a moment, and what a person did to it would go with it
+    assert "Choose Reprocess" in w.call("POST", f"objects/{old}/properties", {"property": "points", "value": 7}, 409)["detail"]
     w.call("POST", f"files/{done['files'][0]['id']}/reprocess")
     w.dg.drain()
     first = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
@@ -120,9 +154,11 @@ def test_a_person_says_what_identifies_the_rows(w):
     assert "identified by its desk already" in w.call("PATCH", f"ontology/types/{t['id']}", {"key_property": "full"}, 409)["detail"]
 
 
-def test_what_does_not_identify_the_rows_is_refused(w):
+@pytest.mark.parametrize("last", [b"North,Desk 1,Ravi,5\n", b"North,desk 1,Ravi,5\n", b"North,,Ravi,5\n"])
+def test_what_does_not_identify_the_rows_is_refused(w, last):
+    """Also one row among many, as its record would be lost."""
     w.add(name="Guests")
-    w.pull(_people(5, extra=b"North,Desk 1,Ravi,5\n"))
+    w.pull(_people(60, extra=last))
     t = _type_of(w, "Guest")
     at = f"ontology/types/{t['id']}"
     assert "the same in several" in w.call("PATCH", at, {"key_property": "desk"}, 409)["detail"]

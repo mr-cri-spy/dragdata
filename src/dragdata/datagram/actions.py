@@ -70,6 +70,8 @@ def _object(conn: Connection, ws: str, oid: str | None):
         T.objects.c.workspace_id == ws, T.objects.c.id == oid, T.objects.c.status == "active").with_for_update()).first()
     if row is None:
         raise ActionError("Object not found in this workspace, or it has been merged", 404)
+    if why := G.replaced_soon(conn, row):
+        raise ActionError(why, 409)
     return row
 
 
