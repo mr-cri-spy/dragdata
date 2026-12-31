@@ -48,7 +48,7 @@ from .webhooks import WebhookError, _PinnedConnection, check_url, resolve
 log = logging.getLogger("datagram.outside")
 S = T.outside_systems
 SECONDS = 10
-MOST = 20  # systems in one workspace
+MOST = 50  # systems in one workspace
 MOST_IN_A_RUN = 10  # questions of one function
 MOST_IN_A_MINUTE = 60  # of one workspace
 AT_ONCE = 4  # of the whole server, as each keeps a connection to the database waiting
@@ -183,13 +183,14 @@ def _loads(text: str) -> Any:
 
 def question(s: System, values: dict[str, Any]) -> tuple[str, bytes | None]:
     """The part of the address after the host, and the body."""
+    in_address = set(_GAP.findall(s.url))
     for g in s.gaps:
         if values.get(g) in (None, ""):
             raise CodeError(f"{s.name} needs {g}, and got a blank")
         if P._kind(values[g]) not in P.KINDS.values():
             raise CodeError(f"{g} of {s.name} has to be a number, a text, a date or yes or no, and not {P._a(values[g])}")
-        if len(_text(values[g])) > 500:
-            raise CodeError(f"{g} of {s.name} can have 500 characters")
+        if len(_text(values[g])) > (most := 500 if g in in_address else P.MAX_TEXT):
+            raise CodeError(f"{g} of {s.name} can have {most:,} characters")
     if odd := values.keys() - set(s.gaps):
         raise CodeError(f"{s.name} has no gap {min(odd)}")
     u = urllib.parse.urlsplit(s.url)
@@ -457,14 +458,15 @@ def _one(conn: Connection, ws: str, name: str) -> Any:
     return conn.execute(sa.select(S).where(S.c.workspace_id == ws, S.c.name == name)).first()
 
 
-def save(conn: Connection, ws: str, body: SaveBody, user: dict) -> str:
+def save(conn: Connection, ws: str, body: SaveBody, user: dict, following: str = "") -> str:
+    """``following`` is a function that the caller changes too, so it may still ask for the old gaps."""
     from .assistant import _fernet
     CF._lock(conn, ws)  # no function that asks it is saved meanwhile
     old = _one(conn, ws, body.name)
     s, secret = _ready(conn, body, old)
     if old is None and conn.execute(sa.select(sa.func.count()).select_from(S).where(S.c.workspace_id == ws)).scalar_one() >= MOST:
         raise ActionError(f"A workspace can ask {MOST} other systems. Delete one first", 409)
-    if old and set(System.model_validate(old.definition).gaps) != set(s.gaps) and (used := _users(conn, ws).get(s.name)):
+    if old and set(System.model_validate(old.definition).gaps) != set(s.gaps) and (used := [n for n in _users(conn, ws).get(s.name, ()) if n != following]):
         raise ActionError(f"The function {used[0]} asks {s.name}, so its gaps have to stay the same", 409)
     values = {"definition": s.model_dump(mode="json"), "updated_by": user["id"], "updated_at": T.now(),
               "ciphertext": _fernet(_settings(conn)).encrypt(secret.encode()).decode() if secret else ""}

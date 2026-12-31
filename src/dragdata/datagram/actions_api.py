@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator
 
 from . import actions as AX
@@ -35,6 +36,7 @@ from . import measures as M
 from . import note_emails as NE
 from . import notices as NT
 from . import outside
+from . import own_server
 from . import proposals as P
 from . import question_rounds as QR
 from . import source_reading as R
@@ -798,6 +800,41 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             outside.delete(conn, ws, name)
             audit(conn, ws, user, "outside_system.deleted", name, {})
         return {"ok": True}
+
+    # ---------------------------------------------------------------- functions on a server of the owner's own (owners only)
+    def on_server(ws: str, user: dict, body: own_server.LookBody) -> tuple[str, list]:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            key, ask = own_server.look(conn, ws, body)
+        try:
+            return key, ask()
+        except AX.ActionError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+    @router.get("/workspaces/{ws}/function-server/file")
+    def function_server_file(ws: str, user: dict = Depends(current_user)) -> Response:
+        """The file that serves functions. It is the same for everyone and holds no key."""
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+        return PlainTextResponse(own_server.file(), headers={"content-disposition": f'attachment; filename="{own_server.FILE}"', "x-content-type-options": "nosniff"})
+
+    @router.post("/workspaces/{ws}/function-server/look")
+    def look_at_function_server(ws: str, body: own_server.LookBody, user: dict = Depends(current_user)) -> dict:
+        """Which functions the server has, and which of them are here already. Nothing is saved."""
+        _, found = on_server(ws, user, body)
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            return {"items": own_server.shown(conn, ws, body.url, found)}
+
+    @router.post("/workspaces/{ws}/function-server/add")
+    def add_from_function_server(ws: str, body: own_server.AddBody, user: dict = Depends(current_user)) -> dict:
+        key, found = on_server(ws, user, body)
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            items = own_server.add(conn, ws, body, key, found, user)
+            for x in items:
+                audit(conn, ws, user, "function.from_server", x["name"], {"version": x["version"], "host": body.host, "for_programs": x["for_programs"]})
+        return {"items": items}
 
     # ---------------------------------------------------------------- webhooks (owners only)
     @router.get("/workspaces/{ws}/webhooks")
