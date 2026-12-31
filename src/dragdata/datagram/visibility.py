@@ -10,6 +10,7 @@ in ``CLEARED`` to a reader with something hidden, and the cleared routes apply t
 """
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
@@ -224,6 +225,33 @@ class View:
                     T.objects.c.id == r["payload"]["object_ids"][0])).scalar(), r["payload"])
             out.append(item)
         return out
+
+    def page(self, conn: Connection, ws: str, q: sa.Select, skip: int, size: int) -> tuple[list[dict], bool]:
+        """So many of the review tasks of ``q`` that this reader may see, after the first ``skip`` of those, and whether there are more.
+        The others are left out before anything is counted: where a page ends would tell how certain a hidden pair is."""
+        if not self:
+            rows = conn.execute(q.offset(skip).limit(size + 1)).mappings().all()
+            return [dict(r) for r in rows[:size]], len(rows) > size
+        q = q.where(*self._judged(conn, ws))  # there can be a hundred thousand of these, so the database leaves them out
+        found: list[Any] = []
+        at, step = 0, max(size, 200)
+        while len(found) <= skip + size:
+            rows = conn.execute(q.offset(at).limit(step)).mappings().all()
+            found += [r if len(found) + n >= skip else None for n, r in enumerate(
+                r for r in rows if r["kind"] == "duplicate" or self.allows_task(conn, r))]
+            at += step
+            if len(rows) < step:
+                break
+        return self.tasks(conn, found[skip:skip + size]), len(found) > skip + size
+
+    def _judged(self, conn: Connection, ws: str) -> list[Any]:
+        """The conditions that leave out the pairs that ``allows_task`` refuses, because a function read something hidden for them."""
+        t, o = T.review_tasks.c, T.objects.c
+        by = t.payload[("judged", "by")].as_string()  # few differ: it changes only with the function
+        kind = sa.select(o.object_type_id).where(o.id == t.payload[("object_ids", 0)].as_string()).correlate(T.review_tasks).scalar_subquery()
+        seen = conn.execute(sa.select(kind, by).where(t.workspace_id == ws, t.kind == "duplicate", by.is_not(None)).distinct()).all()
+        return [sa.or_(t.kind != "duplicate", by.is_(None), by != props, kind.is_(None), kind != tid)
+                for tid, props in seen if tid and any(self.hides(tid, p) for p in json.loads(props))]
 
     def reasons(self, type_id: str | None, payload: dict) -> dict:
         """A duplicate suggestion without the reasons that compare hidden values."""

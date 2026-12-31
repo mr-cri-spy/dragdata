@@ -2173,8 +2173,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 q = q.where(t.kind.in_(("agent_proposal", "action_run")) if kind == "approval" else t.kind == kind)
             # A long list can bring a hundred thousand possible duplicates, and they must not keep the rest from being seen.
             first = [t.payload["score"].as_float().desc()] if kind == "duplicate" else [sa.case((t.kind == "duplicate", 1), else_=0)]
-            asked = conn.execute(q.order_by(*first, t.created_at.desc(), t.id).offset(skip).limit(SHOWN_AT_ONCE)).mappings().all()
-            rows = view.tasks(conn, asked)
+            rows, more = view.page(conn, ws, q.order_by(*first, t.created_at.desc(), t.id), skip, SHOWN_AT_ONCE)
             pairs = [r["payload"] for r in rows if r["kind"] == "duplicate" and r["status"] == "open"]
             now = merging.stands_for(conn, {i for p in pairs for i in p["object_ids"]})
             for p in pairs:  # one of them may have been merged into another one since
@@ -2192,7 +2191,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 if r["kind"] == "action_run":
                     item["names"] = AX.chosen(conn, ws, [r["payload"].get("parameters")])[0]
                 items.append(item)
-        return {"items": items, "more": len(asked) == SHOWN_AT_ONCE, "counts": counts}
+        return {"items": items, "more": more, "counts": counts}
 
     @router.get("/workspaces/{ws}/reviews/{rid}/effect")
     def review_effect(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:

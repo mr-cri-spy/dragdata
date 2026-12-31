@@ -348,7 +348,7 @@ class DataGramMCP:
                 q = q.where(T.review_tasks.c.status == "open")
             view = View.load(conn, self.ws)
             rows = [told_all(conn, self.ws, r, "viewer", view)
-                    for r in view.tasks(conn, conn.execute(q.order_by(T.review_tasks.c.created_at.desc()).limit(50)).mappings().all())]
+                    for r in view.page(conn, self.ws, q.order_by(T.review_tasks.c.created_at.desc(), T.review_tasks.c.id), 0, 50)[0]]
         return {"items": [{"id": r["id"], "kind": r["kind"], "status": r["status"], "title": r["title"],
                            "payload": r["payload"]} for r in rows]}
 

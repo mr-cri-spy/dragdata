@@ -178,6 +178,36 @@ def test_one_that_said_nothing_is_kept_from_the_same_people(w):  # noqa: F811
     assert not _open(w).keys() & {t["id"] for t in w.get("reviews", ed)["items"]}
 
 
+def test_where_a_page_ends_tells_nothing_about_a_hidden_pair(w, monkeypatch):  # noqa: F811
+    from dragdata.datagram import api
+    from dragdata.datagram import db as T
+
+    from .test_actions import _mcp
+    monkeypatch.setattr(api, "SHOWN_AT_ONCE", 1)
+    ids = [o["id"] for o in w.get("objects?size=50")["items"] if o["type_id"] == w.outlet][:2]
+
+    def put(title, score, **more):
+        with w.dg.rt.engine.begin() as conn:
+            conn.execute(T.review_tasks.insert().values(id=T.new_id("rv"), workspace_id=w.ws, kind="duplicate", status="open", title=title, fingerprint=title,
+                                                        created_at=T.now(), payload={"object_ids": ids, "score": score, "reasons": [], **more}))
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.review_tasks.delete().where(T.review_tasks.c.workspace_id == w.ws))
+    ed = w.member("ed@example.org", "editor")
+    w.call("PUT", f"ontology/types/{w.outlet}/visibility", {"property": "address", "visible_to": "owner"})
+    put("open one", 0.7)
+    put("open two", 0.5, judged={"reason": "", "by": ["phone"]})
+
+    def pages(kind):
+        return [([t["title"] for t in p["items"]], p["more"]) for p in (w.get(f"reviews?skip={n}{kind}", ed) for n in range(4))]
+    before = [pages(kind) for kind in ("", "&kind=duplicate")]
+    assert before[1] == [(["open one"], True), (["open two"], False), ([], False), ([], False)]
+    for title, score in (("above", 0.9), ("between", 0.6), ("below", 0.1)):
+        put(title, score, judged={"reason": "x", "by": ["address", "phone"]})
+    assert [pages(kind) for kind in ("", "&kind=duplicate")] == before
+    assert [t["title"] for t in w.get("reviews?kind=duplicate&skip=0")["items"]] == ["above"]
+    assert {t["title"] for t in _mcp(w)("datagram_reviews")[0]["items"]} == {"open one", "open two"}
+
+
 def test_one_that_decides_is_asked_also_where_little_speaks_for_the_pair():
     assert _with(0.9, decides=True, sure=0.8)[0].judged == "mine says 90%"
 
