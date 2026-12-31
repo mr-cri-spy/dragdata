@@ -6,7 +6,9 @@ Integrations, "Scheduled pulls". It uses no paid service.
 | Source | What it reads |
 |---|---|
 | PostgreSQL | One table or view. The owner can leave columns out |
+| MySQL, MariaDB | One table or view of a database, in the same way. Days written as `0000-00-00` become empty cells, and bytes come as hexadecimal digits |
 | A file on the web | A CSV, JSON or Excel file at an HTTPS address, with an optional access token |
+| A storage bucket | The [newest file that fits a path](#the-newest-file-of-a-bucket), in Amazon S3, Cloudflare R2, Backblaze B2, MinIO or another store with the same protocol |
 | A web API | The rows that another system answers with as JSON, [page by page](#rows-from-a-web-api) |
 | Google Sheet | One tab, through its share link. The sheet must be open to anyone with the link |
 | Another system | The rows that it [sends itself](#rows-that-another-system-sends), loaded within seconds or a minute |
@@ -20,6 +22,21 @@ still leads to a file, a row and a column. Each pull replaces the one before it:
 - A row that points to another customer now has the new link only.
 - What another file, a document or a person said stays.
 - If nothing changed, no new file is made.
+
+## The newest file of a bucket
+
+Many systems leave an export in a storage bucket every night, under a new name each time. Give the address of
+the store (such as `https://s3.ap-south-1.amazonaws.com`), the bucket, the path and an access key:
+
+- A `*` in the path stands for the part that changes: `exports/orders-*.csv` fits `exports/orders-2026-12-30.csv`.
+  It never stands for a `/`, so deeper folders are left out. A path without a `*` is one file.
+- The file that was changed last is read, and of two from the same moment the later name. Every pull says which file
+  it was, so an export that stopped coming can be seen: the pull then says that nothing changed, and names the old file.
+- A file can be CSV, JSON, JSON Lines, Excel or Parquet, which its name must say, and CSV and the others can be packed as `.gz`.
+- Each pull replaces the one before it. So the file must hold all rows, not only those of the last day.
+- The key needs to read the file, and to list the bucket only if the path has a `*`. The region is taken from the
+  address of the store, or typed in where the address does not say it. A bucket with more than 20,000 files that
+  begin like the path needs a longer beginning.
 
 ## Rows from a web API
 
@@ -131,7 +148,7 @@ first 1,000 rows. Saving starts a pull of everything.
 
 ## Reading only what changed
 
-For a PostgreSQL table, an owner can choose two columns in the same window: one that changes when a row does, such as
+For a table in PostgreSQL, MySQL or MariaDB, an owner can choose two columns in the same window: one that changes when a row does, such as
 `updated_at` or a number that goes up, and one that is different for every row. A pull then reads:
 
 - the rows changed since the last pull, and a little before it (an hour for times, more for times without a zone, one
@@ -140,7 +157,7 @@ For a PostgreSQL table, an owner can choose two columns in the same window: one 
 
 The changed rows are put into the last file, and the result is one whole file again. Lineage, checks and history work as
 for any other pull. Everything is read again when a row was added with an old date, when the columns or steps change,
-after a held pull is accepted, and once a week.
+after a held pull is accepted, and once a week. The same goes for every pull while no row of a MySQL table has a real date in that column.
 
 A row that changes while its date does not is only found by that weekly reading, or by a pull with `"everything": true`.
 
@@ -183,12 +200,13 @@ Good to know:
 
 ## Safety
 
-- PostgreSQL is read in a read-only transaction. There is no place to type SQL. Use a view for a
+- A database is read in one read-only transaction, so all rows are from the same moment (in MySQL not those of an old MyISAM table). There is no place to type SQL. Use a view for a
   filter or a join, and a login that can only read.
 - The server must be on the public internet and its TLS certificate must be valid. A provider that
-  signs its own certificate needs its CA certificate pasted in.
+  signs its own certificate needs its CA certificate pasted in. A database that offers no TLS is refused before the login is sent.
 - Addresses are checked and pinned as for [webhooks](DATAGRAM_ACTIONS.md), also at every redirect. An
-  access token is never sent on to another host.
+  access token is never sent on to another host. The secret key of a bucket is not sent at all: it signs each request,
+  for one minute.
 - Passwords and tokens are stored encrypted, and never shown again.
 - Only owners can see or change sources. Each change and check is in the audit log.
 
@@ -221,7 +239,7 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
   minutes.
 - The table must fit in those limits, also when only changes are read. The pull is one
   whole file, but only its changed rows are loaded (see [below](#a-newer-version-of-a-file)).
-- A file on the web and a web API are always read whole.
+- A file on the web or in a bucket and a web API are always read whole.
 - An older version of DataGram ignores cleaning steps. After going back to one, a pull is held or loads the rows as they are.
 - Older versions stay in storage and count towards the workspace's quota.
 - A pull runs only while DataGram is running. On a free host that sleeps, it runs after the next visit.
@@ -230,7 +248,9 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
 - CashFlow takes at most 5,000 rows from one source. A larger pull fails with that message. Use a view, such as
   open invoices only.
 - Reading a real Google Sheet has not been tested, because the test environment cannot reach Google.
-  PostgreSQL was tested over verified TLS against a local server.
+  PostgreSQL, MariaDB 10.11 and MySQL 8.0 were tested over verified TLS against a local server, not at a provider.
+- Buckets were tested against a local store that checks signatures (Versity S3 Gateway) and with the example that Amazon
+  publishes for them, not at Amazon or another provider.
 
 ## A newer version of a file
 

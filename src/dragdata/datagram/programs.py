@@ -51,6 +51,7 @@ from . import labels, library, lists, splits
 from . import linked as L
 from . import measures as M
 from . import own_pages as OP
+from . import worked_out as WO
 from .actions import ActionError, PropName, _number, _Strict
 from .agent_access import Chosen, authenticate, reach_of
 from .auth import ROLES, require_csrf, require_role, user_from_request
@@ -62,6 +63,7 @@ from .storage import StorageError
 from .visibility import EVERYTHING, View, guard
 
 MAX_PAGE, MAX_IDS, MAX_SETS = 1000, 1000, 20
+MAX_LISTS = 20  # that one question watches
 PART, PARTS = 500, 40  # so many records are looked at together, and so many times for one answer
 MAX_FILES = 100  # that somebody sent and no action holds yet
 ONLY_READS = "This token can only read. Ask a workspace owner for one that may propose changes"
@@ -74,6 +76,7 @@ class Set(_Strict):
     steps: list[E.Step] = Field(min_length=1, max_length=E.MAX_STEPS)
     ids: list[Id] | None = Field(default=None, max_length=MAX_IDS)  # the first step finds only these
     among: Joined | None = None  # and only those that are in this
+    worked_out: list[WO.WorkedOut] = Field(default_factory=list, max_length=WO.MOST)  # values that only this question knows
 
     @model_validator(mode="after")
     def _shape(self) -> Set:
@@ -113,9 +116,17 @@ class Page(Columns):
     fixed: bool = False  # all pages as the list is when the first one is asked for
 
 
-class Watch(Columns):
+class Followed(Columns):
     seen: str | None = Field(default=None, max_length=40)  # ``mark`` of the answer before
+
+
+class Watch(Followed):
     wait: int = Field(default=0, ge=0, le=25)  # seconds that the answer may take if there is nothing new yet
+
+
+class WatchMany(_Strict):
+    lists: list[dict[str, Any]] = Field(min_length=1, max_length=MAX_LISTS)  # each a ``Followed``, looked at one by one, so that a wrong one spoils no other
+    wait: int = Field(default=0, ge=0, le=25)
 
 
 class Sum(Set):
@@ -220,6 +231,15 @@ def _eyes(conn: Connection, g: dict) -> tuple[View, Rows]:
     if user is None:
         return View.load(conn, ws), E.EVERY_ROW  # ``grant`` refuses it where a label closes a kind of record
     return View.load(conn, ws, g["role"], user["id"]), Rows.load(conn, ws, user["id"], g["role"])
+
+
+@contextmanager
+def asked(conn: Connection, g: dict, q: Set) -> Iterator[tuple[View, Rows]]:
+    """Who asks may ask this, and inside the values are known that the question works out for itself."""
+    _within(conn, g["workspace_id"], q, g["only"])
+    view, rows = _eyes(conn, g)
+    with WO.using(conn, g["workspace_id"], q, view, g["only"], tell_hidden="user" in g):
+        yield view, rows
 
 
 # --------------------------------------------------------------------------- reading
@@ -362,7 +382,7 @@ def total(conn: Connection, ws: str, q: Sum, view: View, rows: Rows = E.EVERY_RO
     s = q.steps[-1]
     try:
         d = M.MeasureDefinition(kind="metric", name="asked_for", title="Asked for", object_type_id=s.object_type_id, conditions=s.conditions,
-                                **q.model_dump(exclude={"steps", "ids", "among"}))
+                                **q.model_dump(exclude={"steps", "ids", "among", "worked_out"}))
     except ValidationError as exc:  # such as a sum that does not say of what
         raise ActionError("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()), 422) from exc
     among = onward(conn, ws, q, view, rows)
@@ -656,12 +676,12 @@ def build_program_router(rt: Runtime) -> APIRouter:
     @router.post("/v1/objects")
     def objects(body: Page, g: dict = Depends(bearer)) -> dict:
         with reading(body.fixed) as conn:
-            _within(conn, g["workspace_id"], body, g["only"])
-            if body.fixed:
-                who = g["user"]["id"] if "user" in g else g["id"]
-                return FL.go_on(conn, g["workspace_id"], body, who, *_eyes(conn, g), g["only"], "user" in g) if body.after else FL.begin(
-                    rt.engine, conn, g["workspace_id"], body, who, *_eyes(conn, g), g["only"], "user" in g)
-            return jsonable(page(conn, g["workspace_id"], body, *_eyes(conn, g), tell_hidden="user" in g))
+            with asked(conn, g, body) as (view, rows):
+                if body.fixed:
+                    who = g["user"]["id"] if "user" in g else g["id"]
+                    return FL.go_on(conn, g["workspace_id"], body, who, view, rows, g["only"], "user" in g) if body.after else FL.begin(
+                        rt.engine, conn, g["workspace_id"], body, who, view, rows, g["only"], "user" in g)
+                return jsonable(page(conn, g["workspace_id"], body, view, rows, tell_hidden="user" in g))
 
     @router.get("/v1/objects/{type_id}/{oid}/files/{aid}")
     def attached_file(type_id: Id, oid: Id, aid: Id, g: dict = Depends(bearer)) -> Response:
@@ -698,16 +718,37 @@ def build_program_router(rt: Runtime) -> APIRouter:
 
         def ask(first: bool) -> dict:
             now = g if first else grant(request, again=True)
+            with reading() as conn, asked(conn, now, body) as (view, rows):
+                return W.news(conn, now["workspace_id"], body, who, view, rows, tell_hidden="user" in now)
+        return await W.held(ask, who, request, body.wait) if body.wait else await run_in_threadpool(ask, True)
+
+    @router.post("/v1/watch/many")
+    async def watch_many(body: WatchMany, request: Request, g: dict = Depends(bearer)) -> dict:
+        """The same for several lists in one question. It is answered as soon as there is news about any of them. A list that cannot be
+        read says why in ``problem``, and the others go on."""
+        who = g["user"]["id"] if "user" in g else g["id"]
+
+        def one(conn: Connection, now: dict, said: dict, moment: list) -> dict:
+            try:
+                q = Followed.model_validate(said)
+                with asked(conn, now, q) as (view, rows):
+                    return W.news(conn, now["workspace_id"], q, who, view, rows, tell_hidden="user" in now, moment=moment)
+            except ValidationError as exc:
+                return {"problem": "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()), "status": 422}
+            except ActionError as exc:
+                return {"problem": str(exc), "status": exc.status}
+
+        def ask(first: bool) -> dict:
+            now = g if first else grant(request, again=True)
             with reading() as conn:
-                _within(conn, now["workspace_id"], body, now["only"])
-                return W.news(conn, now["workspace_id"], body, who, *_eyes(conn, now), tell_hidden="user" in now)
-        return await W.held(ask, who, request, body.wait, body.seen) if body.wait else await run_in_threadpool(ask, True)
+                moment = W.changes(conn, now["workspace_id"])  # before anything is read, so that no change is missed
+                return {"lists": [one(conn, now, x, moment) for x in body.lists]}
+        return await W.held(ask, who, request, body.wait, len(body.lists)) if body.wait else await run_in_threadpool(ask, True)
 
     @router.post("/v1/aggregate")
     def aggregate(body: Sum, g: dict = Depends(bearer)) -> dict:
-        with reading() as conn:
-            _within(conn, g["workspace_id"], body, g["only"])
-            return jsonable(total(conn, g["workspace_id"], body, *_eyes(conn, g)))
+        with reading() as conn, asked(conn, g, body) as (view, rows):
+            return jsonable(total(conn, g["workspace_id"], body, view, rows))
 
     @router.post("/v1/functions/{name}")
     def function(name: str, body: ASK.AskBody, g: dict = Depends(bearer)) -> dict:

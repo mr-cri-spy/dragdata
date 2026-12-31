@@ -120,6 +120,18 @@ def test_joins_over_links(w):
     assert _ask(w, "SELECT count(*) FROM Invoice")["notes"] == []
 
 
+def test_capitals_in_a_table_name_make_no_difference_to_a_count(w):
+    """SQLite gives the name as the query has it when no column is read. The table was then left empty, and the count was 0."""
+    for name in ("invoice", "INVOICE", '"invoice"', "main.invoice"):
+        assert _rows(w, f"SELECT count(*) FROM {name}") == [[5]], name
+    assert _rows(w, "SELECT count(*) FROM invoice AS i") == [[5]]
+    assert _rows(w, "SELECT (SELECT count(*) FROM invoice), count(paid) FROM Invoice") == [[5, 4]]
+    assert _rows(w, "SELECT EXISTS (SELECT 1 FROM invoice), (SELECT 1 FROM invoice LIMIT 1)") == [[1, 1]]
+    links = _rows(w, "SELECT count(*) FROM Invoice_to_Customer")
+    assert links[0][0] > 0 and _rows(w, "SELECT count(*) FROM invoice_TO_customer") == links
+    assert _rows(w, "WITH invoice AS (SELECT 1 AS a) SELECT count(*) FROM invoice") == [[1]]  # a name the query made itself
+
+
 def test_only_what_is_read_is_loaded(w, monkeypatch):
     filled = []
     fill = Q.Question._fill

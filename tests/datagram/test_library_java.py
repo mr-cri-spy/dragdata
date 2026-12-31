@@ -103,6 +103,13 @@ APP = HEAD + '''
       if (n++ == 1) break;
       java.net.URI.create(System.getenv("NUDGE")).toURL().openStream().close();
     }
+    var none = dg.objects(Customer.kind, List.of());
+    int lists = 0;
+    for (News n1 : dg.watch(all, none)) {
+      n1.about(all).ifPresent(c -> say("news of all", c.added().size()));
+      n1.about(none).ifPresent(c -> say("news of none", c.added().size()));
+      if (++lists == 2) break;
+    }
     var first = new java.util.concurrent.CountDownLatch(1);
     Thread waits = new Thread(() -> {
       int times = 0;
@@ -145,7 +152,7 @@ def test_java_reads_and_asks_the_same(w, java, tmp_path, address):
         "few": "true", "not asked": "amount was not among the properties that were asked for", "same": out["same"],
         "linked": "3 false 1", "back": "400", "joined": "2 1 4 1", "groups": "[open 600 3, held 400 1]", "months": out["months"], "split": "These are split into groups. Use the methods that start with groups",
         "owes": "600", "late": "[200, 100]", "metric": "1000 4 2", "check": "possible", "run": "waiting waiting true", "refused": out["refused"], "changed": "false",
-        "change 0": "4 4 0 0", "change 1": "4 0 1 0", "first news": "true", "interrupted": "4", "ended": "401"}
+        "change 0": "4 4 0 0", "change 1": "4 0 1 0", "news of all": "4", "news of none": "0", "first news": "true", "interrupted": "4", "ended": "401"}
     assert out["same"].startswith("true Customer ") and out["refused"].startswith("409 ") and "10,000" in out["refused"] and int(out["months"].split()[1]) >= 2
 
 

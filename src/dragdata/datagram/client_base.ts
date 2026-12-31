@@ -90,6 +90,29 @@ export class Prop<V> extends Asked<V> {
   like(shape: string): Condition { return this.cond("like", shape); }
 }
 
+const WORKED = Symbol("worked out");
+
+/** A value that DataGram works out for each record of one question, with a formula as on the Ontology page:
+ *
+ *     const overdue = Worked.number("overdue", "total(Invoice, amount, due < today())");
+ *     for await (const c of dg.objects(Customer).workOut(overdue).where(overdue.gt("1000"))) console.log(c.$title, overdue.of(c));
+ */
+export class Worked<V> extends Prop<V> {
+  readonly formula: string;
+  constructor(name: string, formula: string, kind: Kind) { super(name, kind); this.formula = formula; }
+  static number(name: string, formula: string): Worked<string | number> { return new Worked<string | number>(name, formula, "decimal"); }
+  static day(name: string, formula: string): Worked<string> { return new Worked<string>(name, formula, "date"); }
+  static text(name: string, formula: string): Worked<string> { return new Worked<string>(name, formula, "text"); }
+  static yesNo(name: string, formula: string): Worked<boolean> { return new Worked<boolean>(name, formula, "boolean"); }
+
+  /** The value of a record that was read with it, a number as text. Null if it cannot be known, or if whoever asks may not see it. */
+  of(record: Row): Exclude<V, number> | null {
+    const known = (record as { [WORKED]?: { [name: string]: unknown } })[WORKED];
+    if (!known || !(this.property in known)) throw new DataGramError(`${this.property} was not worked out for this record. Say workOut() before it is read`);
+    return checked(known[this.property] ?? null, this.kind) as Exclude<V, number> | null;
+  }
+}
+
 /** How many records of one link a record has. */
 export class Count extends Asked<number> {
   private readonly linkId: string;
@@ -167,7 +190,9 @@ interface Way {
   readonly sort?: { sort: string; descending: boolean };
   readonly fixed?: boolean;
   readonly split?: { [part: string]: unknown };
+  readonly worked?: WorkedOut[] | undefined;
 }
+interface WorkedOut { readonly object_type_id: string; readonly name: string; readonly formula: string; readonly type: string }
 
 /** Some records of a type. Nothing is read until they are looped over, counted or added up, and each call gives a new set,
  * so one can be kept and narrowed down in several ways. */
@@ -178,7 +203,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   constructor(client: Client, type: ObjectType<any>, way: Way) { this.client = client; this.type = type; this.way = way; }
 
   private changed(more: Partial<Way>): Records<T> { return new Records(this.client, this.type, { ...this.way, ...more }); }
-  private query(more: object): object { return { steps: this.way.steps, ...(this.way.ids && { ids: this.way.ids }), ...(this.way.among && { among: this.way.among }), ...more }; }
+  private query(more: object): object { return { steps: this.way.steps, ...(this.way.ids && { ids: this.way.ids }), ...(this.way.among && { among: this.way.among }), ...(this.way.worked && { worked_out: this.way.worked }), ...more }; }
 
   /** Those that meet every one of the conditions. */
   where(...conditions: Condition[]): Records<T> {
@@ -190,7 +215,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   /** What these are linked to, each record once. `details` are conditions on what is in between, for a link with details. */
   to<S extends Row>(link: Link<S>, ...details: Condition[]): Records<S> {
     const step: Step = { object_type_id: link.typeId, link: link.linkId, ...(link.back && { back: true as const }), ...(details.length > 0 && { details }) };
-    return new Records<S>(this.client, this.client.type(link.typeId), { steps: [...this.way.steps, step], ids: this.way.ids, among: this.way.among });
+    return new Records<S>(this.client, this.client.type(link.typeId), { steps: [...this.way.steps, step], ids: this.way.ids, among: this.way.among, worked: this.way.worked });
   }
 
   /** Those that are in this set or in any of the others, each record once. At most 20 sets can be joined. */
@@ -210,6 +235,13 @@ export class Records<T extends Row> implements AsyncIterable<T> {
     return this.changed({ steps: [{ object_type_id: this.type.typeId }], ids: undefined, among: { op, sets: [...soFar, ...others.map((o) => o.query({}))] } });
   }
 
+  /** Work these out for each record, 10 at most in one question. Then conditions, sorting, sums and groups can use them too, and
+   * `value.of(record)` gives them. For the records of one type, not of an interface. */
+  workOut(...values: Worked<any>[]): Records<T> {
+    const made = values.map((v) => ({ object_type_id: this.type.typeId, name: v.property, formula: v.formula, type: v.kind }));
+    return this.changed({ worked: [...(this.way.worked ?? []), ...made] });
+  }
+
   /** Read only these properties, which is quicker. */
   select<K extends Exclude<keyof T, keyof Row> & string>(...names: K[]): Records<Pick<T, K | keyof Row>> {
     return new Records<Pick<T, K | keyof Row>>(this.client, this.type, { ...this.way, names });
@@ -226,58 +258,40 @@ export class Records<T extends Row> implements AsyncIterable<T> {
    * null. A page can have fewer records than you asked for and still not be the last one. */
   async page(size = 100, after: string | null = null): Promise<Page<T>> {
     const got = await this.client.call("POST", "objects", this.query({
-      size, columns: this.props().map(([, p]) => p.property), ...(this.way.fixed && { fixed: true }), ...(after !== null && { after }), ...this.way.sort,
+      size, columns: this.columns(), ...(this.way.fixed && { fixed: true }), ...(after !== null && { after }), ...this.way.sort,
     })) as { objects: Found[]; next: string | null; hidden?: string[] };
     return { records: this.all(got.objects, got.hidden), next: got.next };
   }
 
   /** Tells `onChange` what there is now, all of it as `added`, and then each change to these records, 1,000 at most. Call what it
-   * gives back to stop. News usually comes within a second. From the fourth list that one client watches it takes some seconds,
-   * because a browser has few connections. What changes and changes back at once is not seen. While DataGram cannot be reached
-   * the watching goes on, up to a minute between two tries, and a tab in the background does not ask. */
+   * gives back to stop. News usually comes within a second. All lists that one client watches share one connection, up to 20 of them.
+   * What changes and changes back at once is not seen. While DataGram cannot be reached the watching goes on, up to a minute
+   * between two tries, and a tab in the background does not ask. */
   watch(onChange: (change: Change<T>) => void, how: Watching = {}): () => void {
-    const every = Math.max(2, how.every ?? 5) * 1000;
-    let on = true, wait = every, seen: string | null = null, before = new Map<string, [string, T]>();
-    let timer: ReturnType<typeof setTimeout> | undefined, asked: AbortController | undefined;
-    const ask = async (): Promise<void> => {
-      if (seen !== null && (globalThis as { document?: { hidden: boolean } }).document?.hidden) { wait = every; return; }
-      let got: { mark: string; objects: Found[] | null; hidden?: string[]; held?: boolean };
-      const held = how.every === undefined ? this.client.leaveOpen() : 0; // seconds that the answer may take
-      try {
-        asked = new AbortController();
-        got = await this.client.call("POST", "watch", this.query({
-          columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...(held && { wait: held }), ...this.way.sort,
-        }), asked.signal) as typeof got;
-      } catch (e) {
-        if (!(e instanceof DataGramError) || !(e.status === 0 || e.status === 429 || e.status >= 500)) throw e;
-        wait = Math.min(60_000, Math.max(every, wait) * 2);
-        return;
-      } finally {
-        if (held) this.client.closed();
-      }
-      wait = !got.held ? every : got.objects === null ? 0 : 500;
-      if (!on || got.objects === null) return;
-      const found = got.objects, rows = this.all(found, got.hidden);
-      const now = new Map(rows.map((r, n) => [r.$id, [JSON.stringify([found[n], r.$hidden]), r] as [string, T]]));
-      const change: Change<T> = {
-        records: rows, added: rows.filter((r) => !before.has(r.$id)), gone: [...before.values()].map(([, r]) => r).filter((r) => !now.has(r.$id)),
-        changed: rows.filter((r) => before.has(r.$id) && before.get(r.$id)![0] !== now.get(r.$id)![0]),
-      };
-      seen = got.mark;
-      before = now;
-      onChange(change);
-    };
-    const next = (): void => {
-      ask().then(() => { if (on) timer = setTimeout(next, wait); }, (e: unknown) => {
+    let on = true, before = new Map<string, [string, T]>();
+    const stop = this.client.listen({
+      ask: () => this.query({ columns: this.columns(), ...this.way.sort }), seen: null,
+      got: (found, closed) => {
+        const rows = this.all(found, closed);
+        const now = new Map(rows.map((r, n) => [r.$id, [JSON.stringify([found[n], r.$hidden]), r] as [string, T]])), was = before;
+        before = now;
+        onChange({
+          records: rows, added: rows.filter((r) => !was.has(r.$id)), gone: [...was.values()].map(([, r]) => r).filter((r) => !now.has(r.$id)),
+          changed: rows.filter((r) => was.has(r.$id) && was.get(r.$id)![0] !== now.get(r.$id)![0]),
+        });
+      },
+      ended: (e) => {
         if (!on) return;
         on = false;
         if (!how.onError || !(e instanceof DataGramError)) throw e;
         how.onError(e);
-      });
-    };
-    next();
-    return () => { on = false; clearTimeout(timer); asked?.abort(); };
+      },
+    }, how.every);
+    return () => { on = false; stop(); };
   }
+
+  private worked(): string[] { return (this.way.worked ?? []).filter((w) => w.object_type_id === this.type.typeId).map((w) => w.name); }
+  private columns(): string[] { return [...this.props().map(([, p]) => p.property), ...this.worked()]; }
 
   private props(): [string, Prop<any>][] {
     const all = Object.entries(this.type.props), names = this.way.names;
@@ -286,15 +300,18 @@ export class Records<T extends Row> implements AsyncIterable<T> {
 
   private all(found: Found[], closed: string[] = []): T[] {
     const props = this.props(), hidden = props.filter(([, p]) => closed.includes(p.property)).map(([n]) => n);
+    hidden.push(...this.worked().filter((n) => closed.includes(n)));
     return found.map((o) => this.made(o, props, hidden));
   }
 
   private made(o: Found, props: [string, Prop<any>][], $hidden: string[]): T {
-    const row: { [name: string]: unknown } = { $id: o.id, $title: o.title, $type: this.type.typeName, $typeId: o.type_id, $unreadable: o.unreadable ?? {}, $hidden };
+    const row: { [name: string | symbol]: unknown } = { $id: o.id, $title: o.title, $type: this.type.typeName, $typeId: o.type_id, $unreadable: o.unreadable ?? {}, $hidden };
     for (const [name, p] of props) {
       const v = checked(o.values[p.property] ?? null, p.kind);
       row[name] = v === null ? null : p.kind === "file" ? attachedTo(o, v) : p.kind === "list of file" ? (v as unknown[]).map((x) => attachedTo(o, x)) : v;
     }
+    const worked = this.worked();
+    if (worked.length > 0) row[WORKED] = Object.fromEntries(worked.map((n) => [n, o.values[n] ?? null]));
     return row as unknown as T;
   }
 
@@ -375,6 +392,97 @@ interface Summed {
   groups_hidden?: number;
 }
 
+/** A list that somebody watches. `seen` is the mark of its last answer. */
+interface Followed {
+  readonly ask: () => object;
+  seen: string | null;
+  readonly got: (found: Found[], hidden: string[] | undefined) => void;
+  readonly ended: (error: unknown) => void;
+}
+interface Heard { mark: string; objects: Found[] | null; hidden?: string[]; problem?: string; status?: number }
+
+/** Asks for news about some lists, with one question at a time. */
+class Ear {
+  private readonly client: Client;
+  private readonly every: number;
+  private readonly held: number; // seconds that an answer may take
+  private lists: Followed[] = [];
+  private running = false;
+  private wait = 0; // milliseconds before the next question
+  private lost = 0; // how often DataGram could not be reached
+  private stopped: AbortController | undefined;
+  private awake: (() => void) | undefined;
+  constructor(client: Client, every: number, held: number) { this.client = client; this.every = every; this.held = held; }
+
+  get size(): number { return this.lists.length; }
+
+  add(one: Followed): () => void {
+    this.lists.push(one);
+    if (this.running) this.again(); else { this.running = true; void this.run(); }
+    return () => { this.drop(one); if (this.lists.length === 0) this.again(); };
+  }
+
+  private drop(one: Followed): void { this.lists = this.lists.filter((x) => x !== one); }
+  /** Ends what it waits for, because the lists are not the same any more. */
+  private again(): void { this.stopped?.abort(); this.awake?.(); }
+
+  private end(one: Followed, error: unknown): void {
+    if (!this.lists.includes(one)) return;
+    this.drop(one);
+    void Promise.resolve().then(() => one.ended(error)); // what it throws is for nobody here to catch
+  }
+
+  private async run(): Promise<void> {
+    await Promise.resolve(); // lists that are watched one after the other go into the same question
+    while (this.lists.length > 0) {
+      const lost = this.lost;
+      await this.ask();
+      // a list without an answer yet does not wait, except while DataGram cannot be reached
+      if (this.wait > 0 && this.lists.length > 0 && (this.lost > lost || this.lists.every((x) => x.seen !== null))) {
+        await new Promise<void>((done) => {
+          const timer = setTimeout(done, this.wait);
+          this.awake = () => { clearTimeout(timer); done(); };
+        });
+        this.awake = undefined;
+      }
+    }
+    this.running = false;
+  }
+
+  /** One question, and how long to wait after it. */
+  private async ask(): Promise<void> {
+    const away = (globalThis as { document?: { hidden: boolean } }).document?.hidden;
+    const these = away ? this.lists.filter((x) => x.seen === null) : [...this.lists];
+    if (these.length === 0) { this.wait = this.every; return; }
+    const stopped = this.stopped = new AbortController();
+    let got: { lists: Heard[]; held?: boolean };
+    try {
+      got = await this.client.call("POST", "watch/many", {
+        lists: these.map((x) => ({ ...x.ask(), ...(x.seen !== null && { seen: x.seen }) })), ...(this.held && { wait: this.held }),
+      }, stopped.signal) as typeof got;
+    } catch (e) {
+      if (stopped.signal.aborted) this.wait = 0;
+      else if (e instanceof DataGramError && (e.status === 0 || e.status === 429 || e.status >= 500)) {
+        this.lost++;
+        this.wait = Math.min(60_000, Math.max(this.every, this.wait) * 2);
+      } else these.forEach((x) => this.end(x, e));
+      return;
+    } finally {
+      this.stopped = undefined;
+    }
+    this.wait = got.held ? 0 : this.every;
+    these.forEach((x, n) => {
+      const said = got.lists[n]!;
+      if (!this.lists.includes(x)) return; // it was stopped meanwhile
+      if (said.problem !== undefined) return this.end(x, new DataGramError(said.problem, said.status!));
+      if (said.objects === null) return;
+      this.wait ||= 500;
+      x.seen = said.mark;
+      try { x.got(said.objects, said.hidden); } catch (e) { this.end(x, e); }
+    });
+  }
+}
+
 /** The connection to one workspace. */
 export class Client {
   private readonly types: ObjectType<any>[];
@@ -382,7 +490,7 @@ export class Client {
   private readonly base: string;
   private readonly token: string | (() => Promise<string>);
   private readonly timeout: number;
-  private open = 0;
+  private readonly ears: Ear[] = [];
   private many: Collected[] | null = null;
   private readonly files = new WeakMap<NewFile, Map<string, string>>(); // that DataGram has, while it is not known whether an action took them
 
@@ -417,16 +525,14 @@ export class Client {
     }, this.timeout);
   }
 
-  /** For so many seconds a question may stay open until there is news, or 0 if enough are open. Tell `closed` when it is over.
+  /** Lists that wait for news at once share one question, 20 at most. One with its own pace has its own.
    * @internal */
-  leaveOpen(): number {
-    const seconds = this.open < 3 ? Math.min(25, Math.floor(this.timeout / 2000)) : 0;
-    if (seconds) this.open++;
-    return seconds;
+  listen(one: Followed, every?: number): () => void {
+    if (every !== undefined) return new Ear(this, Math.max(2, every) * 1000, 0).add(one);
+    let ear = this.ears.find((x) => x.size < 20);
+    if (!ear) this.ears.push(ear = new Ear(this, 5000, Math.min(25, Math.floor(this.timeout / 2000))));
+    return ear.add(one);
   }
-
-  /** @internal */
-  closed(): void { this.open--; }
 
   private async signed(): Promise<{ authorization: string }> {
     return { authorization: `Bearer ${typeof this.token === "string" ? this.token : await this.token()}` };

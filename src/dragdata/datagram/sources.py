@@ -2,13 +2,14 @@
 
 * **A pull is a file.** The rows are saved as ``<name>.csv`` and loaded like an upload, so every value still
   leads to a file, a row and a column, and a newer pull replaces the one before it.
-* **Read only.** PostgreSQL is read in a READ ONLY transaction, from one table or view the owner named. There
-  is no place to type SQL.
+* **Read only.** PostgreSQL, and MySQL or MariaDB (``mysql``), are read in a READ ONLY transaction, from one table or view the owner
+  named. There is no place to type SQL.
 * **A bad pull does not replace good data.** An empty result, a missing column, or less than half the rows of
   the last pull is held until an owner says to load it.
 * **Checked before it replaces anything,** where an owner said what must be true: see ``source_checks``.
 * **Cleaned on the way in, and only what changed is read,** if an owner says so: see ``source_reading``.
 * **Or the other system sends its rows**, and the pull reads the table they change: see ``intake``.
+* **Or the newest file of a bucket is read**, where another system leaves one every night: see ``buckets``.
 * **Or a web API is asked for its rows**, page by page: see ``web_pages``.
 * **Public internet only**, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
   every redirect. Passwords and tokens are stored encrypted and never returned.
@@ -29,13 +30,14 @@ import tempfile
 import threading
 import urllib.parse
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Literal
 
 import certifi
 import psycopg
+import pymysql
 import sqlalchemy as sa
 from cryptography.fernet import InvalidToken
 from psycopg import sql
@@ -90,6 +92,18 @@ class Postgres(_Config):
     ca_certificate: str = Field(default="", max_length=20_000)  # for servers that sign their own certificate
 
 
+class MySQL(_Config):
+    """MariaDB too. What PostgreSQL calls a schema is a database here."""
+    kind: Literal["mysql"]
+    host: str = Field(min_length=3, max_length=253, pattern=r"^[A-Za-z0-9.-]+$")
+    port: int = Field(default=3306, ge=1024, le=65535)
+    database: str = Field(min_length=1, max_length=64)
+    user: str = Field(min_length=1, max_length=80)
+    table: str = Field(default="", max_length=64)
+    columns: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=500)  # empty: all
+    ca_certificate: str = Field(default="", max_length=20_000)
+
+
 class WebFile(_Config):
     kind: Literal["web"]
     url: str = Field(min_length=9, max_length=2000)
@@ -135,6 +149,28 @@ class WebApi(_Config):
 _OURS = {"host", "connection", "content-length", "transfer-encoding", "accept", "accept-encoding", "user-agent", "upgrade", "te", "expect"}
 
 
+class Bucket(_Config):
+    """A file in a store that speaks the protocol of Amazon S3. With a * in its path, the newest one that fits."""
+    kind: Literal["bucket"]
+    url: str = Field(min_length=9, max_length=300)  # of the store, without the bucket
+    region: str = Field(default="", max_length=40, pattern=r"^[a-z0-9-]*$")  # empty: as the address says
+    bucket: str = Field(min_length=3, max_length=63, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    path: str = Field(min_length=1, max_length=1000, pattern=r"^[^\x00-\x1f]+$")
+    user: str = Field(min_length=1, max_length=200, pattern=r"^[\x21-\x7e]+$")  # the access key ID, which is no secret
+    _file: str = PrivateAttr(default="")  # which one was read
+
+    @model_validator(mode="after")
+    def _address(self) -> Bucket:
+        u = check_url(self.url.strip().rstrip("/"))
+        if u.path or u.query or u.fragment:
+            raise ValueError("Give only the address of the store, such as https://s3.ap-south-1.amazonaws.com. The bucket has its own field")
+        self.url = f"https://{u.hostname}"
+        self.path = self.path.lstrip("/")
+        if not self.path or self.path.endswith("/"):
+            raise ValueError("Say which file of the folder, such as exports/orders-*.csv")
+        return self
+
+
 class Pushed(_Config):
     """Rows that the other system sends (intake.py). There is nothing to fetch, only a table of our own to read."""
     kind: Literal["push"]
@@ -152,8 +188,9 @@ class Pushed(_Config):
         self._table = v
 
 
-Config = Annotated[Postgres | WebFile | WebApi, Field(discriminator="kind")]
-Outside = Postgres | WebFile | WebApi | Pushed
+Database = Postgres | MySQL
+Config = Annotated[Postgres | MySQL | WebFile | WebApi | Bucket, Field(discriminator="kind")]
+Outside = Postgres | MySQL | WebFile | WebApi | Bucket | Pushed
 
 
 def csv_link(url: str) -> str:
@@ -169,7 +206,7 @@ def csv_link(url: str) -> str:
 def host_of(c: Outside) -> str:
     if isinstance(c, Pushed):
         return ""
-    return c.host if isinstance(c, Postgres) else urllib.parse.urlsplit(c.url).hostname or ""
+    return c.host if isinstance(c, Database) else urllib.parse.urlsplit(c.url).hostname or ""
 
 
 # --------------------------------------------------------------------------- reading
@@ -188,7 +225,7 @@ def _deadline(stop: Callable[[], None], seconds: float | None = None) -> Iterato
         yield
         if fired.is_set():  # a cut connection can look like the end of the data
             raise ValueError("cut")
-    except (psycopg.Error, OSError, http.client.HTTPException, ValueError) as exc:
+    except (psycopg.Error, pymysql.err.MySQLError, OSError, http.client.HTTPException, ValueError) as exc:
         if fired.is_set():
             raise SourceError(f"The other system took longer than {MAX_SECONDS // 60} minutes") from exc
         raise
@@ -257,12 +294,16 @@ def columns_of(conn: psycopg.Connection, c: Postgres) -> tuple[list[str], dict[s
         raise SourceError("Choose a table or view")
     source = sql.Identifier(c.db_schema, c.table)
     types = {d.name: d.type_code for d in conn.execute(sql.SQL("SELECT * FROM {} LIMIT 0").format(source)).description or []}
+    return chosen(c, types), types
+
+
+def chosen(c: Database, types: Collection[str]) -> list[str]:
     if missing := [n for n in c.columns if n not in types]:
         raise SourceError(f"{c.table} has no column {missing[0]!r}")
     names = [n for n in types if n in c.columns] if c.columns else list(types)
     if not names:
         raise SourceError(f"{c.table} has no columns")
-    return names, types
+    return names
 
 
 def rows_of(conn: psycopg.Connection, c: Postgres, names: list[str], max_rows: int, max_bytes: int, sample: int = 0,
@@ -270,22 +311,27 @@ def rows_of(conn: psycopg.Connection, c: Postgres, names: list[str], max_rows: i
     # As text, cut just past the limit: a huge value is noticed without being fetched whole.
     fields = sql.SQL(", ").join(sql.SQL("left({}::text, {})").format(sql.Identifier(n), MAX_CELL + 1) for n in names)
     query = sql.SQL("SELECT {} FROM {} {} LIMIT {}").format(fields, sql.Identifier(c.db_schema, c.table), where, sample or max_rows + 1)
-    rows: list[list[str]] = []
-    size = 0
     with conn.cursor(name="datagram_pull") as cur:
         cur.itersize = 500
         cur.execute(query)  # without values apart: a column may be called "GST %", which would then be taken for one
-        for row in cur:
-            cells = ["" if v is None else v for v in row]
-            for n, v in zip(names, cells):
-                if len(v) > MAX_CELL:
-                    raise SourceError(f"{n} holds a value longer than {MAX_CELL:,} characters. Leave that column out")
-                size += len(v.encode()) + 1
-            if len(rows) >= max_rows:
-                raise SourceError(f"{c.table} has more than {max_rows:,} rows. Pull a view that returns fewer")
-            if size > max_bytes:
-                raise SourceError(f"{c.table} is larger than {max_bytes // (1024 * 1024)} MB. Pull a view that returns less")
-            rows.append(cells)
+        return taken(cur, c, names, max_rows, max_bytes)
+
+
+def taken(found: Iterable[Sequence[str | None]], c: Database, names: list[str], max_rows: int, max_bytes: int) -> list[list[str]]:
+    """The rows as they come, until there are too many."""
+    rows: list[list[str]] = []
+    size = 0
+    for row in found:
+        cells = ["" if v is None else v for v in row]
+        for n, v in zip(names, cells):
+            if len(v) > MAX_CELL:
+                raise SourceError(f"{n} holds a value longer than {MAX_CELL:,} characters. Leave that column out")
+            size += len(v.encode()) + 1
+        if len(rows) >= max_rows:
+            raise SourceError(f"{c.table} has more than {max_rows:,} rows. Pull a view that returns fewer")
+        if size > max_bytes:
+            raise SourceError(f"{c.table} is larger than {max_bytes // (1024 * 1024)} MB. Pull a view that returns less")
+        rows.append(cells)
     return rows
 
 
@@ -293,6 +339,13 @@ def read_postgres(c: Postgres, password: str, max_rows: int, max_bytes: int, sam
     with _reading(c, password) as conn:
         names, _ = columns_of(conn, c)
         return names, rows_of(conn, c, names, max_rows, max_bytes, sample)
+
+
+def read_database(c: Database, password: str, max_rows: int, max_bytes: int, sample: int = 0) -> tuple[list[str], list[list[str]]]:
+    if isinstance(c, MySQL):
+        from . import mysql  # it builds on this module
+        return mysql.read(c, password, max_rows, max_bytes, sample)
+    return read_postgres(c, password, max_rows, max_bytes, sample)
 
 
 def as_csv(names: list[str], rows: list[list[str]]) -> bytes:
@@ -336,47 +389,57 @@ def as_written(names: list[str], rows: list[list[str]]) -> str:
     return out.getvalue()
 
 
-def fetch(url: str, token: str, max_bytes: int, opener: Callable[[str], http.client.HTTPConnection] | None = None) -> tuple[bytes, str]:
+Opener = Callable[[str], http.client.HTTPConnection]
+
+
+def get(u: urllib.parse.SplitResult, head: dict[str, str], max_bytes: int, opener: Opener | None = None,
+        seconds: float | None = None) -> tuple[int, http.client.HTTPMessage, bytes]:
+    """One answer from an address that was checked. Of a refusal or a redirect, only the beginning is read."""
+    host = u.hostname or ""
+    conn = opener(host) if opener else _PinnedConnection(host, resolve(host))
+
+    wire: list[socket.socket | None] = [None]  # kept here, as ``conn`` lets go of it when the other side closes after its answer
+
+    def cut() -> None:
+        if (sock := conn.sock or wire[0]) is not None:
+            sock.shutdown(socket.SHUT_RDWR)
+    try:
+        with _deadline(cut, seconds):
+            conn.request("GET", urllib.parse.urlunsplit(("", "", u.path or "/", u.query, "")),
+                         headers={"user-agent": "DataGram-Pull/1", "accept-encoding": "identity", **head})
+            wire[0] = conn.sock
+            r = conn.getresponse()
+            if r.status != 200:
+                return r.status, r.headers, r.read(10_000)
+            if (r.headers.get("content-encoding") or "identity").lower() != "identity":
+                raise SourceError("The address sends compressed data, which is not supported")
+            body = r.read(max_bytes + 1)
+            if r.length and len(body) <= max_bytes:
+                raise SourceError("The connection ended before the whole file arrived")
+    except (OSError, http.client.HTTPException) as exc:
+        raise SourceError("The server's certificate is not valid" if isinstance(exc, ssl.SSLCertVerificationError)
+                          else f"Could not connect ({type(exc).__name__})") from exc
+    finally:
+        conn.close()
+    if len(body) > max_bytes:
+        raise SourceError(f"The file is larger than {max_bytes // (1024 * 1024)} MB")
+    return r.status, r.headers, body
+
+
+def fetch(url: str, token: str, max_bytes: int, opener: Opener | None = None) -> tuple[bytes, str]:
     """Download a file. The token goes only to the host the owner typed, never to a redirect."""
     first = check_url(url).hostname
     for _ in range(4):
         u = check_url(url)
-        host = u.hostname or ""
-        if host == "accounts.google.com":
+        if u.hostname == "accounts.google.com":
             raise SourceError("Google asked for a sign-in. In the sheet, choose Share and set it to anyone with the link")
-        conn = opener(host) if opener else _PinnedConnection(host, resolve(host))
-
-        wire: list[socket.socket | None] = [None]  # kept here, as ``conn`` lets go of it when the other side closes after its answer
-
-        def cut(c: http.client.HTTPConnection = conn, held: list[socket.socket | None] = wire) -> None:
-            if (sock := c.sock or held[0]) is not None:
-                sock.shutdown(socket.SHUT_RDWR)
-        try:
-            with _deadline(cut):
-                head = {"user-agent": "DataGram-Pull/1", "accept-encoding": "identity"}
-                if token and host == first:
-                    head["authorization"] = f"Bearer {token}"
-                conn.request("GET", urllib.parse.urlunsplit(("", "", u.path or "/", u.query, "")), headers=head)
-                wire[0] = conn.sock
-                r = conn.getresponse()
-                if r.status in (301, 302, 303, 307, 308):
-                    url = urllib.parse.urljoin(url, r.headers.get("location") or "")
-                    continue
-                if r.status != 200:
-                    raise SourceError(f"The address answered {r.status}")
-                if (r.headers.get("content-encoding") or "identity").lower() != "identity":
-                    raise SourceError("The address sends compressed data, which is not supported")
-                body = r.read(max_bytes + 1)
-                if r.length and len(body) <= max_bytes:
-                    raise SourceError("The connection ended before the whole file arrived")
-                kind = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
-        except (OSError, http.client.HTTPException) as exc:
-            raise SourceError("The server's certificate is not valid" if isinstance(exc, ssl.SSLCertVerificationError)
-                              else f"Could not connect ({type(exc).__name__})") from exc
-        finally:
-            conn.close()
-        if len(body) > max_bytes:
-            raise SourceError(f"The file is larger than {max_bytes // (1024 * 1024)} MB")
+        status, head, body = get(u, {"authorization": f"Bearer {token}"} if token and u.hostname == first else {}, max_bytes, opener)
+        if status in (301, 302, 303, 307, 308):
+            url = urllib.parse.urljoin(url, head.get("location") or "")
+            continue
+        if status != 200:
+            raise SourceError(f"The address answered {status}")
+        kind = (head.get("content-type") or "").split(";")[0].strip().lower()
         if kind == "text/html":
             raise SourceError("The address answered with a web page, not a file")
         ext = os.path.splitext(u.path)[1].lower().lstrip(".")
@@ -390,25 +453,30 @@ def read(c: Outside, secret: str, settings: Settings) -> tuple[bytes, str]:
     if isinstance(c, WebApi):
         from . import web_pages  # it builds on this module
         return web_pages.read(c, secret, settings)
+    if isinstance(c, Bucket):
+        from . import buckets  # it builds on this module
+        return buckets.read(c, secret, settings)
     if isinstance(c, Pushed):
         return as_csv(*c.table), "csv"
-    names, rows = read_postgres(c, secret, settings.max_rows_per_file, settings.max_file_bytes)
+    names, rows = read_database(c, secret, settings.max_rows_per_file, settings.max_file_bytes)
     return as_csv(names, rows), "csv"
 
 
 def look(c: Outside, secret: str, settings: Settings) -> dict:
     """What an owner sees before saving: the tables, or the columns and a few rows."""
-    if isinstance(c, Postgres):
+    if isinstance(c, Database):
         if not c.table:
-            return {"tables": tables(c, secret)}
-        names, rows = read_postgres(c, secret, settings.max_rows_per_file, settings.max_file_bytes, sample=5)
+            from . import mysql  # it builds on this module
+            return {"tables": mysql.tables(c, secret) if isinstance(c, MySQL) else tables(c, secret)}
+        names, rows = read_database(c, secret, settings.max_rows_per_file, settings.max_file_bytes, sample=5)
         return {"columns": names, "rows": [[v[:200] for v in r] for r in rows]}
     if isinstance(c, WebApi):
         from . import web_pages  # it builds on this module
         return web_pages.look(c, secret, settings)
     body, fmt = read(c, secret, settings)
     t = _table(body, fmt, settings)
-    return {"columns": t.columns, "rows": [[cell(r.get(n)) for n in t.columns] for r in t.rows[:5]]}
+    seen = {"columns": t.columns, "rows": [[cell(r.get(n)) for n in t.columns] for r in t.rows[:5]]}
+    return seen | {"file": c._file} if isinstance(c, Bucket) else seen
 
 
 def cell(value: object) -> str:
@@ -432,7 +500,7 @@ def _table(body: bytes, fmt: str, settings: Settings, pages: bool = False):
 def _load(row, settings: Settings) -> tuple[Outside, str]:
     from .assistant import _fernet
     c = row["config"]
-    config: Outside = {"postgres": Postgres, "push": Pushed, "api": WebApi}.get(c["kind"], WebFile).model_validate(c)
+    config: Outside = {"postgres": Postgres, "mysql": MySQL, "push": Pushed, "api": WebApi, "bucket": Bucket}.get(c["kind"], WebFile).model_validate(c)
     try:
         return config, _fernet(settings).decrypt(row["ciphertext"].encode()).decode()
     except InvalidToken as exc:
@@ -444,7 +512,7 @@ def create(conn: Connection, settings: Settings | None, ws: str, name: str, conf
     """``settings`` hold the key for the password. A combined table has none, so it can be made without them."""
     from .assistant import _fernet
     s = T.data_sources
-    if isinstance(config, Postgres) and not config.table:
+    if isinstance(config, Database) and not config.table:
         raise SourceError("Choose a table or view")
     names = list(conn.execute(sa.select(s.c.name).where(s.c.workspace_id == ws)).scalars())
     if len(names) >= MAX_PER_WORKSPACE:
@@ -530,8 +598,10 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                     in_use(conn, row, f"{row['name']}.csv", wait=True)
                     I.fill(conn, row["id"], config)
             got = R.obtain(engine, store, settings, row, config, secret, reader or read)
+            if isinstance(config, Bucket) and config._file:
+                got.message = ". ".join(filter(None, [f"Read {config._file}", got.message]))
         body, fmt = got.body, got.fmt
-        if row["config"]["kind"] in ("postgres", "push") and fmt == "csv":  # these have no order of their own
+        if row["config"]["kind"] in ("postgres", "mysql", "push") and fmt == "csv":  # these have no order of their own
             body = _like_the_last(engine, store, settings, row, body)
         t = _table(body, fmt, settings, row["config"]["kind"] == "api")
         out |= {"rows": len(t.rows), "columns": t.columns}

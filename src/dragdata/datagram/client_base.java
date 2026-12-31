@@ -34,6 +34,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -109,7 +110,7 @@ public final class DataGramClient {
   }
 
   /** A property of a type, for conditions, sorting and sums. It holds a V. */
-  public static final class Prop<V, A> extends Asked<A> {
+  public static class Prop<V, A> extends Asked<A> {
     final String name;
     final String kind;
     Prop(String name, String kind) { this.name = name; this.kind = kind; }
@@ -117,6 +118,25 @@ public final class DataGramClient {
     public Condition isSet() { return cond("is_set", null); }
     public Condition isEmpty() { return cond("is_empty", null); }
     public Condition like(String shape) { return cond("like", shape); }
+  }
+
+  /**
+   * A value that DataGram works out for each record of one question, with a formula as on the Ontology page:
+   * {@code Worked.number("overdue", "total(Invoice, amount, due < today())")}.
+   */
+  public static final class Worked<V, A> extends Prop<V, A> {
+    final String formula;
+    private Worked(String name, String formula, String kind) { super(name, kind); this.formula = formula; }
+    public static Worked<BigDecimal, Number> number(String name, String formula) { return new Worked<>(name, formula, "decimal"); }
+    public static Worked<LocalDate, LocalDate> day(String name, String formula) { return new Worked<>(name, formula, "date"); }
+    public static Worked<String, String> text(String name, String formula) { return new Worked<>(name, formula, "text"); }
+    public static Worked<Boolean, Boolean> yesNo(String name, String formula) { return new Worked<>(name, formula, "boolean"); }
+    /** The value of a record that was read with it, or null if it cannot be known. */
+    @SuppressWarnings("unchecked")
+    public V of(Row record) {
+      if (!record.values$.containsKey(name)) throw new NoSuchElementException(name + " was not worked out for this record. Say workOut before it is read");
+      return (V) made(kind, record.values$.get(name));
+    }
   }
 
   /** How many records of one link a record has. */
@@ -246,6 +266,17 @@ public final class DataGramClient {
   /** What is different among watched records. {@code records} are all of them now. A record is gone when it no longer meets the conditions, was removed, or may no longer be seen. */
   public record Change<R>(List<R> records, List<R> added, List<R> changed, List<R> gone) {}
 
+  /** A change to one of several lists that are watched together. */
+  public static final class News {
+    private final Records<?> records;
+    private final Change<?> change;
+    private News(Records<?> records, Change<?> change) { this.records = records; this.change = change; }
+
+    /** The change, if it is one to these records. */
+    @SuppressWarnings("unchecked")
+    public <R extends Row> Optional<Change<R>> about(Records<R> asked) { return asked == records ? Optional.of((Change<R>) change) : Optional.empty(); }
+  }
+
   public enum Every { HOUR, DAY, WEEK, MONTH, QUARTER, YEAR }
 
   /**
@@ -262,9 +293,10 @@ public final class DataGramClient {
     private final Map<String, Object> sort;
     private final Map<String, Object> split;
     private final boolean fixed;
+    private final List<Map<String, Object>> worked;
 
     Records(Client client, Kind<R> kind, List<Map<String, Object>> steps, List<String> ids, Map<String, Object> among, List<String> columns,
-            Map<String, Object> sort, Map<String, Object> split, boolean fixed) {
+            Map<String, Object> sort, Map<String, Object> split, boolean fixed, List<Map<String, Object>> worked) {
       this.client = client;
       this.kind = kind;
       this.steps = steps;
@@ -274,19 +306,21 @@ public final class DataGramClient {
       this.sort = sort;
       this.split = split;
       this.fixed = fixed;
+      this.worked = worked;
     }
     private Records<R> with(List<String> onlyIds, List<String> read, Map<String, Object> sorted, Map<String, Object> groups) {
-      return new Records<>(client, kind, steps, onlyIds, among, read, sorted, groups, fixed);
+      return new Records<>(client, kind, steps, onlyIds, among, read, sorted, groups, fixed, worked);
     }
     private Map<String, Object> query() {
       Map<String, Object> out = map("steps", steps);
       if (ids != null) out.put("ids", ids);
       if (among != null) out.put("among", among);
+      if (!worked.isEmpty()) out.put("worked_out", worked);
       return out;
     }
     private Map<String, Object> reading() {
       Map<String, Object> out = query();
-      if (columns != null) out.put("columns", columns);
+      if (columns != null) out.put("columns", Stream.concat(columns.stream(), worked.stream().filter(w -> kind.typeId.equals(w.get("object_type_id"))).map(w -> w.get("name"))).toList());
       out.putAll(sort);
       return out;
     }
@@ -301,7 +335,7 @@ public final class DataGramClient {
       last.put("conditions", all);
       List<Map<String, Object>> now = new ArrayList<>(steps.subList(0, steps.size() - 1));
       now.add(last);
-      return new Records<>(client, kind, now, ids, among, columns, sort, split, fixed);
+      return new Records<>(client, kind, now, ids, among, columns, sort, split, fixed, worked);
     }
     /** What these are linked to, each record once. The details are conditions on what is in between, for a link with details. */
     public <S extends Row> Records<S> to(Link<S> link, Condition... details) {
@@ -311,7 +345,7 @@ public final class DataGramClient {
       if (details.length > 0) step.put("details", Arrays.stream(details).map(c -> c.said).toList());
       List<Map<String, Object>> now = new ArrayList<>(steps);
       now.add(step);
-      return new Records<>(client, client.kind(link), now, ids, among, null, Map.of(), Map.of(), false);
+      return new Records<>(client, client.kind(link), now, ids, among, null, Map.of(), Map.of(), false, worked);
     }
     /** Those that are in this set or in the other, each record once. At most 20 sets can be joined, one after the other. */
     public Records<R> union(Records<R> other) { return joined("union", other); }
@@ -326,7 +360,22 @@ public final class DataGramClient {
       sets.add(other.query());
       Map<String, Object> all = map("op", op);
       all.put("sets", sets);
-      return new Records<>(client, kind, start, null, all, columns, sort, split, fixed);
+      return new Records<>(client, kind, start, null, all, columns, sort, split, fixed, worked);
+    }
+    /**
+     * Work these out for each record, 10 at most in one question. Then conditions, sorting, sums and groups can use them too, and
+     * {@code value.of(record)} gives them. For the records of one type, not of an interface.
+     */
+    public Records<R> workOut(Worked<?, ?>... values) {
+      List<Map<String, Object>> now = new ArrayList<>(worked);
+      for (Worked<?, ?> v : values) {
+        Map<String, Object> one = map("object_type_id", kind.typeId);
+        one.put("name", v.name);
+        one.put("formula", v.formula);
+        one.put("type", v.kind);
+        now.add(one);
+      }
+      return new Records<>(client, kind, steps, ids, among, columns, sort, split, fixed, now);
     }
     /** Read only these properties, which is quicker. */
     public Records<R> select(Prop<?, ?>... props) { return with(ids, Arrays.stream(props).map(p -> p.name).toList(), sort, split); }
@@ -344,7 +393,7 @@ public final class DataGramClient {
      * a sort order this is also quicker, because the list is sorted once.
      */
     public Records<R> fixed() { return asFixed(true); }
-    private Records<R> asFixed(boolean on) { return new Records<>(client, kind, steps, ids, among, columns, sort, split, on); }
+    private Records<R> asFixed(boolean on) { return new Records<>(client, kind, steps, ids, among, columns, sort, split, on, worked); }
 
     // ---------------------------------------------------------- reading them
     /**
@@ -406,41 +455,31 @@ public final class DataGramClient {
      * all of it as {@code added}. What changes and changes back at once is not seen. While DataGram cannot be reached the waiting
      * goes on, up to a minute at a time. It ends when you leave the loop or interrupt the thread.
      */
-    public Iterable<Change<R>> watch() { return () -> new Watching(5000, Math.min(25, client.timeout.toSeconds() / 2)); }
+    public Iterable<Change<R>> watch() { return changes(client.watch(List.of(this), null)); }
     /** The same, but DataGram is asked only every so often, every 2 seconds at most. */
-    public Iterable<Change<R>> watch(Duration every) { return () -> new Watching(Math.max(2000, every.toMillis()), 0); }
+    public Iterable<Change<R>> watch(Duration every) { return changes(client.watch(List.of(this), every)); }
+    private Iterable<Change<R>> changes(Iterable<News> all) {
+      return () -> {
+        Iterator<News> news = all.iterator();
+        return new Iterator<>() {
+          @Override public boolean hasNext() { return news.hasNext(); }
+          @Override public Change<R> next() { return news.next().about(Records.this).orElseThrow(); }
+        };
+      };
+    }
 
-    private final class Watching implements Iterator<Change<R>> {
-      private final long every;
-      private final long held;  // seconds that an answer may take
-      private long wait = 0;
+    private listening listen() { return new listening(); }
+    /** One of the lists that are watched together, and what it was like last. */
+    private final class listening {
       private Object seen;
       private Map<String, R> before = Map.of();
-      private Change<R> next;
-      Watching(long every, long held) { this.every = every; this.held = held; }
-      @Override public boolean hasNext() {
-        while (next == null) {
-          try {
-            Thread.sleep(wait);
-          } catch (InterruptedException ended) {
-            Thread.currentThread().interrupt();
-            return false;
-          }
-          Map<String, Object> ask = reading();
-          if (seen != null) ask.put("seen", seen);
-          if (held > 0) ask.put("wait", held);
-          try {
-            Map<String, Object> got = client.ask("POST", "watch", ask);
-            wait = !Boolean.TRUE.equals(got.get("held")) ? every : got.get("objects") == null ? 0 : 500;
-            if (got.get("objects") != null) look(got);
-          } catch (DataGramException exc) {
-            if (exc.status() != 0 && exc.status() != 429 && exc.status() < 500) throw exc;
-            wait = Math.min(60_000, Math.max(every, wait) * 2);
-          }
-        }
-        return true;
+
+      Map<String, Object> ask() {
+        Map<String, Object> ask = reading();
+        if (seen != null) ask.put("seen", seen);
+        return ask;
       }
-      private void look(Map<String, Object> got) {
+      News look(Map<String, Object> got) {
         Map<String, R> now = new LinkedHashMap<>();
         for (Object o : list(got.get("objects"))) {
           R row = kind.make.apply(client, object(o));
@@ -453,15 +492,9 @@ public final class DataGramClient {
           else if (!was.said$.equals(((Row) row).said$)) changed.add(row);
         });
         before.forEach((id, row) -> { if (!now.containsKey(id)) gone.add(row); });
-        next = new Change<>(List.copyOf(now.values()), added, changed, gone);
         seen = got.get("mark");
         before = now;
-      }
-      @Override public Change<R> next() {
-        if (!hasNext()) throw new NoSuchElementException();
-        Change<R> out = next;
-        next = null;
-        return out;
+        return new News(Records.this, new Change<>(List.copyOf(now.values()), added, changed, gone));
       }
     }
 
@@ -659,8 +692,65 @@ public final class DataGramClient {
     public final <R extends Row> Records<R> objects(Kind<R> kind) { return objects(kind, null); }
     /** Those among them with these DataGram ids. */
     public final <R extends Row> Records<R> objects(Kind<R> kind, List<String> ids) {
-      return new Records<>(this, kind, List.of(map("object_type_id", kind.typeId)), ids, null, null, Map.of(), Map.of(), false);
+      return new Records<>(this, kind, List.of(map("object_type_id", kind.typeId)), ids, null, null, Map.of(), Map.of(), false, List.of());
     }
+    /**
+     * Waits for changes to several lists, 20 at most, over one connection. Each is as with {@link Records#watch()}:
+     * {@code for (News n : dg.watch(late, held)) n.about(late).ifPresent(change -> ...)}.
+     */
+    public final Iterable<News> watch(Records<?>... lists) { return watch(List.of(lists), null); }
+    /** The same, but DataGram is asked only every so often, every 2 seconds at most, or at once where that is null. */
+    public final Iterable<News> watch(List<? extends Records<?>> lists, Duration every) {
+      List<Records<?>> all = List.copyOf(lists);
+      return () -> new watching(all, every == null ? 5000 : Math.max(2000, every.toMillis()), every == null ? Math.min(25, timeout.toSeconds() / 2) : 0);
+    }
+
+    private final class watching implements Iterator<News> {
+      private final List<Records<?>.listening> lists = new ArrayList<>();
+      private final long every;
+      private final long held;  // seconds that an answer may take
+      private long wait = 0;
+      private final List<News> next = new LinkedList<>();
+      watching(List<Records<?>> all, long every, long held) {
+        for (Records<?> one : all) lists.add(one.listen());
+        this.every = every;
+        this.held = held;
+      }
+      @Override public boolean hasNext() {
+        while (next.isEmpty()) {
+          if (lists.isEmpty()) return false;
+          try {
+            Thread.sleep(wait);
+          } catch (InterruptedException ended) {
+            Thread.currentThread().interrupt();
+            return false;
+          }
+          Map<String, Object> ask = map("lists", lists.stream().map(x -> x.ask()).toList());
+          if (held > 0) ask.put("wait", held);
+          try {
+            hear(ask("POST", "watch/many", ask));
+          } catch (DataGramException exc) {
+            if (exc.status() != 0 && exc.status() != 429 && exc.status() < 500) throw exc;
+            wait = Math.min(60_000, Math.max(every, wait) * 2);
+          }
+        }
+        return true;
+      }
+      private void hear(Map<String, Object> got) {
+        List<Object> said = list(got.get("lists"));
+        for (Object x : said) {
+          Map<String, Object> one = object(x);
+          if (one.get("problem") != null) throw new DataGramException(String.valueOf(one.get("problem")), ((Number) one.get("status")).intValue(), null);
+        }
+        for (int n = 0; n < said.size(); n++) if (object(said.get(n)).get("objects") != null) next.add(lists.get(n).look(object(said.get(n))));
+        wait = !Boolean.TRUE.equals(got.get("held")) ? every : next.isEmpty() ? 0 : 500;
+      }
+      @Override public News next() {
+        if (!hasNext()) throw new NoSuchElementException();
+        return next.remove(0);
+      }
+    }
+
     /** What became of an action that was asked for: waiting, applied, rejected, undone or withdrawn. */
     public final Run run(String runId) { return asked(ask("GET", "runs/" + part(runId), null)); }
     /** Whether the types changed since this library was written. */

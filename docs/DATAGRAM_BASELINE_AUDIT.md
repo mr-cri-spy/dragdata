@@ -50,5 +50,5 @@ also importable into DataGram as the **IRS tax domain pack**, which keeps its IR
 
 - The package name `dragdata` and the repository name are unchanged. DataGram lives in `src/dragdata/datagram/` and is switched on only with `DATAGRAM_ENABLED=true`.
 - With the flag off, routes, `/health` and the tax demo behave exactly as before. All 574 original tests still pass.
-- No AGPL dependency was added. The new runtime dependencies are SQLAlchemy (MIT), psycopg (LGPL-3.0, used as an unmodified library), openpyxl (MIT), xlrd (BSD), python-docx (MIT), defusedxml (PSF), anthropic (MIT) and cryptography (Apache-2.0/BSD).
+- No AGPL dependency was added. The new runtime dependencies are SQLAlchemy (MIT), psycopg (LGPL-3.0, used as an unmodified library), PyMySQL (MIT, added in December 2026), openpyxl (MIT), xlrd (BSD), python-docx (MIT), defusedxml (PSF), anthropic (MIT) and cryptography (Apache-2.0/BSD).
 - No binary sample files (xlsx, docx, pdf) are committed. They are generated on demand, so the privacy scan keeps passing.

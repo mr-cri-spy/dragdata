@@ -431,13 +431,27 @@ globalThis.fetch = (_, how) => new Promise((_done, failed) => {
   waits.push(JSON.parse(String(how!.body)).wait ?? 0);
   how!.signal!.addEventListener("abort", () => failed(how!.signal!.reason));
 });
+const lists: number[] = [];
+const fake = globalThis.fetch;
+globalThis.fetch = (url, how) => { lists.push(JSON.parse(String(how!.body)).lists.length); return fake(url, how); };
 const stops = [1, 2, 3, 4].map(() => dg.objects(Invoice).watch(() => undefined));
 await pause();
-stops.forEach((stop) => stop());
+const more = Array.from({ length: 17 }, () => dg.objects(Invoice).watch(() => undefined)); // one too many for one question
+await pause();
+[...stops, ...more].forEach((stop) => stop());
 await pause();
 const last = dg.objects(Invoice).watch(() => undefined);
 await pause();
 last();
+out["lists"] = lists;
+globalThis.fetch = async (_, how) => new Response(JSON.stringify({ held: false, lists: JSON.parse(String(how!.body)).lists.map((_x: unknown, n: number) =>
+  n ? { problem: "Not for you", status: 403 } : { mark: "m", objects: [] }) }));
+const told: unknown[] = [];
+const fine = dg.objects(Invoice).watch((c) => told.push(c.records.length), { onError: (e) => told.push(e.status) });
+dg.objects(Invoice).watch(() => told.push("news"), { onError: (e) => told.push([e.status, e.message]) });
+await pause();
+fine();
+out["told"] = told;
 out["open"] = waits;
 globalThis.fetch = real;
 console.log(JSON.stringify(out));
@@ -499,7 +513,8 @@ def test_the_typescript_library_reads_the_same(w, tmp_path, address):
     assert out["refused"][0] == 409 and "10,000" in out["refused"][1]
     assert "too large" in out["rounded"] and out["changes"] == ["4 4 0 0", "4 0 1 0"] and out["ended"] == [401, "The token was revoked"]
     assert out["lost"] == 4  # the first question did not get through
-    assert out["open"] == [25, 25, 25, 0, 25]  # a browser has few connections, and stopping gives one back
+    assert sorted(out["lists"]) == [1, 1, 4, 20] and out["open"] == [25] * 4  # a browser has few connections, so lists share one
+    assert out["told"] == [0, [403, "Not for you"]]  # a list that cannot be read ends no other
 
 
 # --------------------------------------------------------------------------- what nobody may break or see

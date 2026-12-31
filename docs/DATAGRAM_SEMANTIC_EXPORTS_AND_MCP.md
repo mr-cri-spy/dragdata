@@ -133,7 +133,7 @@ It offers the same tools as the local server. Code: `src/dragdata/datagram/agent
 | Rule | How it works |
 |---|---|
 | One workspace | The token decides the workspace. Nothing in the request can name another one |
-| Two scopes | `read` opens the twelve read tools. `propose` adds `datagram_propose_change` and `datagram_submit_action`. No scope can change the graph |
+| Two scopes | `read` opens the fourteen read tools. `propose` adds `datagram_propose_change` and `datagram_submit_action`. No scope can change the graph |
 | Expiry | Required, from 1 to 365 days, 30 by default |
 | Revoking | Works on the next request. A token also stops when the owner who made it leaves, is deactivated or is no longer an owner |
 | Storage | Only a SHA-256 digest and the last four characters. The token is shown once |
@@ -165,7 +165,15 @@ It is on only when DataGram knows its own public address: `DATAGRAM_PUBLIC_URL`,
 | Storage | Codes and tokens are stored only as SHA-256 digests |
 
 **Tested and not tested:** the whole flow is tested with a made-up app, on SQLite and Postgres and in a
-browser. No real app, such as Claude, has connected yet, because that needs a public address.
+browser. On 30 December 2026 three real clients connected to a server on the same machine, with made-up data:
+
+| Client | How | What worked |
+| --- | --- | --- |
+| Official MCP library for Python, 2.4.1 | OAuth sign-in, with the consent given in a browser | All 16 tools listed, a search answered, an expired token renewed by itself |
+| MCP Inspector, 2.21.0 | Token with `read` | 14 tools listed, a SQL question answered |
+| Claude Code, 2.1.358 | Token | It says "Connected". No question was asked through it |
+
+No client has connected over a public address yet, nor any chat app such as Claude on the web.
 
 **Not yet done:**
 

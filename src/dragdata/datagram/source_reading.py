@@ -14,7 +14,7 @@ import csv
 import hashlib
 import io
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -27,6 +27,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import cleaning as C
 from . import code_functions as CF
 from . import db as T
+from . import mysql
 from . import profiling as P
 from . import sources as S
 from .actions import _Strict
@@ -49,8 +50,8 @@ _KINDS = {**dict.fromkeys((20, 21, 23, 700, 701, 1700), "number"), **dict.fromke
 
 class Reading(_Strict):
     steps: list[C.Step] = Field(default_factory=list, max_length=C.MAX_STEPS)
-    changed_by: str = Field(default="", max_length=63)  # a time or a number that goes up when a row changes
-    key: str = Field(default="", max_length=63)  # different for every row
+    changed_by: str = Field(default="", max_length=64)  # a time or a number that goes up when a row changes
+    key: str = Field(default="", max_length=64)  # different for every row
 
     @model_validator(mode="after")
     def _both(self) -> Reading:
@@ -100,13 +101,28 @@ class Changes:
 
 
 # --------------------------------------------------------------------------- reading
-def read_changes(c: S.Postgres, password: str, settings: Settings, reading: Reading, since: str | None) -> Changes:
+def read_changes(c: S.Database, password: str, settings: Settings, reading: Reading, since: str | None) -> Changes:
     """The rows changed since the mark (or all), every key, and the next mark: all as they were at one moment."""
-    source, by, key = sql.Identifier(c.db_schema, c.table), sql.Identifier(reading.changed_by), reading.key
+    key = reading.key
+    names, shown, rows, keys, mark = (_from_mysql if isinstance(c, S.MySQL) else _from_postgres)(c, password, settings, reading, since)
+    if since is None:
+        keys = [r[names.index(key)] for r in rows]
+    if any(not k.strip() for k in keys):
+        raise S.SourceError(f"{key} is empty in some rows, so it cannot tell rows apart")
+    if len(set(keys)) < len(keys):
+        raise S.SourceError(f"{key} is the same in several rows, so it cannot tell rows apart")
+    return Changes(shown, rows, set(keys), mark)
+
+
+_Read = tuple[list[str], list[str], list[list[str]], list[str], str | None]  # names, as in the file, rows, every key if not all rows, mark
+
+
+def _from_postgres(c: S.Postgres, password: str, settings: Settings, reading: Reading, since: str | None) -> _Read:
+    source, by = sql.Identifier(c.db_schema, c.table), sql.Identifier(reading.changed_by)
     limits = settings.max_rows_per_file, settings.max_file_bytes
     with S._reading(c, password) as conn:
         names, types = S.columns_of(conn, c)
-        shown = _check_columns(c, reading, names, types)
+        shown = _check_columns(c, reading, names, types, _MARKS)
         kind, twice, latest = _MARKS[types[reading.changed_by]]
         top = sql.SQL("max({})").format(by)
         if latest:
@@ -116,19 +132,27 @@ def read_changes(c: S.Postgres, password: str, settings: Settings, reading: Read
         if since is not None:
             where = sql.SQL("WHERE {0} >= {3}::{1} - {2} OR {0} IS NULL").format(by, sql.SQL(kind), sql.SQL(twice), sql.Literal(since))
         rows = S.rows_of(conn, c, names, *limits, where=where)
-        keys = [r[0] for r in S.rows_of(conn, c, [key], *limits)] if since is not None else [r[names.index(key)] for r in rows]
-    if any(not k.strip() for k in keys):
-        raise S.SourceError(f"{key} is empty in some rows, so it cannot tell rows apart")
-    if len(set(keys)) < len(keys):
-        raise S.SourceError(f"{key} is the same in several rows, so it cannot tell rows apart")
-    return Changes(shown, rows, set(keys), found[0] if found else None)
+        keys = [r[0] for r in S.rows_of(conn, c, [reading.key], *limits)] if since is not None else []
+    return names, shown, rows, keys, found[0] if found else None
 
 
-def _check_columns(c: S.Postgres, reading: Reading, names: list[str], types: dict[str, int]) -> list[str]:
+def _from_mysql(c: S.MySQL, password: str, settings: Settings, reading: Reading, since: str | None) -> _Read:
+    limits = settings.max_rows_per_file, settings.max_file_bytes
+    with mysql._reading(c, password) as conn:
+        names, types = mysql.columns_of(conn, c)
+        shown = _check_columns(c, reading, names, types, mysql.MARKS)
+        by = reading.changed_by, types[reading.changed_by]
+        mark = mysql.newest(conn, c, *by)
+        rows = mysql.rows_of(conn, c, names, types, *limits, where="" if since is None else mysql.changed_since(conn, *by, since))
+        keys = [r[0] for r in mysql.rows_of(conn, c, [reading.key], types, *limits)] if since is not None else []
+    return names, shown, rows, keys, mark
+
+
+def _check_columns(c: S.Database, reading: Reading, names: list[str], types: Mapping[str, Any], marks: Mapping[Any, Any]) -> list[str]:
     """What the columns are called in the file, which is without spaces at the ends."""
     if reading.changed_by not in types:
         raise S.SourceError(f"{c.table} has no column {reading.changed_by!r}")
-    if types[reading.changed_by] not in _MARKS:
+    if types[reading.changed_by] not in marks:
         raise S.SourceError(f"{reading.changed_by} is not a time or a whole number, so it cannot say what changed")
     if reading.key not in names:
         raise S.SourceError(f"The column {reading.key!r} is not among those that are read")
@@ -175,7 +199,7 @@ def obtain(engine: Engine, store: ObjectStore, settings: Settings, src, c: S.Out
     reading = Reading.model_validate(row["reading"])
     kinds = TypeAdapter(dict[str, C.Kind]).validate_python(row["kinds"])
     fresh = list(kinds) if row["whole_at"] is None else None
-    if not (isinstance(c, S.Postgres) and reading.key):
+    if not (isinstance(c, S.Database) and reading.key):
         if not reading.steps:  # taken away: the source is loaded as it is again
             return Got(*reader(c, secret, settings), version=row["version"], promised=row["columns"])
         names, rows = _table(c, secret, settings, reader)
@@ -233,17 +257,27 @@ def remember(conn: Connection, settings: Settings, src, got: Got, file_id: str) 
 
 
 # --------------------------------------------------------------------------- definitions
+def _sample(c: S.Database, secret: str, settings: Settings) -> tuple[list[str], dict[str, Any], list[list[str]]]:
+    limits = SAMPLE, settings.max_file_bytes, SAMPLE
+    if isinstance(c, S.MySQL):
+        with mysql._reading(c, secret) as my:
+            names, kinds = mysql.columns_of(my, c)
+            return names, kinds, mysql.rows_of(my, c, names, kinds, *limits)
+    with S._reading(c, secret) as conn:
+        names, types = S.columns_of(conn, c)
+        return names, types, S.rows_of(conn, c, names, *limits)
+
+
 def try_out(c: S.Outside, secret: str, settings: Settings, reading: Reading, own: C.Own | None = None) -> dict:
     """What the steps do to the rows there are now (the first thousand of a database table), before anything is saved."""
     marks: list[str] = []
-    types: dict[str, int] = {}
-    if isinstance(c, S.Postgres):
-        with S._reading(c, secret) as conn:
-            names, types = S.columns_of(conn, c)
-            marks = [n for n, t in types.items() if t in _MARKS]
-            if reading.key:
-                _check_columns(c, reading, names, types)
-            found = S.rows_of(conn, c, names, SAMPLE, settings.max_file_bytes, sample=SAMPLE)
+    types: dict[str, Any] = {}
+    if isinstance(c, S.Database):
+        names, types, found = _sample(c, secret, settings)
+        can = mysql.MARKS if isinstance(c, S.MySQL) else _MARKS
+        marks = [n for n, t in types.items() if t in can]
+        if reading.key:
+            _check_columns(c, reading, names, types, can)
         shown = unique_headers(names)
         marks = [n for n in marks if n not in names or shown[names.index(n)] == n]
         types = {s: types[n] for n, s in zip(names, shown)}
@@ -257,7 +291,7 @@ def try_out(c: S.Outside, secret: str, settings: Settings, reading: Reading, own
         names, rows = _table(c, secret, settings, S.read)
     kinds = C.kinds_of(names, rows)
     for n in names:
-        if known := _KINDS.get(types.get(n, 0)):
+        if known := (mysql.KINDS if isinstance(c, S.MySQL) else _KINDS).get(types.get(n, 0)):
             kinds[n] = C.Kind.model_validate({"kind": known})
     try:
         done = C.clean(names, rows, reading.steps, kinds, reading.key, own)
