@@ -44,6 +44,7 @@ that are at least 90, 95, 99 or 99.9% certain. First DataGram says how many that
 often people agreed with suggestions like these. Pairs where a value differs are left out unless the owner says otherwise.
 
 - The merges are made in the background, a hundred at a time. **Undo all** takes them back, also while it is going on.
+  Only a record that somebody merged into another one since stays as it is, and is counted. Undo that later merge first, then this one.
 - Several records become one only if each was suggested with each of the others, all as certain. If somebody kept two of
   them apart, they stay apart. What is left stays in the review queue.
 - The record with more sources stays, or the older one, and keeps its own values. What the other one says is history and not a conflict to

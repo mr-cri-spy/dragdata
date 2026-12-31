@@ -942,13 +942,14 @@ def what_counts(conn: Connection, ws: str, said: sa.Select, ids: Sequence[str], 
 
 
 def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: str | None, reason: str,
-                      withdrawn: set[str] | None = None) -> dict:
+                      withdrawn: set[str] | None = None, recount: bool = False) -> dict:
     """Derive each object's current properties from its active assertions.
 
     The most recent assertion wins as the displayed value. When active sources disagree, the
     object keeps a visible conflict and a review task is opened; nothing is discarded. An object in
     ``withdrawn`` with no active assertion left is retired, and a retired one that has some is active again.
-    One that a person deleted stays as it is.
+    One that a person deleted stays as it is. ``recount`` is for a merge, which can change from how many files an object is made
+    and nothing else: that is noted without a new version.
     """
     from . import together  # it builds on this module
     stats = {"objects_updated": 0, "conflicts": 0, "objects_retired": 0}
@@ -967,6 +968,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     names = dict(conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(T.files.c.workspace_id == ws)).all())
     dated = V.in_use(conn, ws)
     updates: list[dict] = []
+    counts: list[dict] = []  # only the number of sources is another one, which makes no new version
     versions: list[dict] = []
     for i in range(0, len(ids), 300):
         chunk = ids[i:i + 300]
@@ -1031,6 +1033,8 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                                      "properties": jsonable(props), "changed": jsonable(changed), "job_id": job_id,
                                      "reason": reason, "created_at": T.now()})
                 stats["objects_updated"] += 1
+            elif recount and len(files) != obj.source_count:
+                counts.append({"id": oid, "source_count": len(files)})
             live = {c["property"] for c in conflicts}
             for task in open_conflicts.get(oid, []):
                 if (task.payload or {}).get("property") not in live:
@@ -1044,8 +1048,9 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                     stats["conflicts"] += 1
         if len(updates) >= 2000 or i + 300 >= len(ids):
             bulk.update(conn, T.objects, updates)
+            bulk.update(conn, T.objects, counts)
             bulk.insert(conn, T.object_versions, versions)
-            updates, versions = [], []
+            updates, counts, versions = [], [], []
     if leave:
         retire(conn, ws, leave)
     if back:

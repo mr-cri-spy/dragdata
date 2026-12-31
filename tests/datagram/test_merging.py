@@ -150,7 +150,7 @@ def test_one_that_keeps_failing_stops_and_can_be_taken_back(w, monkeypatch):
     run = w.call("POST", w.at, {"at_least": 0.9})
     assert merging.merge_some(w.dg.rt.engine)
     with monkeypatch.context() as m:
-        m.setattr(merging, "recompute_objects", lambda *a: 1 / 0)
+        m.setattr(merging, "recompute_objects", lambda *a, **kw: 1 / 0)
         for _ in range(merging.TRIES):
             assert w.get(w.at)["runs"][0]["status"] == "merging" and merging.merge_some(w.dg.rt.engine) is None
     stopped = w.get(w.at)["runs"][0]
@@ -185,6 +185,75 @@ def test_the_queue_has_pages_and_a_long_one_hides_nothing_else(bare):
     assert page["items"][0]["kind"] == "scanned" and page["more"] and page["counts"] == {"scanned": 1, "duplicate": SHOWN_AT_ONCE + 5}
     first, then = w.get("reviews?kind=duplicate"), w.get(f"reviews?kind=duplicate&skip={SHOWN_AT_ONCE}")
     assert first["items"][0]["title"] == str(SHOWN_AT_ONCE + 4) and first["more"] and [t["title"] for t in then["items"]] == list("43210") and not then["more"]
+
+
+def _merge(w, stays, goes):
+    o = T.objects.c
+    with w.dg.rt.engine.connect() as conn:
+        ids = dict(conn.execute(sa.select(o.key_value, o.id).where(o.object_type_id == w.outlet)).all())
+    return w.call("POST", f"objects/{ids[stays]}/merge", {"other_id": ids[goes]})
+
+
+def test_what_a_later_merge_took_along_is_not_torn_out_of_it(bare):
+    w = bare
+    _pair(w, "A1", "B1")
+    before = _records(w)
+    run = w.call("POST", w.at, {})
+    _work(w)
+    [stays] = {"a1", "b1"} & set(_left(w))
+    later = _merge(w, "a3", stays)
+    then = _records(w)
+    w.call("POST", f"{w.at}/{run['id']}/undo")
+    done = _work(w)
+    assert (done["undone"], done["stuck"], _records(w)) == (0, 1, then)
+    with w.dg.rt.engine.connect() as conn:
+        first = conn.execute(sa.select(T.merges.c.id).where(T.merges.c.id != later["merge_id"], T.merges.c.undone_at.is_(None))).scalar_one()
+    assert "Undo that merge first" in str(w.call("POST", f"merges/{first}/undo", None, 409))
+    w.call("POST", f"merges/{later['merge_id']}/undo")
+    w.call("POST", f"merges/{first}/undo")
+    assert _records(w)[0] == before[0]
+
+
+def test_the_one_with_more_sources_stays_also_after_others_joined_it(bare):
+    """A1 and B1 are in three files each and A2 in four. Together the first two are in five."""
+    w = bare
+    rows = {"A1": "Meenakshi Motors,9876500001", "B1": "Meenakshi Motors,9876500001", "A2": "Saraswati Pharma,9876500002"}
+    w.dg.upload(w.ws, [(f"more{n}.csv", f"outlet_id,label,phone,city\n{k},{rows[k]},Pune\n".encode()) for n, k in enumerate(("A1", "A1", "B1", "B1", "A2", "A2", "A2"))])
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.review_tasks.delete())
+    _pair(w, "A1", "B1"), _pair(w, "A1", "A2"), _pair(w, "B1", "A2")
+    with w.dg.rt.engine.begin() as conn:  # in this order
+        for n, title in enumerate(("A1 / B1", "A1 / A2", "B1 / A2")):
+            conn.execute(T.review_tasks.update().where(T.review_tasks.c.title == title).values(id=f"rv_{n}"))
+    run = w.call("POST", w.at, {})
+    assert _work(w)["merged"] == 3 and "a2" not in _left(w)
+    [stays] = {"a1", "b1"} & set(_left(w))
+    with w.dg.rt.engine.connect() as conn:
+        assert conn.execute(sa.select(T.objects.c.source_count).where(T.objects.c.key_value == stays)).scalar_one() == 8
+    w.call("POST", f"{w.at}/{run['id']}/undo")
+    _work(w)
+    with w.dg.rt.engine.connect() as conn:
+        assert dict(conn.execute(sa.select(T.objects.c.key_value, T.objects.c.source_count).where(T.objects.c.key_value.in_(("a1", "b1", "a2")))).all()) == {"a1": 3, "b1": 3, "a2": 4}
+
+
+def test_nobody_keeps_apart_what_is_one_already(bare):
+    w = bare
+    _pair(w, "A1", "A2"), _pair(w, "A2", "A3")
+    _merge(w, "a1", "a2"), _merge(w, "a1", "a3")
+    [_, task] = _open(w)
+    w.call("POST", f"reviews/{task['id']}/resolve", {"decision": "reject"}, 409)
+    w.call("POST", f"reviews/{task['id']}/resolve", {"decision": "approve"})
+
+
+def test_undoing_has_tries_of_its_own(w, monkeypatch):
+    run = w.call("POST", w.at, {"at_least": 0.9})
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.merge_runs.update().values(status="stopped", counts={"found": 5, "failed": merging.TRIES}))
+    w.call("POST", f"{w.at}/{run['id']}/undo")
+    with monkeypatch.context() as m:
+        m.setattr(merging, "recompute_objects", lambda *a, **kw: 1 / 0)
+        assert merging.merge_some(w.dg.rt.engine) is None
+    assert w.get(w.at)["runs"][0]["status"] == "undoing" and _work(w)["status"] == "undone"
 
 
 def test_a_look_afterwards_is_due(w):

@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -165,11 +166,14 @@ def read(c: S.Bucket, secret: str, settings: Settings, opener: S.Opener | None =
         return _unpacked(body, most) if packed else body
     if not c.every_file:
         return one(keys[0], kinds[0][1]), kinds[0][0]
-    return _together(c, settings, ((key, one(key, packed), ext) for key, (ext, packed) in zip(keys, kinds))), "csv"
+    return _together(c, settings, ((key, one(key, packed), ext) for key, (ext, packed) in zip(keys, kinds))), "json"
 
 
 def _together(c: S.Bucket, settings: Settings, files: Iterable[tuple[str, bytes, str]]) -> bytes:
-    """The rows of all files, those of the oldest first. A row with the same key as an earlier one takes its place."""
+    """The rows of all files, those of the oldest first. A row with the same key as an earlier one takes its place.
+
+    They are written as JSON: in a CSV file a row without a key could be taken for the totals of those above it, and a file whose
+    columns are all its own would make every other row longer."""
     names: dict[str, None] = {}  # every column that a file has, in the order they came
     rows: dict[tuple[str, ...] | int, dict[str, str]] = {}
     size = 0
@@ -180,7 +184,7 @@ def _together(c: S.Bucket, settings: Settings, files: Iterable[tuple[str, bytes,
         if not body.strip():
             continue  # a day without rows
         try:
-            t = S._table(body, ext, settings)
+            t = S._table(body, ext, settings, whole=True)
         except S.SourceError as exc:
             raise S.SourceError(f"{file}: {exc}") from exc
         if missing := next((k for k in c.key if k not in t.columns), None):
@@ -196,7 +200,9 @@ def _together(c: S.Bucket, settings: Settings, files: Iterable[tuple[str, bytes,
             raise S.SourceError(f"The files have more than {settings.max_rows_per_file:,} rows together")
     if not names:
         raise S.SourceError("The files hold no table")
-    body = S.as_written(list(names), [[r.get(n, "") for n in names] for r in rows.values()]).encode()
-    if len(body) > settings.max_file_bytes:
-        raise S.SourceError(f"The files are larger than {settings.max_file_bytes // (1024 * 1024)} MB together")
-    return body
+    out = bytearray()
+    for r in rows.values():
+        out += (b",\n" if out else b"[") + json.dumps(r if out else {n: r.get(n, "") for n in names}, ensure_ascii=False).encode(errors="replace")
+        if len(out) > settings.max_file_bytes:
+            raise S.SourceError(f"The files are larger than {settings.max_file_bytes // (1024 * 1024)} MB together")
+    return bytes(out + b"]\n")

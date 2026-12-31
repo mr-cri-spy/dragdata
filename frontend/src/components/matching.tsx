@@ -108,7 +108,7 @@ function MergeMany({ at }: { at: string }) {
         </tbody></table></div>}
         {d.would > 0 && <div className="row between wrap">
           <label className="row small"><input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} /> I looked at some of them, and they are the same things</label>
-          <button className="btn primary" disabled={busy || !sure || state.loading} onClick={() => run(() => post(at, { at_least: least, alike }), "They are merged in the background").then((r) => { if (r) { setSure(false); reload(); } })}>Merge {people(d.would, "pair")}</button>
+          <button className="btn primary" disabled={busy || !sure || state.loading || !!state.error} onClick={() => run(() => post(at, { at_least: least, alike }), "They are merged in the background").then((r) => { if (r) { setSure(false); reload(); } })}>Merge {people(d.would, "pair")}</button>
         </div>}
         {d.would > 0 && <p className="xs muted">The record with more sources stays and keeps its own values. What the other one says is kept as history.</p>}
       </>}

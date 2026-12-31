@@ -2153,6 +2153,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def resolve(ws: str, rid: str, body: ResolveBody, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
             role = ws_guard(conn, ws, user, "editor")
+            merging.one_at_a_time(conn, ws, rid)
             r = conn.execute(sa.select(T.review_tasks).where(T.review_tasks.c.id == rid, T.review_tasks.c.workspace_id == ws)).mappings().first()
             if r is None:
                 raise HTTPException(404, "Review task not found")
@@ -2195,6 +2196,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 recompute_objects(conn, ws, {oid}, None, f"conflict resolved by {user['email']}")
                 result["chosen"] = chosen["value"]
             elif r["kind"] == "duplicate":
+                if len(set(merging.stands_for(conn, r["payload"]["object_ids"]).values())) == 1:
+                    raise HTTPException(409, "They are one record already, through other pairs. Undo that merge first if they are different things")
                 matching.decided(conn, ws, r["payload"]["object_ids"][0])
             elif r["kind"] in ("agent_proposal", "action_run", P.KIND):
                 # Claim the task first, so two people approving at once cannot apply it twice.

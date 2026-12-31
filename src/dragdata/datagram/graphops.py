@@ -436,7 +436,7 @@ def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: 
         undo=jsonable({"assertions": moved_assertions, "moved_links": moved_links, "disabled_links": disabled_links, **({"quiet": True} if together else {})}),
         review_task_id=review_task_id, created_at=T.now()))
     if not together:
-        recompute_objects(conn, ws, {survivor}, None, f"merged {b.title} into {a.title}")
+        recompute_objects(conn, ws, {survivor}, None, f"merged {b.title} into {a.title}", recount=True)
     return {"merge_id": mid, "survivor": survivor, "merged": merged, "moved_links": len(moved_links),
             "moved_assertions": len(moved_assertions)}
 
@@ -448,6 +448,10 @@ def undo_merge(conn: Connection, ws: str, merge_id: str, together: bool = False)
         raise LookupError("Merge not found")
     if m.undone_at:
         raise ValueError("This merge was already undone")
+    into = conn.execute(sa.select(T.objects.c.title).where(T.objects.c.id == sa.select(T.objects.c.merged_into).where(
+        T.objects.c.id == m.survivor_id, T.objects.c.status == "merged").scalar_subquery())).first()
+    if into:  # what it took in has moved on with it, and undoing that later would bring all of it back here
+        raise ValueError(f"The record it was merged into is now part of {into.title}. Undo that merge first")
     undo = m.undo
     ids = undo.get("assertions", [])
     for i in range(0, len(ids), 500):
@@ -474,7 +478,7 @@ def undo_merge(conn: Connection, ws: str, merge_id: str, together: bool = False)
         status="open", resolved_at=None, resolution=None))
     if together:
         return {"merge_id": merge_id, "restored": m.merged_id, "survivor": m.survivor_id, "gone": gone}
-    recompute_objects(conn, ws, {m.survivor_id, m.merged_id}, None, "merge undone", {m.merged_id} if gone else None)
+    recompute_objects(conn, ws, {m.survivor_id, m.merged_id}, None, "merge undone", {m.merged_id} if gone else None, recount=True)
     return {"merge_id": merge_id, "restored": m.merged_id}
 
 

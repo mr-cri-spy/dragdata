@@ -173,8 +173,11 @@ def _days(**more):
 
 
 def _all(dg, s, **kw):
+    """The joined rows, with every column that one of them has."""
     c = bucket(every_file=True, **kw)
-    return B.read(c, "secret", dg.settings, s.opened)[0].decode(), c
+    body, fmt = B.read(c, "secret", dg.settings, s.opened)
+    t = S._table(body, fmt, dg.settings)
+    return ",".join(t.columns) + "\n" + "".join(",".join(r[n] or "" for n in t.columns) + "\n" for r in t.rows), c
 
 
 def test_every_file_is_joined_the_oldest_first(dg, store):
@@ -188,6 +191,23 @@ def test_every_file_is_joined_the_oldest_first(dg, store):
 def test_rows_without_a_key_are_all_kept(dg, store):
     s = store({"daily/orders-1.csv": ("2026-12-28T01:00:00Z", b"id,n\n,1\n,2\nA,3\n"), "daily/orders-2.csv": ("2026-12-29T01:00:00Z", b"id,n\nA,4\n,5\n")})
     assert _all(dg, s, key=["id"])[0] == "id,n\n,1\n,2\nA,4\n,5\n"
+
+
+def test_a_row_that_looks_like_a_total_is_kept(dg, store):
+    s = store({"d/1.json": ("2026-12-28T01:00:00Z", b'[{"id": "A", "n": 10}, {"id": "B", "n": 20}]'), "d/2.json": ("2026-12-29T01:00:00Z", b'[{"id": null, "n": 30}]')})
+    assert _all(dg, s, path="d/*")[0] == "id,n\nA,10\nB,20\n,30\n", "in one CSV file the last row would be the sum of those above it"
+
+
+def test_a_file_of_which_a_part_cannot_be_read_stops_the_pull(dg, store):
+    s = store({"d/1.jsonl": ("2026-12-28T01:00:00Z", b'{"id": "A"}\n{"id": \n')})
+    with pytest.raises(S.SourceError, match=r"d/1.jsonl: Some lines could not be parsed\. 1 line\(s\) were not valid JSON: lines 2"):
+        _all(dg, s, path="d/*")
+
+
+def test_files_with_columns_of_their_own_stay_small(dg, store):
+    s = store({f"d/{f}.csv": ("2026-12-28T01:00:00Z", ("id," + ",".join(f"c{f}_{i}" for i in range(200)) + "\n" + "".join(f"{f}-{n}" + ",1" * 200 + "\n" for n in range(20))).encode()) for f in range(20)})
+    body = B.read(bucket(every_file=True, path="d/*"), "secret", dg.settings, s.opened)[0]
+    assert len(body) < 1_300_000, "400 rows with 4,001 columns, most of which they do not have"
 
 
 def test_files_of_different_kinds(dg, store):
@@ -297,7 +317,7 @@ def test_a_real_store(dg, real, monkeypatch):
     assert read(c) == CSV and c._file == "daily/orders 1+ü.csv"
     assert read(real.of(path="daily/orders 1+ü.csv")) == CSV
     real.put("daily/orders 2.csv", b"order_id,amount\nO2,25\n")
-    assert read(real.of(path="daily/o*.csv", every_file=True, key=["order_id"])).count(b"O2,") == 1
+    assert read(real.of(path="daily/o*.csv", every_file=True, key=["order_id"])).count(b'"O2"') == 1
     for i in range(1005):
         real.put(f"many/{i}.csv", str(i).encode())
     c = real.of(path="many/*.csv")

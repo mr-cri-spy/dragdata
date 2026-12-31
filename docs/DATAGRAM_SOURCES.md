@@ -48,6 +48,7 @@ fit the path and joins their rows, those of the oldest file first:
   values there, so an order that was paid since is there once, as it is now. Without them, or where all of them are empty, every row is kept.
 - A column that only some files have is empty for the rows of the others. A file that has none of the columns stops the pull, and
   so does one without the columns that tell rows apart. An empty file is a day without rows.
+  A file with lines that cannot be read stops the pull too, so that no row goes missing unseen.
 - When a file is deleted from the bucket, its rows leave with the next pull.
 - All of them are read again each time: 400 files at most, which together have to stay within the limits of one file for
   size and rows, and within the 3 minutes of a pull.

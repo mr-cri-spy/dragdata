@@ -179,8 +179,10 @@ export function Reviews() {
         <p className="small muted">{num(duplicates)} possible duplicates, the most certain ones first. You can merge all that are nearly certain at once: <Link to={`/w/${ws}/ontology`}>Ontology</Link>, on their type, Finding duplicates.</p>
       )}
       <Async state={state}>
-        {({ items, more }) => {
-          if (!items.length && !skip) return <div className="panel"><Empty title={status === "open" ? "Nothing waiting for a decision" : "No review tasks yet"}><p>Possible duplicates and conflicting values show up here as files are processed.</p></Empty></div>;
+        {(got) => {
+          // While another kind is fetched, the cards of the one before are still here.
+          const more = got.more, items = got.items.filter((r) => kind === "all" || (kind === "approval" ? r.kind === "agent_proposal" || r.kind === "action_run" : r.kind === kind));
+          if (!items.length && !skip && !more && !state.loading) return <div className="panel"><Empty title={status === "open" ? "Nothing waiting for a decision" : "No review tasks yet"}><p>Possible duplicates and conflicting values show up here as files are processed.</p></Empty></div>;
           return (
             <div className="stack">
               {items.map((r) => (
@@ -202,6 +204,7 @@ export function Reviews() {
                   </div>
                 </section>
               ))}
+              {!items.length && !state.loading && <p className="small muted">Nothing on this page is for you to see.{more && " There is more after it."}</p>}
               {(more || skip > 0) && (
                 <div className="row">
                   <button className="btn" disabled={!skip || state.loading} onClick={() => { setSkip(Math.max(0, skip - PAGE)); scrollTo(0, 0); }}>Earlier</button>

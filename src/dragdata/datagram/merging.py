@@ -99,9 +99,20 @@ def start(conn: Connection, ws: str, tid: str, body: Many, user: dict) -> dict:
 def take_back(conn: Connection, ws: str, tid: str, run_id: str, user: dict) -> None:
     """Undo all of it, also while it is going on."""
     _all_of(conn, ws, tid, user)
-    if not conn.execute(T.merge_runs.update().where(M.id == run_id, M.workspace_id == ws, M.object_type_id == tid, M.status.in_(("merging", "merged", "stopped"))).values(
-            status="undoing", finished_at=None)).rowcount:
+    which = (M.id == run_id, M.workspace_id == ws, M.object_type_id == tid, M.status.in_(("merging", "merged", "stopped")))
+    counts = conn.execute(sa.select(M.counts).where(*which)).scalar() if T.hold(conn, T.merge_runs, *which) else None
+    if counts is None:
         raise ActionError("There is nothing to undo", 409)
+    # Undoing has tries of its own, also after merging stopped because it had none left.
+    conn.execute(T.merge_runs.update().where(M.id == run_id).values(status="undoing", finished_at=None, counts={**counts, "failed": 0}))
+
+
+def one_at_a_time(conn: Connection, ws: str, task_id: str) -> None:
+    """For a person who decides about a pair: waits until no step of a run merges records of its type, and none begins before this
+    transaction ends. So a run knows every pair that was kept apart. Read the question after this."""
+    o, pair = T.objects.c, conn.execute(sa.select(Q.payload[("object_ids", 0)].as_string()).where(Q.id == task_id, Q.workspace_id == ws, Q.kind == "duplicate")).scalar()
+    if tid := pair and conn.execute(sa.select(o.object_type_id).where(o.id == pair, o.workspace_id == ws)).scalar():
+        T.hold(conn, T.object_types, T.object_types.c.id == tid)
 
 
 # --------------------------------------------------------------------------- on the worker
@@ -165,13 +176,24 @@ def _parts(conn: Connection, ids: set[str], run_id: str | None = None) -> dict[s
     return out
 
 
+def _sources(conn: Connection, ids: Iterable[str]) -> dict[str, set[str]]:
+    """The files that each of these records is made of, told as in ``recompute_objects``."""
+    a, out = T.assertions.c, defaultdict[str, set[str]](set)
+    where = sa.func.coalesce(a.file_id, a.location["file"].as_string(), a.location["source_file"].as_string())
+    for oid, file in conn.execute(sa.select(a.object_id, where).where(a.object_id.in_(list(ids)), a.active.is_(True)).distinct()):
+        out[oid] |= {file} if file else set()
+    return out
+
+
 def _merge(conn: Connection, run: Any) -> tuple[dict, bool]:
     ws, tid, d, counts = run["workspace_id"], run["object_type_id"], run["definition"], run["counts"]
+    T.hold(conn, T.object_types, T.object_types.c.id == tid)  # see ``one_at_a_time``
     such, o = _such(ws, tid, d["at_least"], d["alike"]), T.objects.c
     rows = conn.execute(sa.select(Q.id, Q.payload[("object_ids", 0)].as_string(), Q.payload[("object_ids", 1)].as_string()).where(
         *such, Q.status == "open", Q.created_at <= run["created_at"], Q.id > counts.get("after", "")).order_by(Q.id).limit(AT_ONCE)).all()
     now = stands_for(conn, {i for _, *pair in rows for i in pair})
-    alive = {r.id: r for r in conn.execute(sa.select(o.id, o.source_count, o.created_at).where(o.id.in_(set(now.values())), o.status == "active"))}
+    alive = {r.id: r for r in conn.execute(sa.select(o.id, o.created_at).where(o.id.in_(set(now.values())), o.status == "active"))}
+    sources = _sources(conn, alive)  # those of a record grow with each merge
     parts, mine = _parts(conn, set(now.values())), _parts(conn, set(now.values()), run["id"])
     merged, left, changed = counts.get("merged", 0), counts.get("left", 0), set[str]()
     for task, a, b in rows:
@@ -185,14 +207,15 @@ def _merge(conn: Connection, run: Any) -> tuple[dict, bool]:
         merged += 1
         if x == y:  # through other pairs
             continue
-        stays, goes = sorted((alive[x], alive[y]), key=lambda r: (-r.source_count, T.aware(r.created_at), r.id))
+        stays, goes = sorted((alive[x], alive[y]), key=lambda r: (-len(sources[r.id]), T.aware(r.created_at), r.id))
         done = G.merge_objects(conn, ws, stays.id, goes.id, run["actor"], task, together=True)
         conn.execute(T.merge_run_pairs.insert().values(run_id=run["id"], merge_id=done["merge_id"]))
         now = {i: stays.id if at == goes.id else at for i, at in now.items()}
+        sources[stays.id] |= sources[goes.id]
         parts[stays.id] |= parts[goes.id]
         mine[stays.id] |= mine[goes.id]
         changed = changed - {goes.id} | {stays.id}
-    recompute_objects(conn, ws, changed, None, "merged with likely duplicates")
+    recompute_objects(conn, ws, changed, None, "merged with likely duplicates", recount=True)
     return {"merged": merged, "left": left, **({"after": rows[-1][0]} if rows else {})}, len(rows) == AT_ONCE
 
 
@@ -224,7 +247,7 @@ def _undo(conn: Connection, run: Any) -> tuple[dict, bool]:
         undone += 1
         touched |= {back["survivor"], back["restored"]}
         gone |= {back["restored"]} if back["gone"] else set()
-    recompute_objects(conn, ws, touched, None, "merge undone", gone or None)
+    recompute_objects(conn, ws, touched, None, "merge undone", gone or None, recount=True)
     more = len(rows) == AT_ONCE
     if not more:  # also the questions that were answered through other pairs
         conn.execute(T.review_tasks.update().where(Q.workspace_id == ws, Q.kind == "duplicate", Q.status == "approved", Q.resolution["together"].as_string() == run["id"],
