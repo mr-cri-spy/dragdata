@@ -51,7 +51,8 @@ fit the path and joins their rows, those of the oldest file first:
   A file with lines that cannot be read stops the pull too, so that no row goes missing unseen.
 - When a file is deleted from the bucket, its rows leave with the next pull.
 - All of them are read again each time: 400 files at most, which together have to stay within the limits of one file for
-  size and rows, and within the 3 minutes of a pull.
+  size and rows, and within the 3 minutes of a pull. Files whose columns differ so much that the table would be very wide
+  are refused.
 
 ## Rows from a web API
 

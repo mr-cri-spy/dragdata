@@ -29,6 +29,7 @@ from .webhooks import check_url
 
 MAX_LISTS = 20  # of a thousand names each
 MAX_FILES = 400  # read together: a year of days, and some
+WIDE = 100       # columns that each of the most rows allowed can have. More columns are fine for fewer rows
 _FORMATS = ("csv", "json", "jsonl", "xlsx", "xls", "parquet")
 _HOST = re.compile(r"^s3[.-]([a-z]{2,}-[a-z0-9-]*[0-9])\.")  # s3.ap-south-1.amazonaws.com, s3.us-west-004.backblazeb2.com
 
@@ -198,6 +199,8 @@ def _together(c: S.Bucket, settings: Settings, files: Iterable[tuple[str, bytes,
             rows[key if any(key) else len(rows)] = row
         if len(rows) > settings.max_rows_per_file:
             raise S.SourceError(f"The files have more than {settings.max_rows_per_file:,} rows together")
+        if len(rows) * len(names) > settings.max_rows_per_file * WIDE:  # every row gets every column when the table is loaded
+            raise S.SourceError(f"{len(rows):,} rows with {len(names):,} different columns are too many together. Do all of these files hold the same table?")
     if not names:
         raise S.SourceError("The files hold no table")
     out = bytearray()

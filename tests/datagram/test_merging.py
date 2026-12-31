@@ -236,6 +236,19 @@ def test_the_one_with_more_sources_stays_also_after_others_joined_it(bare):
         assert dict(conn.execute(sa.select(T.objects.c.key_value, T.objects.c.source_count).where(T.objects.c.key_value.in_(("a1", "b1", "a2")))).all()) == {"a1": 3, "b1": 3, "a2": 4}
 
 
+def test_a_file_about_a_time_that_is_over_still_counts(bare):
+    """Its row still names the record, so whoever decides which record stays counts as the record itself does."""
+    w = bare
+    for year in ("2020", "2021"):
+        text = f"outlet_id,city,effective_from,effective_to\nA1,Goa {year},{year}-01-01,{year}-12-31\n"
+        w.dg.upload(w.ws, [(f"old_{year}.csv", text.encode())])
+    with w.dg.rt.engine.begin() as conn:
+        a1 = conn.execute(sa.select(T.objects.c.id).where(T.objects.c.object_type_id == w.outlet, T.objects.c.key_value == "a1")).scalar_one()
+        merging.recompute_objects(conn, w.ws, {a1}, None, "a test", recount=True)
+        told = conn.execute(sa.select(T.objects.c.source_count).where(T.objects.c.id == a1)).scalar_one()
+        assert len(merging._sources(conn, [a1])[a1]) == told == 3
+
+
 def test_nobody_keeps_apart_what_is_one_already(bare):
     w = bare
     _pair(w, "A1", "A2"), _pair(w, "A2", "A3")

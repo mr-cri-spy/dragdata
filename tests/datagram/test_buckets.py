@@ -208,6 +208,8 @@ def test_files_with_columns_of_their_own_stay_small(dg, store):
     s = store({f"d/{f}.csv": ("2026-12-28T01:00:00Z", ("id," + ",".join(f"c{f}_{i}" for i in range(200)) + "\n" + "".join(f"{f}-{n}" + ",1" * 200 + "\n" for n in range(20))).encode()) for f in range(20)})
     body = B.read(bucket(every_file=True, path="d/*"), "secret", dg.settings, s.opened)[0]
     assert len(body) < 1_300_000, "400 rows with 4,001 columns, most of which they do not have"
+    with pytest.raises(S.SourceError, match=r"[0-9]+ rows with [0-9,]+ different columns are too many together"):
+        B.read(bucket(every_file=True, path="d/*"), "secret", replace(dg.settings, max_rows_per_file=1_000), s.opened)
 
 
 def test_files_of_different_kinds(dg, store):
