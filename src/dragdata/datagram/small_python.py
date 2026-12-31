@@ -114,6 +114,7 @@ class _Run:
     world: World | None = None
     most: int = STEPS
     whole: bool = False  # it works on whole tables
+    seen: Callable[[int, Any], None] | None = None  # hears of each value that gets a name, with its line, while an owner tries the function
 
     @property
     def longest(self) -> int:
@@ -166,14 +167,16 @@ class Function:
     def use(self) -> str:
         return f"{self.name}({', '.join(n for n, _, _ in self.inputs)})"
 
-    def call(self, values: list[Any], today: date, meter: Meter | None = None, others: Mapping[str, Function] | None = None) -> Any:
+    def call(self, values: list[Any], today: date, meter: Meter | None = None, others: Mapping[str, Function] | None = None,
+             seen: Callable[[int, Any], None] | None = None) -> Any:
         """The answer, or None when a value it needs is blank. Raises ``CodeError`` when the code cannot go on.
-        ``others`` are the functions that it was read with."""
-        return self._call(_Run({}, today, others=others or {}), values, meter)
+        ``others`` are the functions that it was read with, and ``seen`` hears of each value that gets a name."""
+        return self._call(_Run({}, today, others=others or {}, seen=seen), values, meter)
 
-    def call_on(self, world: World, values: list[Any], today: date, others: Mapping[str, Function], meter: Meter | None = None) -> Any:
+    def call_on(self, world: World, values: list[Any], today: date, others: Mapping[str, Function], meter: Meter | None = None,
+                seen: Callable[[int, Any], None] | None = None) -> Any:
         """``call`` for a function that works on records. What it wants to change is then in ``world``."""
-        return self._call(_Run({}, today, STEPS_ON_RECORDS, others, world, STEPS_ON_RECORDS), values, meter)
+        return self._call(_Run({}, today, STEPS_ON_RECORDS, others, world, STEPS_ON_RECORDS, seen=seen), values, meter)
 
     def call_on_tables(self, tables: list[list[Row]], today: date, others: Mapping[str, Function]) -> list[NewRow]:
         """The rows it makes of these tables, which are in the order of its inputs."""
@@ -214,7 +217,7 @@ class Function:
                 raise CodeError(f"A text can have {MAX_TEXT:,} characters here")
         # A list is copied, so that the code can add to its own without changing it for the next one.
         mine = _Run({n: list(v) if isinstance(v, list | tuple) else v for (n, _, _), v in zip(self.inputs, values)},
-                    run.today, run.left, run.others, run.world, run.most, run.whole)
+                    run.today, run.left, run.others, run.world, run.most, run.whole, run.seen)
         try:
             mine.spend(sum(len(v) for v in values if isinstance(v, list | tuple)))
             out = self.body(mine)
@@ -489,10 +492,13 @@ def _other(run: _Run, name: str, values: list[Any]) -> Any:
                 raise CodeError(f"{n} of {name} is a {kind}, and got {_a(wrong)} in it")
         elif _kind(v) != kind:
             raise CodeError(f"{n} of {name} is a {kind}, and got {_a(v)}")
+    seen, run.seen = run.seen, None  # its lines are not those of the one that is tried
     try:
         return f.work(run, values)
     except CodeError as exc:
         raise CodeError(f"{name} stopped. {exc}") from exc
+    finally:
+        run.seen = seen
 
 
 def _to_whole(how: str) -> Callable:
@@ -670,11 +676,14 @@ class _Reader:
         if len(n.targets) != 1:
             raise self.no(n, "Give one name at a time a value")
         work, w = self.value(n.value), _weight(n)
-        put = self.target(n.targets[0])
+        put, named = self.target(n.targets[0]), isinstance(n.targets[0], ast.Name)
 
         def run(r: _Run) -> None:
             r.spend(w)
-            put(r, work(r))
+            v = work(r)
+            put(r, v)
+            if named and r.seen:
+                r.seen(n.lineno, v)
         return run
 
     def line_AugAssign(self, n: ast.AugAssign) -> Work:
@@ -687,7 +696,9 @@ class _Reader:
 
         def run(r: _Run) -> None:
             r.spend(w)
-            r.names[name] = r.weigh(_calc(op, _read(r, name), work(r), r.longest))
+            r.names[name] = v = r.weigh(_calc(op, _read(r, name), work(r), r.longest))
+            if r.seen:
+                r.seen(n.lineno, v)
         return run
 
     def line_If(self, n: ast.If) -> Work:

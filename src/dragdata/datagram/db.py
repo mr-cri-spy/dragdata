@@ -20,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 46
+SCHEMA_VERSION = 47
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -719,6 +719,12 @@ code_functions = sa.Table(
     sa.Column("created_by", sa.String(320)),
     _ts("created_at"),
     sa.UniqueConstraint("workspace_id", "name", "version", name="uq_code_function_version"))
+
+# The steps that a version of a function was put together from, for one that was not written as code. See by_steps.py.
+function_steps = sa.Table(
+    "function_steps", metadata,
+    sa.Column("function_id", sa.String(40), sa.ForeignKey("code_functions.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("definition", sa.JSON, nullable=False))
 
 outside_systems = sa.Table(  # what a function in code can ask, see ``outside``
     "outside_systems", metadata, _id(), _ws(),

@@ -4,10 +4,11 @@ A formula calls one by its name, ``late_fee(amount, days_late)``, so it works wh
 type, in metrics and rules, inside an action, and in the steps and checks of a table. The code is a small part of Python that ``small_python`` runs itself.
 
 A function is saved with examples of what it must give, and is not saved while one of them comes out different. Every
-version is kept. While something uses a function, what goes in and what comes out stay of the same kind.
+version is kept. An owner can also put one together from steps, which ``by_steps`` turns into this code. While something uses a function, what goes in and what comes out stay of the same kind.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -16,17 +17,19 @@ from decimal import Decimal, localcontext
 from typing import Any
 
 import sqlalchemy as sa
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import linked as L
 from . import small_python as P
 from .actions import ActionError, Scalar, _Strict
+from .by_steps import Steps
 
-C = T.code_functions
+C, S = T.code_functions, T.function_steps
 MAX_FUNCTIONS, MAX_EXAMPLES, KEPT = 50, 20, 20
 MAX_GIVEN = 100  # values in one list of an example
+LINE = re.compile(r"Line (\d+): ")
 _BY_AN_OWNER = "Written in code by an owner"
 _DATED = "uses today(), which would make old rows out of date. Use it in a formula of the object type instead"
 
@@ -53,8 +56,21 @@ class Example(_Strict):
     today: date | None = None  # for a function that uses today(): the day on which this holds
 
 
-class CodeBody(_Strict):
-    code: str = Field(min_length=1, max_length=P.MAX_CODE)
+class _Written(_Strict):
+    """As code, or as the steps that it is made from."""
+    code: str = Field(default="", max_length=P.MAX_CODE)
+    steps: Steps | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> _Written:
+        if self.steps:
+            self.code = self.steps.code()  # whatever was sent with them, so the two never differ
+        if not self.code:
+            raise ValueError("Write the function, or give its steps")
+        return self
+
+
+class CodeBody(_Written):
     examples: list[Example] = Field(default_factory=list, max_length=MAX_EXAMPLES)
     replaces: int = Field(default=0, ge=0)  # the version that was open, or 0 for a new one
 
@@ -63,8 +79,7 @@ class CodeBody(_Strict):
         return P.parsed(self.code).name
 
 
-class TryBody(_Strict):
-    code: str = Field(min_length=1, max_length=P.MAX_CODE)
+class TryBody(_Written):
     examples: list[Example] = Field(default_factory=list, max_length=MAX_EXAMPLES)
 
 
@@ -178,15 +193,15 @@ def _called(f: P.Function, meter: P.Meter, others: dict[str, P.Function]) -> Cal
 def listed(conn: Connection, ws: str) -> list[dict]:
     out = []
     kept: dict[str, list[dict]] = {}
-    for r in conn.execute(sa.select(C.c.name, C.c.version, C.c.code, C.c.created_by, C.c.created_at, C.c.deleted).where(
-            C.c.workspace_id == ws).order_by(C.c.version.desc())):
-        kept.setdefault(r.name, []).append({"version": r.version, "code": r.code, "by": r.created_by, "at": r.created_at, "deleted": r.deleted})
+    for r in conn.execute(sa.select(C.c.name, C.c.version, C.c.code, C.c.created_by, C.c.created_at, C.c.deleted, S.c.definition).select_from(
+            C.outerjoin(S)).where(C.c.workspace_id == ws).order_by(C.c.version.desc())):
+        kept.setdefault(r.name, []).append({"version": r.version, "code": r.code, "steps": r.definition, "by": r.created_by, "at": r.created_at, "deleted": r.deleted})
     rows = _current(conn, ws)
     others, uses = _ready(rows), _uses(conn, ws)
     t = T.object_types.c
     types = {r.name.casefold(): r.id for r in conn.execute(sa.select(t.id, t.name).where(t.workspace_id == ws, t.status != "rejected"))}
     for r in rows:
-        item = {"name": r.name, "version": r.version, "code": r.code, "examples": r.examples, "by": r.created_by, "at": r.created_at,
+        item = {"name": r.name, "version": r.version, "code": r.code, "steps": kept[r.name][0]["steps"], "examples": r.examples, "by": r.created_by, "at": r.created_at,
                 "used_by": _of(uses, r.name), "earlier": [v for v in kept[r.name][1:] if not v["deleted"]][:KEPT], "problem": None}
         try:
             f = P.read(r.code, others)
@@ -245,9 +260,23 @@ def now(conn: Connection, ws: str, name: str) -> dict | None:
 def attempt(conn: Connection, ws: str, body: TryBody | CodeBody) -> dict:
     """What the function gives for each example, and whether that is what was said. No object is read, and nothing is saved."""
     others = _ready(_current(conn, ws))
-    if problem := _strange(conn, ws, P.read(body.code, others)):
-        raise ActionError(problem)
-    return _attempt(body.code, body.examples, others)
+    with by_step(body.steps):
+        if problem := _strange(conn, ws, P.read(body.code, others)):
+            raise ActionError(problem)
+        return {**_attempt(body.code, body.examples, others), "code": body.code}
+
+
+@contextmanager
+def by_step(steps: Steps | None) -> Iterator[None]:
+    """What went wrong on a line of the code is said of the step that the line comes from, as nobody wrote that line."""
+    try:
+        yield
+    except ActionError as exc:
+        found = LINE.match(str(exc))
+        if steps is None or not found:
+            raise
+        at = steps.step_at(int(found[1]))
+        raise ActionError((f"Step {at}: " if at and at[0].isdigit() else f"{at.capitalize()}: " if at else "") + str(exc)[found.end():], exc.status) from exc
 
 
 def _strange(conn: Connection, ws: str, f: P.Function) -> str | None:
@@ -443,6 +472,11 @@ def _lock(conn: Connection, ws: str, how: str = "") -> None:
 
 
 def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
+    with by_step(body.steps):
+        return _save(conn, ws, body, user)
+
+
+def _save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
     from .formulas import FUNCTIONS, RESERVED
     _lock(conn, ws)
     rows = _current(conn, ws)
@@ -484,7 +518,7 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
             raise ActionError(f"{name} calls {f.name}, and would no longer give what its examples say. {wrong}", 409)
     from .formulas import troubles
     before = troubles(conn, ws) if old and f.on_records else {}
-    version = _add(conn, ws, f.name, body.code, [e.model_dump(mode="json") for e in body.examples], user)
+    version = _add(conn, ws, f.name, body.code, [e.model_dump(mode="json") for e in body.examples], user, steps=body.steps)
     if old and f.on_records and (new := {k: why for k, why in troubles(conn, ws).items() if k not in before}):
         raise ActionError("{} uses it and would stop working: {}".format(*min(new.items())), 409)
     if old and old.code != body.code:
@@ -508,10 +542,13 @@ def _shape(code: str) -> tuple | None:
     return tuple(kind for _, kind, _ in f.inputs), f.gives
 
 
-def _add(conn: Connection, ws: str, name: str, code: str, examples: list, user: dict, deleted: bool = False) -> int:
+def _add(conn: Connection, ws: str, name: str, code: str, examples: list, user: dict, deleted: bool = False, steps: Steps | None = None) -> int:
     last = conn.execute(sa.select(sa.func.max(C.c.version)).where(C.c.workspace_id == ws, C.c.name == name)).scalar() or 0
-    conn.execute(C.insert().values(id=T.new_id("fn"), workspace_id=ws, name=name, version=last + 1, code=code, examples=examples,
+    fid = T.new_id("fn")
+    conn.execute(C.insert().values(id=fid, workspace_id=ws, name=name, version=last + 1, code=code, examples=examples,
                                    deleted=deleted, created_by=user["email"], created_at=T.now()))
+    if steps:
+        conn.execute(S.insert().values(function_id=fid, definition=steps.model_dump(mode="json", exclude_defaults=True)))
     return last + 1
 
 

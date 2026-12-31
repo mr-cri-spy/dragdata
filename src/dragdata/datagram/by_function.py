@@ -353,6 +353,7 @@ def touches(conn: Connection, ws: str, names: set[str], type_id: str) -> list[st
     have, before = {p["name"] for p in t["properties"]}, current_names(t["properties"])
     used = {before.get(p, p) for n in names if n in ready for word, props, _ in ready[n].names
             if not word or word.casefold() == t["name"].casefold() for p in props}
+    used |= {before.get(p, p) for n in names if n in ready for p in ready[n].words}  # customer["Credit limit"]
     return sorted(used & have)
 
 
@@ -489,13 +490,18 @@ def _reaches_more(again: World, world: World) -> bool:
     return not (again.rows.keys() <= world.rows.keys() and again.followed <= world.followed)
 
 
-def _run(conn: Connection, ws: str, d: ActionDefinition, e: CodeEdit, obj: Any, given: dict, said: dict[str, bytes] | None = None) -> tuple[World, list[dict]]:
-    world = _work(conn, ws, d, _own(e), e.function, P.CHANGES, obj, given, said)[0]
+def planned(world: World) -> list[dict]:
+    """The changes that a function asked for, unless a link has no room for one."""
     if not world.cut:  # a link that is removed can make room for another one, which shows when they are made
         for lt, *ends in world.joined:
-            if why := link_limits.problem(conn, ws, lt, *(None if i in world.made else i for i in ends)):
+            if why := link_limits.problem(world.conn, world.ws, lt, *(None if i in world.made else i for i in ends)):
                 raise LinkedError(why, 409)
-    return world, world.plan()
+    return world.plan()
+
+
+def _run(conn: Connection, ws: str, d: ActionDefinition, e: CodeEdit, obj: Any, given: dict, said: dict[str, bytes] | None = None) -> tuple[World, list[dict]]:
+    world = _work(conn, ws, d, _own(e), e.function, P.CHANGES, obj, given, said)[0]
+    return world, planned(world)
 
 
 def value(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, given: LU.Given, lock: bool = True) -> tuple[Any, list[tuple[str, str]], set[str | None]]:

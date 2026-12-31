@@ -25,6 +25,8 @@ and automatic requests, over linked records as in `total(Invoice, late_fee(amoun
 [inside an action](DATAGRAM_ACTIONS.md#values-from-a-formula). Agents see its name and what it is for. The rates above
 are made up.
 
+An owner who does not write code [puts the same kind of function together from steps](#a-function-from-steps-without-code).
+
 ## A list from linked records
 
 An input can be a list: `amounts: list[number]`. A formula fills it with a value of each linked record, which is how a
@@ -263,6 +265,29 @@ under Administration, and it needs a key there or on the server. The setting for
 
 It was tested with a stand-in for the model, not yet with a real key. How often the answers are right was not measured.
 
+## A function from steps, without code
+
+"New function without code" on the same page opens a form. Say what goes in, add the steps, and say what comes out:
+
+| | Steps |
+|---|---|
+| Read | Find records (of a type, linked to a record, or some of an earlier list), count or add up a list, use another function, ask another system, ask a model |
+| Work out | Calculate, write a text with values in it, choose a value by conditions |
+| Go through | Steps for each of a list, steps only when a condition holds, and otherwise others |
+| Change | Change, create, link, unlink or delete a record |
+
+- **Each step gets a name**, and the later ones choose from the names before them and from the properties of those records. A name
+  that is changed is changed everywhere.
+- **Try it** runs the function before it is saved, with a record and values that you fill in. Below every step stands what it gave,
+  and at the end the answer or the list of changes. Nothing is changed. A step that asks a model or another system does ask it.
+- **It is the same function.** The steps are turned into the code on this page, which the form shows, so versions, examples, limits,
+  hidden properties and everything that can call it work alike. The form also opens an earlier version. An error names the step.
+- **It can go on as code**, with "Go on in code". Code does not turn back into steps, but the last version with steps can be put back.
+- A blank meets no condition except "is blank" and "is not", and a calculation with a blank is blank, unless "0 if blank" is ticked.
+- One function has up to 40 steps, three deep inside each other. The text that they make has to fit in the 4,000 characters of any function.
+
+The model answers one question in a fixed form. It cannot look up records or choose the next step itself, as it can in Foundry's AIP Logic.
+
 ## In the steps and checks of a table
 
 A [cleaning step](DATAGRAM_SOURCES.md#cleaning-the-rows-on-the-way-in), a step of a [combined table](DATAGRAM_COMBINED_TABLES.md)
@@ -337,6 +362,6 @@ never shown or handed to the code. But the values do leave DataGram: whoever may
 
 ## What it cannot do
 
-Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Use a library, or merge records. Foundry's functions can do these.
+Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Use a library, merge records, or let a model decide which records to read or which step comes next. Foundry can do these.
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.
