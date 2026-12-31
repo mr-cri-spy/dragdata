@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import date
 from typing import Annotated, Any, Literal
 
@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator
 
 from . import actions as AX
+from . import ask_model
 from . import automations as AU
 from . import cashflow_feed as F
 from . import checked as CQ
@@ -33,6 +34,7 @@ from . import many as MA
 from . import measures as M
 from . import note_emails as NE
 from . import notices as NT
+from . import outside
 from . import proposals as P
 from . import question_rounds as QR
 from . import source_reading as R
@@ -140,10 +142,10 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         return user_from_request(rt.engine, request)
 
     @contextmanager
-    def change() -> Iterator[sa.Connection]:
-        """One transaction: a refused action leaves nothing behind."""
+    def change(asks: dict | None = None) -> Iterator[sa.Connection]:
+        """One transaction: a refused action leaves nothing behind. ``asks`` is who runs or tries an action, whose function may ask a model."""
         try:
-            with rt.engine.begin() as conn:
+            with ask_model.noted(rt.engine, asks["id"]) if asks else nullcontext(), rt.engine.begin() as conn:
                 yield conn
         except AX.ActionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
@@ -216,7 +218,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     @router.post("/workspaces/{ws}/action-types/{name}/runs")
     def submit(ws: str, name: str, body: RunBody, user: dict = Depends(current_user)) -> dict:
-        with change() as conn:
+        with change(asks=user) as conn:
             role = require_role(conn, ws, user, "editor")
             run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=user["email"], user=user,
                             role=role, view=View.load(conn, ws, role, user["id"]), note=body.note, idempotency_key=body.idempotency_key,
@@ -236,7 +238,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/action-types/{name}/worked-out")
     def worked_out(ws: str, name: str, body: LookBeforeBody, user: dict = Depends(current_user)) -> dict:
         """What the saved queries of the action find for these inputs, and why it would be refused, if so. Changes nothing."""
-        with change() as conn:
+        with change(asks=user) as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             return jsonable(LU.shown(conn, ws, name, body.object_id, body.parameters, view, asks(conn, ws, user)))
 
@@ -376,7 +378,8 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/dashboards")
     def dashboards(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         with reading(ws, user, draft) as conn:
-            return {"items": DB.listed(conn, ws, _rows(conn, ws, user, require_role(conn, ws, user, "viewer"), draft))}
+            role = require_role(conn, ws, user, "viewer")
+            return {"items": DB.listed(conn, ws, View.load(conn, ws, role, user["id"]), user["id"], role, _rows(conn, ws, user, role, draft))}
 
     @router.get("/workspaces/{ws}/dashboards/{board}")
     def dashboard(ws: str, board: str, on: date | None = None, only: str = Query("[]", max_length=4000),
@@ -394,30 +397,45 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             view, rows = View.load(conn, ws, role, user["id"]), _rows(conn, ws, user, role, draft)
             return jsonable(DB.show(conn, ws, board, view, chosen, on, page, records, rows))
 
-    def _keep(ws: str, board: str | None, body: DB.DashboardBody, user: dict, draft: str | None) -> dict:
+    def _keep(ws: str, board: str | None, body: DB.DashboardBody, user: dict, draft: str | None, folder: str | None = None) -> dict:
+        """``folder`` is where it goes: an empty one is none, and None leaves it where it is."""
         if draft:
+            if folder is not None:
+                raise HTTPException(409, "A draft makes a dashboard outside the folders, and does not move one. Move it when the draft is done")
             return P.ask(rt.engine, ws, user, "save_dashboard", body, board or "", draft=draft)
         with change() as conn:
-            role = require_role(conn, ws, user, "editor")
-            board = DB.save(conn, ws, board, body, View.load(conn, ws, role, user["id"]), user, role == "owner")
+            role = require_role(conn, ws, user, "viewer")  # the team of a folder may more there
+            view = View.load(conn, ws, role, user["id"])
+            if board and folder is not None:  # with what is in it, or not at all
+                try:
+                    name, touched = DB.move(conn, ws, board, folder or None, view, user["id"], role)
+                except PermissionError as exc:
+                    raise HTTPException(403, str(exc)) from exc
+                except LookupError as exc:
+                    raise HTTPException(404, str(exc)) from exc
+                audit(conn, ws, user, "dashboard.moved", board, {"name": name, "folder_id": folder or None, "labels": sorted(touched)})
+            board = DB.save(conn, ws, board, body, view, user, role, None if board else folder or None)
             audit(conn, ws, user, "dashboard.saved", board, {"name": body.name})
         return {"id": board}
 
     @router.post("/workspaces/{ws}/dashboards")
-    def new_dashboard(ws: str, body: DB.DashboardBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
-        return _keep(ws, None, body, user, draft)
+    def new_dashboard(ws: str, body: DB.DashboardBody, folder_id: str | None = Query(None, max_length=40),
+                      user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return _keep(ws, None, body, user, draft, folder_id)
 
     @router.put("/workspaces/{ws}/dashboards/{board}")
-    def save_dashboard(ws: str, board: str, body: DB.DashboardBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
-        return _keep(ws, board, body, user, draft)
+    def save_dashboard(ws: str, board: str, body: DB.DashboardBody, folder_id: str | None = Query(None, max_length=40),
+                       user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """``folder_id`` also moves it, and an empty one takes it out of its folder."""
+        return _keep(ws, board, body, user, draft, folder_id)
 
     @router.delete("/workspaces/{ws}/dashboards/{board}")
     def delete_dashboard(ws: str, board: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         if draft:
             return P.ask(rt.engine, ws, user, "delete_dashboard", P.Named(name=_named(ws, user, T.dashboards, board, draft)), board, draft=draft)
         with change() as conn:
-            role = require_role(conn, ws, user, "editor")
-            audit(conn, ws, user, "dashboard.deleted", board, {"name": DB.delete(conn, ws, board, role == "owner")})
+            role = require_role(conn, ws, user, "viewer")
+            audit(conn, ws, user, "dashboard.deleted", board, {"name": DB.delete(conn, ws, board, View.load(conn, ws, role, user["id"]), user["id"], role)})
         return {"ok": True}
 
     # ---------------------------------------------------------------- explore
@@ -515,9 +533,9 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/functions/{name}/ask")
     def ask_function(ws: str, name: str, body: ASK.AskBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """What a function answers for these inputs, read as the person who asks. It changes nothing."""
-        with DR.reading(rt.engine, ws, user, draft) if draft else one_moment() as conn:
+        with ask_model.noted(rt.engine, user["id"]), DR.reading(rt.engine, ws, user, draft) if draft else one_moment() as conn:
             role = require_role(conn, ws, user, "viewer")
-            return ASK.ask(conn, ws, name, body.inputs, View.load(conn, ws, role, user["id"]))
+            return ASK.ask(conn, ws, name, body.inputs, View.load(conn, ws, role, user["id"]), models=True)
 
     @router.put("/workspaces/{ws}/functions")
     def save_function(ws: str, body: CF.CodeBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
@@ -610,14 +628,14 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/explore/actions/{name}/plan")
     def plan_many(ws: str, name: str, body: MA.Many, user: dict = Depends(current_user)) -> dict:
         """What the action would change on each object found, and which it would leave out. It changes nothing."""
-        with change() as conn:
+        with change(asks=user) as conn:
             role = require_role(conn, ws, user, "editor")
             return jsonable(MA.plan(conn, ws, name, body, View.load(conn, ws, role, user["id"]), user, role))
 
     @router.post("/workspaces/{ws}/explore/actions/{name}/runs")
     def run_many(ws: str, name: str, body: MA.RunMany, user: dict = Depends(current_user)) -> dict:
         """Run the action on all of them, or ask for approval of all of them."""
-        with change() as conn:
+        with change(asks=user) as conn:
             role = require_role(conn, ws, user, "editor")
             out = MA.run(conn, ws, name, body, View.load(conn, ws, role, user["id"]), user, role)
             if not out["repeated"]:
@@ -737,6 +755,41 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             AU.delete(conn, ws, aid)
             audit(conn, ws, user, "automation.deleted", aid, {})
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- systems that a function asks (owners only)
+    @router.get("/workspaces/{ws}/outside-systems")
+    def outside_systems(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            return {"items": jsonable(outside.listed(conn, ws))}
+
+    @router.put("/workspaces/{ws}/outside-systems")
+    def save_outside_system(ws: str, body: outside.SaveBody, user: dict = Depends(current_user)) -> dict:
+        """What a function can ask by its name. The key is never returned."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = outside.save(conn, ws, body, user)
+            audit(conn, ws, user, "outside_system.saved", name, {"host": outside.host(body), "for_programs": body.for_programs})
+        return {"name": name}
+
+    @router.post("/workspaces/{ws}/outside-systems/try")
+    def try_outside_system(ws: str, body: outside.TryBody, user: dict = Depends(current_user)) -> dict:
+        """Ask it once with these values. Nothing is saved."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            ask = outside.attempt(conn, ws, body)
+        try:
+            return ask()
+        except AX.ActionError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+    @router.delete("/workspaces/{ws}/outside-systems/{name}")
+    def delete_outside_system(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            outside.delete(conn, ws, name)
+            audit(conn, ws, user, "outside_system.deleted", name, {})
         return {"ok": True}
 
     # ---------------------------------------------------------------- webhooks (owners only)

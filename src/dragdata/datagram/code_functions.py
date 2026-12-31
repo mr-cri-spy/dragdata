@@ -94,7 +94,7 @@ def for_a_record(conn: Connection, ws: str) -> list[dict]:
     out = []
     for f in ready(conn, ws).values():
         kinds = {k for _, k, _ in f.inputs if k.endswith(P.RECORD)}
-        if f.on_records and f.gives in P.KINDS.values() and len(kinds) < 2:
+        if f.on_records and not f.elsewhere and f.gives in P.KINDS.values() and len(kinds) < 2:
             use = f"{f.name}({', '.join('this' if k.endswith(P.RECORD) else n for n, k, _ in f.inputs)})"
             out.append({"use": use, "what": f.about or _BY_AN_OWNER, "type": min(kinds).removesuffix(P.RECORD) if kinds else None})
     return out
@@ -201,7 +201,7 @@ def listed(conn: Connection, ws: str) -> list[dict]:
 
 
 def _described(f: P.Function) -> dict:
-    return {"use": f.use, "about": f.about, "gives": f.gives, "on_records": f.on_records, "inputs": [
+    return {"use": f.use, "about": f.about, "gives": f.gives, "on_records": f.on_records, "asks": sorted({n for n, _, _ in f.asks}), "asks_model": f.model, "inputs": [
         {"name": n, "kind": k, "blank": b or n in f.gaps} for n, k, b in f.inputs]}
 
 
@@ -261,7 +261,7 @@ def _strange(conn: Connection, ws: str, f: P.Function) -> str | None:
 def _attempt(code: str, examples: list[Example], others: dict[str, P.Function]) -> dict:
     f = P.read(code, others)
     if f.on_records and examples:
-        raise ActionError(f"{f.name} works on records, and an example holds none. {'The form of its action shows what it would change' if f.gives == P.CHANGES else 'Ask it about a record instead'}")
+        raise ActionError(f"{f.name} {f'asks {f.elsewhere}, so what it gives is not always the same' if f.elsewhere else 'works on records, and an example holds none'}. {'The form of its action shows what it would change' if f.gives == P.CHANGES else 'Ask it instead' if f.elsewhere else 'Ask it about a record instead'}")
     out = []
     for n, e in enumerate(examples, 1):
         if len(e.given) != len(f.inputs):
@@ -311,12 +311,27 @@ def _uses(conn: Connection, ws: str) -> list[tuple[str, set[str]]]:
     m = T.measures.c
     out += [(r.title, {k.get("function") for k in r.definition.get("conditions", ())}) for r in conn.execute(
         sa.select(m.title, m.definition).where(m.workspace_id == ws).order_by(m.title))]
+    out += [(f"{who} (finding duplicates)", {d["judge"]["function"]}) for who, _, d in _judges(conn, ws)]
     for r in _current(conn, ws):
         try:
             out.append((f"{r.name} (function)", {called for called, _, _ in P.parsed(r.code).calls}))
         except P.CodeError:
             continue
     return out
+
+
+def _lists_for(conn: Connection, ws: str, name: str) -> list[str]:
+    """The metrics and rules that are about the records that a function lists."""
+    m = T.measures.c
+    return [r.title for r in conn.execute(sa.select(m.title, m.definition).where(m.workspace_id == ws).order_by(m.title))
+            if any(k.get("function") == name for k in r.definition.get("conditions", ()))]
+
+
+def _judges(conn: Connection, ws: str) -> list[tuple[str, str, dict]]:
+    """The types whose duplicates a function judges, see ``matching``: the name of each, its row there and what the owners said."""
+    s, t = T.matching.c, T.object_types.c
+    return [(r.name, r.id, r.definition) for r in conn.execute(sa.select(t.name, s.id, s.definition).join(
+        T.object_types, t.id == s.object_type_id).where(s.workspace_id == ws).order_by(t.name)) if r.definition.get("judge")]
 
 
 def _filled(conn: Connection, ws: str, name: str) -> list[tuple[str, set[str]]]:
@@ -331,6 +346,7 @@ def _filled(conn: Connection, ws: str, name: str) -> list[tuple[str, set[str]]]:
                 for t in r.definition["tiles"] if t.get("function") == name]
     for r in conn.execute(sa.select(m.title, m.definition).where(m.workspace_id == ws).order_by(m.title)):
         out += [(r.title, {*c.get("inputs", ())}) for c in r.definition.get("conditions", ()) if c.get("function") == name]
+    out += [(f"{who} (finding duplicates)", {*j["first"], *j["second"]}) for who, _, d in _judges(conn, ws) if (j := d["judge"])["function"] == name]
     return out
 
 
@@ -386,6 +402,9 @@ def _make_again(conn: Connection, ws: str, names: set[str]) -> None:
     for sid in [x for _, called, x in _tables(conn, ws) if x and called & names]:
         conn.execute(s.update().where(s.c.id == sid, s.c.every == "change").values(next_run_at=T.now()))
         read_whole(conn, sid)
+    for _, row_id, d in _judges(conn, ws):  # and pairs that it judged are judged again
+        if d["judge"]["function"] in names:
+            conn.execute(T.matching.update().where(T.matching.c.id == row_id).values(look_at=T.now(), updated_at=T.now()))
 
 
 # --------------------------------------------------------------------------- saving
@@ -452,10 +471,14 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
         raise ActionError(f"{lost[0]} fills in the inputs of {f.name} by their names, and {lost[1]}. Keep that input as it is, or change {lost[0]} first", 409)
     if old and f.on_records and f.name in others and not others[f.name].on_records and (used := users(conn, ws, f.name)):
         raise ActionError(f"{used[0]} uses {f.name}, so it cannot begin to read or change records. Make another function for that", 409)
+    if f.elsewhere and (used := _lists_for(conn, ws, f.name)):
+        raise ActionError(f"{used[0]} is about what {f.name} lists, so it cannot begin to ask {f.elsewhere}. Make another function for that", 409)
     others[f.name] = f
     follow = {name for name, other in others.items() if name != f.name and f.name in P.behind(other, others)}
-    if old and dated(f, others) and (rows_of := next((who for who, called, _ in _tables(conn, ws) if called & {f.name, *follow}), None)):
-        raise ActionError(f"{rows_of} uses {f.name}, where the same row has to give the same on every day. So it cannot use today()", 409)
+    if old and dated(f, others) and (rows_of := next((who for who, called in (
+            *((who, called) for who, called, _ in _tables(conn, ws)), *((f"{who} (finding duplicates)", {d["judge"]["function"]}) for who, _, d in _judges(conn, ws)))
+            if called & {f.name, *follow}), None)):
+        raise ActionError(f"{rows_of} uses {f.name}, where the same values have to give the same on every day. So it cannot use today()", 409)
     for name in sorted(follow):
         if wrong := _wrong(have[name].code, [Example(**e) for e in have[name].examples], others):
             raise ActionError(f"{name} calls {f.name}, and would no longer give what its examples say. {wrong}", 409)

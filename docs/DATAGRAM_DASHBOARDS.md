@@ -24,6 +24,16 @@ dashboard, one button makes a first draft from them.
 A dashboard can also be made or changed in a [draft](DATAGRAM_DRAFTS.md), together with the metrics it needs. Nobody else
 sees it until the draft is made.
 
+## In a folder
+
+A dashboard can lie in one of the [folders](DATAGRAM_LABELS.md#whole-folders) of the workspace. Choose it in the editor.
+
+- The [team of the folder](DATAGRAM_LABELS.md#the-team-of-a-folder) makes and changes dashboards there, also if they can only read the rest.
+- A security label on the folder hides its dashboards from everybody who does not hold it, with their names.
+  An owner sees them all the same, unless the label has [keepers](DATAGRAM_LABELS.md). Choose keepers to keep owners out as well.
+- In a [draft](DATAGRAM_DRAFTS.md) the folder cannot be chosen, because moving a dashboard changes at once who sees it.
+- When the folder is deleted, its dashboards go to the folder around it.
+
 ## Pages that follow a chosen record
 
 A number, a chart or a list can follow a chosen record of a type that its objects are linked to. "Open

@@ -36,6 +36,7 @@ from .. import __version__
 from . import db as T
 from . import actions as AX
 from . import asking as ASK
+from . import outside
 from . import code_functions as CF
 from . import formulas as F
 from . import graphops as G
@@ -347,7 +348,7 @@ class DataGramMCP:
                 q = q.where(T.review_tasks.c.status == "open")
             view = View.load(conn, self.ws)
             rows = [told_all(conn, self.ws, r, "viewer", view)
-                    for r in view.tasks(conn, conn.execute(q.order_by(T.review_tasks.c.created_at.desc()).limit(50)).mappings().all())]
+                    for r in view.page(conn, self.ws, q.order_by(T.review_tasks.c.created_at.desc(), T.review_tasks.c.id), 0, 50)[0]]
         return {"items": [{"id": r["id"], "kind": r["kind"], "status": r["status"], "title": r["title"],
                            "payload": r["payload"]} for r in rows]}
 
@@ -581,7 +582,8 @@ class DataGramMCP:
                 if Rows.load(conn, self.ws, None, "viewer").limited:
                     return _tool_result({"error": PART}, error=True)
         try:
-            return _tool_result(handler(args))
+            with outside.for_a_program():
+                return _tool_result(handler(args))
         except ToolError as exc:
             return _tool_result({"error": str(exc)}, error=True)
 
@@ -650,13 +652,20 @@ def serve(server: DataGramMCP, stdin: TextIO = sys.stdin, stdout: TextIO = sys.s
                 stdout.flush()
 
 
+def connected(settings: Settings) -> Engine:
+    """The database as the web app opens it, so that a function which asks another system can read its key."""
+    engine = T.make_engine(settings.database_url)
+    engine.update_execution_options(datagram_settings=settings)
+    return engine
+
+
 def main(argv: list[str] | None = None) -> None:  # pragma: no cover - process entry point
     p = argparse.ArgumentParser(description="DataGram MCP server (stdio), scoped to one workspace")
     p.add_argument("--workspace", required=True, help="Workspace id, e.g. ws_123")
     p.add_argument("--actor", default="mcp-agent", help="Name recorded on proposals and audit events")
     args = p.parse_args(argv)
     settings = load_settings()
-    engine = T.make_engine(settings.database_url)
+    engine = connected(settings)
     try:
         server = DataGramMCP(engine, args.workspace, settings, args.actor)
     except sa.exc.DBAPIError as exc:

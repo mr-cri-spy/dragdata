@@ -10,6 +10,7 @@ in ``CLEARED`` to a reader with something hidden, and the cleared routes apply t
 """
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
@@ -36,11 +37,12 @@ class View:
 
     def __init__(self, hidden: dict[str, set[str]] | None = None, columns: dict[str, set[str]] | None = None,
                  shared: dict[str, dict[str, dict[str, str]]] | None = None, files: Iterable[str] = (), tables: Iterable[str] = (),
-                 closed: Iterable[str] = ()):
+                 closed: Iterable[str] = (), boards: Iterable[str] = ()):
         self.hidden = hidden or {}  # object type id -> property names
         self.columns = columns or {}  # dataset id -> source columns that feed them
         self.files, self.tables = frozenset(files), frozenset(tables)  # files that a label closes as a whole, and their datasets
         self.closed = frozenset(closed)  # types that a label closes with their names. ``Rows`` leaves out their records
+        self.boards = frozenset(boards)  # dashboards in a folder that a label closes. Their values are hidden by the rest, so this alone hides no page
         self.shared = shared or {}  # interface id -> object type id -> shared name -> the type's own
 
     def __bool__(self) -> bool:
@@ -79,7 +81,7 @@ class View:
         if hidden or files:
             from .interfaces import list_interfaces  # it builds on this module
             shared = {i["id"]: {t["object_type_id"]: t["properties"] for t in i["implementations"]} for i in list_interfaces(conn, ws)}
-        return cls(dict(hidden), dict(columns), shared, files, tables, closed)
+        return cls(dict(hidden), dict(columns), shared, files, tables, closed, labels.closed_boards(conn, ws, user_id, role))
 
     # ------------------------------------------------------------------ objects
     def hides(self, type_id: str | None, prop: str | None) -> bool:
@@ -190,6 +192,10 @@ class View:
         if task.get("kind") == "definition":  # open to every member, but how a value is coloured can name the value
             return not any(s["op"] == "format_property" and self.hides(s["at"], s["body"]["property"]) for s in p.get("steps") or [p])
         o = T.objects.c
+        if task.get("kind") == "duplicate" and (by := (p.get("judged") or {}).get("by")):
+            # That the pair is here, and how certain it is, comes from what the function read, so without that there is nothing to show.
+            type_id = conn.execute(sa.select(o.object_type_id).where(o.id == p["object_ids"][0])).scalar()
+            return not any(self.hides(type_id, prop) for prop in by)
         type_id = conn.execute(sa.select(o.object_type_id).where(o.id == p.get("object_id"))).scalar()
         definition = conn.execute(sa.select(T.action_types.c.definition).where(
             T.action_types.c.workspace_id == task["workspace_id"], T.action_types.c.name == p["action"])).scalar() \
@@ -220,6 +226,33 @@ class View:
             out.append(item)
         return out
 
+    def page(self, conn: Connection, ws: str, q: sa.Select, skip: int, size: int) -> tuple[list[dict], bool]:
+        """So many of the review tasks of ``q`` that this reader may see, after the first ``skip`` of those, and whether there are more.
+        The others are left out before anything is counted: where a page ends would tell how certain a hidden pair is."""
+        if not self:
+            rows = conn.execute(q.offset(skip).limit(size + 1)).mappings().all()
+            return [dict(r) for r in rows[:size]], len(rows) > size
+        q = q.where(*self._judged(conn, ws))  # there can be a hundred thousand of these, so the database leaves them out
+        found: list[Any] = []
+        at, step = 0, max(size, 200)
+        while len(found) <= skip + size:
+            rows = conn.execute(q.offset(at).limit(step)).mappings().all()
+            found += [r if len(found) + n >= skip else None for n, r in enumerate(
+                r for r in rows if r["kind"] == "duplicate" or self.allows_task(conn, r))]
+            at += step
+            if len(rows) < step:
+                break
+        return self.tasks(conn, found[skip:skip + size]), len(found) > skip + size
+
+    def _judged(self, conn: Connection, ws: str) -> list[Any]:
+        """The conditions that leave out the pairs that ``allows_task`` refuses, because a function read something hidden for them."""
+        t, o = T.review_tasks.c, T.objects.c
+        by = t.payload[("judged", "by")].as_string()  # few differ: it changes only with the function
+        kind = sa.select(o.object_type_id).where(o.id == t.payload[("object_ids", 0)].as_string()).correlate(T.review_tasks).scalar_subquery()
+        seen = conn.execute(sa.select(kind, by).where(t.workspace_id == ws, t.kind == "duplicate", by.is_not(None)).distinct()).all()
+        return [sa.or_(t.kind != "duplicate", by.is_(None), by != props, kind.is_(None), kind != tid)
+                for tid, props in seen if tid and any(self.hides(tid, p) for p in json.loads(props))]
+
     def reasons(self, type_id: str | None, payload: dict) -> dict:
         """A duplicate suggestion without the reasons that compare hidden values."""
         gone = {" ".join(words(p)) for p in self.hidden.get(type_id or "", ())}
@@ -228,7 +261,7 @@ class View:
 
         def keep(text: str) -> bool:
             return not any(f" {g} " in f" {' '.join(words(text))} " for g in gone)
-        shown = {k: v for k, v in payload.items() if k not in ("signs", "bits")}
+        shown = {k: v for k, v in payload.items() if k not in ("signs", "bits", "judged")}
         return {**shown, "reasons": [r for r in payload.get("reasons", []) if keep(r)],
                 "shared_properties": [s for s in payload.get("shared_properties", []) if keep(s)]}
 
@@ -341,7 +374,7 @@ CLEARED = {
                                  "/events/stream", "/merges", "/graph", "/graph/neighbors/{oid}", "/graph/path",
                                  "/graph/stats", "/actions", "/ontology", "/functions",
                                  "/ontology/interfaces/suggestion", "/ontology/types/{tid}/usage", "/ontology/links/{lid}/over")),
-    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/work/choose", "/batches", "/uploads", "/folders/files", "/files/{fid}/finalize", "/files/{fid}/cancel",
+    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/work/choose", "/batches", "/uploads", "/folders/files", "/folders/dashboards", "/files/{fid}/finalize", "/files/{fid}/cancel",
                                   "/files/{fid}/retry", "/files/{fid}/reprocess", "/links", "/links/{lid}/remove", "/objects/{oid}/delete", "/objects/{oid}/merge",
                                   "/merges/{mid}/undo", "/notices/read", "/domain-packs/{pack}/import")),
     ("DELETE", _WS + "/measures/{name}"),
@@ -390,11 +423,11 @@ CLEARED = {
 
 # Only owners reach these, and they show no property value that a label keeps from them. An owner whom a label keeps out needs them to run the workspace.
 FOR_OWNERS = {
-    *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/work", "/ontology/types/{tid}/values", "/ontology/types/{tid}/matching", "/ontology/types/{tid}/duplicates", "/webhooks", "/agent-tokens", "/web-pages", "/library", "/library/{language}", "/packages", "/packages/{package}/versions/{number}/{language}", "/files/{fid}/impact")),
-    *(("PUT", _WS + p) for p in ("/directory", "/groups", "/labels", "/work", "/work/rule", "/web-pages/{pid}", "/members/{uid}/limit", "/ontology/types/{tid}/visibility", "/ontology/types/{tid}/matching", "/assistant/key")),
-    *(("POST", _WS + p) for p in ("/members", "/webhooks", "/webhooks/{wid}/test", "/webhook-deliveries/{mid}/retry", "/agent-tokens", "/web-pages", "/packages", "/packages/{package}/versions",
+    *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/work", "/ontology/types/{tid}/values", "/ontology/types/{tid}/matching", "/ontology/types/{tid}/duplicates", "/webhooks", "/outside-systems", "/agent-tokens", "/web-pages", "/library", "/library/{language}", "/packages", "/packages/{package}/versions/{number}/{language}", "/files/{fid}/impact")),
+    *(("PUT", _WS + p) for p in ("/directory", "/groups", "/labels", "/folders/{did}/team", "/outside-systems", "/work", "/work/rule", "/web-pages/{pid}", "/members/{uid}/limit", "/ontology/types/{tid}/visibility", "/ontology/types/{tid}/matching", "/assistant/key")),
+    *(("POST", _WS + p) for p in ("/members", "/outside-systems/try", "/webhooks", "/webhooks/{wid}/test", "/webhook-deliveries/{mid}/retry", "/agent-tokens", "/web-pages", "/packages", "/packages/{package}/versions",
                                   "/files/{fid}/load-anyway", "/ontology/types/{tid}/duplicates", "/ontology/types/{tid}/duplicates/{mrid}/undo", "/ontology/types/{tid}/rename-property")),
-    *(("DELETE", _WS + p) for p in ("", "/members/{uid}", "/groups/{gid}", "/labels/{lid}", "/work/{kid}", "/webhooks/{wid}", "/agent-tokens/{tid}", "/web-pages/{pid}", "/files/{fid}", "/packages/{package}/versions/{number}",
+    *(("DELETE", _WS + p) for p in ("", "/members/{uid}", "/groups/{gid}", "/labels/{lid}", "/work/{kid}", "/webhooks/{wid}", "/outside-systems/{name}", "/agent-tokens/{tid}", "/web-pages/{pid}", "/files/{fid}", "/packages/{package}/versions/{number}",
                                     "/action-types/{aid}", "/assistant/key")),
     ("PATCH", _WS),
 }

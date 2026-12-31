@@ -91,6 +91,46 @@ answered at random as a person would, and both ways were graded on the other pai
 
 The sets are made to have this problem, so they show that learning works and not how much it will help on real data.
 
+## A function of your own
+
+An owner can have a [function in code](DATAGRAM_CODE_FUNCTIONS.md) judge each pair, for what no list of properties can say. Its inputs are named after
+properties, with `_1` for the one record and `_2` for the other. It gives a number:
+
+```python
+def tax_numbers(gstin_1: text, gstin_2: text) -> number:
+    """The same PAN inside two different tax numbers is another branch of one company."""
+    if gstin_1 == gstin_2:
+        return 6
+    return -4 if gstin_1[2:12] == gstin_2[2:12] else 0
+```
+
+It is chosen under **Finding duplicates**, with what its number means:
+
+- **It adds to the evidence.** Each point doubles the odds, up to 10 points, and a point below 0 halves them, so -60 rules a pair out. 0 changes nothing.
+- **It says how likely it is, from 0 to 1.** Then DataGram's own evidence only chooses which pairs it is asked about. This is how a model that
+  was trained elsewhere comes in: its weights are written into the code, as in `scripts/measure_duplicates.py`.
+
+A blank answer leaves the pair to DataGram's own evidence, and so does code that cannot go on. What the function said is among the reasons in the
+review queue. What people decide still counts on top, if learning is on.
+
+- An input that is a `text` can take any property, also a phone that is kept as a number. Amounts and dates can be read too, which DataGram's own evidence leaves out. It cannot use `today()`, or read other records.
+- It is asked about pairs that share something rare, as below, unless DataGram's own evidence makes one a thousand times less likely than what it asks about.
+- "If it differs, they are different" still holds, whatever the function says.
+- When the function changes, all records are compared again. It cannot be deleted while it is chosen here.
+- If it takes more than 500 steps for each record of the type, and 20 million more, the look stops and says so. The suggestions stay as they were.
+- Who may not see a property that it reads does not see the open questions of this type at all, because that a pair is there tells something too.
+
+Measured with a logistic regression that was fitted to the `dev` sets and written as one function of nine weights. These are the held-back sets, with other names:
+
+| Set | Records | DataGram's own evidence: precision, recall | With the model: precision, recall |
+|---|---|---|---|
+| Outlets | 823 | 0.62, 0.99 | **1.00, 1.00** |
+| Large ledger | 23,092 | 0.93, 0.85 | **0.95, 0.88** |
+| Large ledger | 100,113 | **0.94**, 0.80 | 0.93, **0.87** |
+
+The sets are made up in the same way as those that the model was fitted to, so it says what a fitting model can do and not what yours will do. It
+took 39 s instead of 28 for the last row.
+
 ## Results
 
 Precision is the share of suggestions that are right. Recall is the share of real duplicates found.
@@ -127,12 +167,13 @@ two common things are compared as well, such as a name word and a pincode, if at
 | 69,053 records | 9,053 | 0.99, 0.68 | **0.95, 0.81** | 14 s | 160 MB |
 | 100,113 records | 13,113 | 0.99, 0.69 | **0.94, 0.80** | 24 s | 95 MB |
 | 992,637 records | 128,637 | not run | **0.95, 0.75** | 279 s | 550 MB |
+| 2,989,077 records | 389,077 | not run | **0.97, 0.72** | 722 s | 1.6 GB |
 
-Time and memory are for comparing all records once, on one core of a development machine. The last row was measured in PostgreSQL, with the
-records put straight into the database, and includes writing the 101,562 suggestions; a second time took 171 s. A server with 512 MB, such as a free one, has
+Time and memory are for comparing all records once, on one core of a development machine. The last two rows were measured in PostgreSQL, with the
+records put straight into the database, and include writing the 101,562 and 286,473 suggestions; a second time took 171 and 535 s. A server with 512 MB, such as a free one, has
 no room for that many. The first row was measured with an older version that used more memory. That ledger was also loaded as a file into PostgreSQL: 59 s to load, then 22 s in the background until
 the suggestions were there. The settings were chosen on the
-`large-dev` ledger. `python scripts/measure_duplicates.py --large 87000` runs the last row again. A list with several ledgers' worth of
+`large-dev` ledger. `python scripts/measure_duplicates.py --large 87000` runs the second row again. A list with several ledgers' worth of
 businesses is easy to invent and does not show how a real one of this size behaves.
 
 ## Why Splink is not included
@@ -160,7 +201,8 @@ They are not copied into this repository.
 
 ## Limits
 
-- Only the million most recently updated objects of a type are compared.
+- Only the five million most recently updated objects of a type are compared. Three million were tried, and that takes a server with 2 GB of memory to spare.
+- A long list is compared as a whole each time, not only what is new in it. Files are loaded meanwhile, but other long lists wait until it is done.
 - A type with more than 20,000 objects is compared in the background after a file is loaded, at most every ten minutes. The file's summary
   says so. Up to that size, the suggestions are there when the file is done.
 - Two records are compared only if they share something that at most 60 records have: the first

@@ -7,6 +7,7 @@ import { AgentsPanel } from "../components/agents";
 import { PackagesPanel } from "../components/packages";
 import { WebPagesPanel } from "../components/webPages";
 import { SourcesPanel } from "../components/sources";
+import { SystemsPanel } from "../components/systems";
 import { WebhooksPanel } from "../components/webhooks";
 import { bytes, num } from "../format";
 import { useSession } from "../state";
@@ -44,6 +45,7 @@ export function Integrations() {
             {role === "owner" && <AgentsPanel ws={ws} />}
             {role === "owner" && <PackagesPanel ws={ws} />}
             {role === "owner" && <WebPagesPanel ws={ws} />}
+            {role === "owner" && <SystemsPanel ws={ws} />}
             {role === "owner" && <WebhooksPanel ws={ws} />}
             <div className="grid-2">
               <div className="panel">

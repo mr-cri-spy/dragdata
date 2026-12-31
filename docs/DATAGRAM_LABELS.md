@@ -63,6 +63,9 @@ files, and move a file with the list under its timeline. A file moves by its nam
 A label on a folder covers all files in it and in the folders inside it, exactly as if each was named under [whole files](#whole-files). A file that is uploaded to the
 folder is covered before it is read.
 
+Folders also hold [dashboards](DATAGRAM_DASHBOARDS.md#in-a-folder). The label hides these altogether: whoever does not hold it finds them in no list, and not in the map of
+the data flow or the audit log either. This closes nothing else for them.
+
 - **Putting a file in or taking it out** can close or open values. Where a label comes or goes by it, only an owner can do it, and only a keeper if the label
   [keeps owners out](#keeping-owners-out). The same holds for moving or deleting a folder. When a folder is deleted, its files go to the folder around it.
 - **Anybody who can upload** can add a file with a new name to a folder with a label. This shows nothing, but it can close a property that the new file fills
@@ -71,9 +74,25 @@ folder is covered before it is read.
 - Content that is already in the workspace under another name is not stored twice. It then stays where it is, and the upload says so.
 - The names of folders, and which label they have, are visible to all members except [limited](DATAGRAM_ROW_LIMITS.md) ones.
 
-Folders hold files, and also the tables that are pulled or combined. They do not hold types, dashboards or metrics, and give nobody a role.
-Code: `folders.py`. `GET` and `PUT /api/dg/workspaces/{ws}/folders`, `DELETE .../folders/{id}`, `POST .../folders/files`,
-and `GET .../files?folder_id=` for the files in a folder and in those inside it.
+- The name of a hidden dashboard can still be guessed: a new one with the same name is refused. An owner also sees it where a function that it uses would be deleted.
+- A dashboard in a folder with a label cannot be changed in a [draft](DATAGRAM_DRAFTS.md), because everybody can read a draft. A change that was already in one stays readable there.
+
+Folders hold files, the tables that are pulled or combined, and dashboards. They do not hold types or metrics, which belong to the whole workspace.
+
+### The team of a folder
+
+An owner can give a folder a team, with "Team" on the Uploads page. It counts in the folders inside it too.
+
+- **People in the team add files there and change dashboards there**, also if they are viewers. They may start a failed file again and move files and dashboards between folders of their own.
+  Making, renaming and deleting folders stays with editors.
+- **With "Nobody else changes what is in it"** other editors only read. They cannot take something out of the folder, put something in, or upload a new version of a file that lies there.
+- **A team shows nobody more.** Labels and limits hold as before, and a member who sees only some records still changes nothing.
+- Moving or deleting a folder so that other people may then change what is in it is for owners.
+- A file that is uploaded fills the types of the whole workspace. So a team member's file can add records and new values outside the folder, as an editor's can.
+- Who leaves the workspace leaves its teams.
+
+Code: `folders.py`. `GET` and `PUT /api/dg/workspaces/{ws}/folders`, `DELETE .../folders/{id}`, `POST .../folders/files` and `.../folders/dashboards`,
+`PUT .../dashboards/{id}?folder_id=` to change and move a dashboard at once, `PUT .../folders/{id}/team`, and `GET .../files?folder_id=` for the files in a folder and in those inside it.
 
 ## Whole kinds of records
 
@@ -123,7 +142,7 @@ calculations and combined tables, not what a person copies. Whoever runs the ser
 label leaves the company, whoever runs the server has to add another in the table `security_label_keepers`.
 
 This is the part of Palantir's [markings](https://www.palantir.com/docs/foundry/security/markings/) where the owner role does not open what is
-marked. Markings also cover folders and projects. A label here covers properties, files, folders of files, kinds of records and a workspace. Only
+marked. Markings also cover folders and projects. A label here covers properties, files, folders with their files and dashboards, kinds of records and a workspace. Only
 the last two hide that something exists, and whoever does not hold them loses the right to edit the rest, which a marking does not take.
 
 ## Asking for a reason

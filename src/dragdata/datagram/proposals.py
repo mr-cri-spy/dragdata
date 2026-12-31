@@ -30,7 +30,7 @@ from . import formats as FM
 from . import formulas as FX
 from . import graphops as G
 from . import interfaces as I
-from . import labels, link_limits
+from . import folders, labels, link_limits
 from . import measures as M
 from . import modelling as MD
 from . import shared_properties as SP
@@ -263,12 +263,20 @@ def _update_mapping(conn: Connection, ws: str, at: str, body: Any, by: By) -> di
     return done
 
 
+def _not_covered(conn: Connection, ws: str, board: str) -> None:
+    """A dashboard is changed through here in a draft only, which others read."""
+    if any(board in ids for ids in folders.labelled_boards(conn, ws).values()):
+        raise ActionError("A security label covers the folder of this dashboard, and others can read a draft. Leave the draft to change it", 409)
+
+
 def _save_dashboard(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
-    return {"id": DB.save(conn, ws, at or None, body, by.view, by.user, by.role == "owner")}
+    _not_covered(conn, ws, at)
+    return {"id": DB.save(conn, ws, at or None, body, by.view, by.user, by.role)}
 
 
 def _delete_dashboard(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
-    DB.delete(conn, ws, at, by.role == "owner")
+    _not_covered(conn, ws, at)
+    DB.delete(conn, ws, at, by.view, by.user["id"], by.role)
     return {}
 
 

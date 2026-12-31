@@ -21,6 +21,7 @@ import logging
 import secrets
 import socket
 import ssl
+import time
 import urllib.parse
 from collections.abc import Callable
 from datetime import timedelta
@@ -94,14 +95,23 @@ class _PinnedConnection(http.client.HTTPSConnection):
         self._ctx = ssl.create_default_context()
         super().__init__(host, 443, timeout=TIMEOUT_SECONDS, context=self._ctx)
         self._address = address
+        self.until: float | None = None  # by ``time.monotonic()``, when making the connection has to be done
 
     def connect(self) -> None:
-        raw = socket.create_connection((self._address, 443), TIMEOUT_SECONDS)
+        left = TIMEOUT_SECONDS if self.until is None else max(0.01, min(TIMEOUT_SECONDS, self.until - time.monotonic()))
+        raw = socket.create_connection((self._address, 443), left)
         try:
-            self.sock = self._ctx.wrap_socket(raw, server_hostname=self.host)
+            # Known before the two agree on a key, so that whoever has no more time can close it meanwhile.
+            self.sock = self._ctx.wrap_socket(raw, server_hostname=self.host, do_handshake_on_connect=False)
         except BaseException:
             raw.close()
             raise
+        try:
+            self.sock.do_handshake()
+        except BaseException:
+            self.close()
+            raise
+        self.sock.settimeout(TIMEOUT_SECONDS)
 
 
 def send(url: str, body: bytes, headers: dict[str, str]) -> int:

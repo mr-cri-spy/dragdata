@@ -19,7 +19,7 @@ or a knowledge graph by hand takes months of data engineering.
 5. **Explains everything.** Every property links back to its file, sheet, row or page. Object history, the audit log and lineage are built in.
 6. **Lets you explore and ask.** Graph explorer, neighbours, shortest path between two entities, time slider, search, and plain-English questions ("how many customers", "path between C004 and P-200").
 7. **Grows incrementally.** Upload more files tomorrow and the graph updates. Reprocessing never duplicates anything.
-8. **Pip, a friendly companion.** A small bird in the corner explains the product, suggests the next step based on your workspace's state, and, if you add a Claude key, helps you think about your data. It never sends your data to Claude unless you tick the box, and never sends row values.
+8. **Pip, a friendly companion.** A small bird in the corner explains the product, suggests the next step based on your workspace's state, and, if you add a Claude key, helps you think about your data. It never sends your data to Claude unless you tick the box, and never sends row values. (Functions in code are apart from Pip: an owner can allow them to ask Claude about the values they are handed.)
 
 ## Generic core plus domain packs
 

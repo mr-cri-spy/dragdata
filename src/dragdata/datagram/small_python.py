@@ -16,6 +16,7 @@ Numbers are exact decimals, also those written as 0.1. ``round`` rounds a half a
 from __future__ import annotations
 
 import ast
+import difflib
 import operator
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -84,6 +85,8 @@ class World(Protocol):
     def read(self, record: Record, name: str) -> Any: ...
     def linked(self, record: Record, word: str) -> list[Record]: ...
     def find(self, type_name: str, values: dict[str, Any]) -> list[Record]: ...
+    def ask_system(self, name: str, values: dict[str, Any]) -> Any: ...
+    def ask_model(self, question: str, gives: Any, values: dict[str, Any]) -> Any: ...
     def create(self, type_name: str, values: dict[str, Any]) -> Record: ...
     def change(self, record: Record, values: dict[str, Any]) -> None: ...
     def link(self, a: Record, b: Record, name: str | None = None) -> None: ...
@@ -150,7 +153,14 @@ class Function:
     columns: tuple[tuple[str, int], ...] = ()  # each column that it reads as ``row.column``, and the line
     words: frozenset[str] = frozenset()  # every name in it that can be a column it reads
     writes: tuple[str, ...] = ()  # the columns that its rows get, in the order of the code
+    asks: tuple[tuple[str, frozenset[str], int], ...] = ()  # each other system that it asks, with the names of what it fills in, and the line
+    model: bool = False  # it asks a language model
     copies: bool = False  # it makes rows that also have the columns of the first table
+
+    @property
+    def elsewhere(self) -> str:
+        """Whom it asks outside DataGram, or nothing. What it gives is then not the same at any time, and each run takes long."""
+        return "another system" if self.asks else "a model" if self.model else ""
 
     @property
     def use(self) -> str:
@@ -489,11 +499,28 @@ def _to_whole(how: str) -> Callable:
     return lambda run, n: _number(_want(n, NUMBER, "floor or ceil").to_integral_value(how)) + 0
 
 
+ALIKE_AT = 200  # characters of each text that ``likeness`` looks at
+
+
+def _likeness(run: _Run, a: Any, b: Any) -> Decimal:
+    """How much two texts have in common, from 0 to 1, whatever their capitals, accents and marks."""
+    from .duplicates import plain  # not needed by most functions
+    x, y = sorted(plain(_want(v, TEXT, "likeness")[:ALIKE_AT])[:ALIKE_AT] for v in (a, b))
+    run.spend(len(x) + len(y))
+    return Decimal(1) if x == y else round(Decimal(difflib.SequenceMatcher(None, x, y, autojunk=False).ratio()), 4)
+
+
+def _exp(n: Decimal) -> Decimal:
+    """e to the power of n, which turns the sum of a trained model into a chance: ``1 / (1 + exp(-x))``. Below -140 it has more zeros than ``SMALLEST``."""
+    return Decimal(0) if n < -140 else _number(min(n, Decimal(100)).exp())
+
+
 FUNCTIONS: dict[str, tuple[Callable, int, int]] = {  # how it works, and how many values it takes
     "len": (_len, 1, 1), "min": (_extreme(min, "min"), 1, 20), "max": (_extreme(max, "max"), 1, 20), "sum": (_sum, 1, 1),
     "abs": (lambda run, n: abs(_want(n, NUMBER, "abs")), 1, 1), "round": (_round, 1, 2), "range": (_range, 1, 3), "sorted": (_sorted, 1, 1), "zip": (_zip, 2, 10),
     "floor": (_to_whole(ROUND_FLOOR), 1, 1), "ceil": (_to_whole(ROUND_CEILING), 1, 1),
-    "str": (lambda run, v: _say(v), 1, 1), "number": (_to_number, 1, 1), "date": (_to_date, 1, 3), "today": (lambda run: run.today, 0, 0)}
+    "str": (lambda run, v: _say(v), 1, 1), "number": (_to_number, 1, 1), "date": (_to_date, 1, 3), "today": (lambda run: run.today, 0, 0), "likeness": (_likeness, 2, 2),
+    "exp": (lambda run, n: _exp(_want(n, NUMBER, "exp")), 1, 1)}
 
 
 def _split(run: _Run, s: str, by: Any = None) -> list:
@@ -537,9 +564,9 @@ METHODS: dict[str, tuple[type, Callable, int, int]] = {
     "weekday": (date, lambda run, d: Decimal(d.weekday()), 0, 0)}
 OF_A_DATE = ("year", "month", "day")
 # What a function that works on records can do besides: how many values each takes before those with a name.
-ON_RECORDS = {"find": (1, 2), "create": (1, 2), "change": (1, 2), "link": (2, 3), "unlink": (2, 3), "delete": (1, 1)}
+ON_RECORDS = {"find": (1, 2), "ask_system": (1, 1), "ask_model": (1, 1), "create": (1, 2), "change": (1, 2), "link": (2, 3), "unlink": (2, 3), "delete": (1, 1)}
 MAKES_A_ROW = ("new_row", "copy_row")  # what one that works on whole tables can do besides
-CHANGING = ON_RECORDS.keys() - {"find"}
+CHANGING = ON_RECORDS.keys() - {"find", "ask_system", "ask_model"}
 KNOWN = {*FUNCTIONS, *KINDS, "list"}  # a function or an input with such a name would hide what it means
 
 
@@ -569,6 +596,8 @@ class _Reader:
         self.types: list[tuple[str, tuple[str, ...], int]] = []
         self.names: set[str] = set()
         self.links: set[str] = set()
+        self.asks: list[tuple[str, frozenset[str], int]] = []
+        self.model = False
         self.calls: list[tuple[str, int, int]] = []
         self.dated = False
 
@@ -961,6 +990,10 @@ class _Reader:
         word = n.func.id if isinstance(n.func, ast.Name) else n.func.attr if isinstance(n.func, ast.Attribute) else ""
         if word == "sorted" and isinstance(n.func, ast.Name) and n.keywords:
             return self.sorted_by(n)
+        if self.on_records and word == "ask_system" and isinstance(n.func, ast.Name):
+            return self.outside(n)
+        if self.on_records and word == "ask_model" and isinstance(n.func, ast.Name):
+            return self.of_a_model(n)
         if self.on_records and (word in ON_RECORDS if isinstance(n.func, ast.Name) else word == "linked"):
             return self.on_a_record(n, word)
         if self.on_tables and word in MAKES_A_ROW and isinstance(n.func, ast.Name):
@@ -1119,6 +1152,44 @@ class _Reader:
             return NewRow({name: _cell_value(name, v(r)) for name, v in zip(names, values)}, tuple(made_from), word == "copy_row")
         return run
 
+    def outside(self, n: ast.Call) -> Work:
+        """``ask_system("rates", currency="USD")``. What is asked has to be written there, so that it can be checked on saving."""
+        if len(n.args) != 1 or not isinstance(n.args[0], ast.Constant) or not isinstance(n.args[0].value, str) or any(k.arg is None for k in n.keywords):
+            raise self.no(n, 'Write it as ask_system("rates", currency="USD"), with the name of the system in quotes')
+        name, given = n.args[0].value, [(str(k.arg), self.value(k.value)) for k in n.keywords]
+        self.asks.append((name, frozenset(k for k, _ in given), n.lineno))
+
+        def run(r: _Run) -> Any:
+            if r.world is None:
+                raise CodeError("This function asks another system, so it cannot be run here")
+            r.spend(100)
+            out = r.world.ask_system(name, {k: v(r) for k, v in given})
+            r.spend(_size(out))
+            return out
+        return run
+
+    def of_a_model(self, n: ast.Call) -> Work:
+        """``ask_model("What is wanted?", gives=["refund", "repair"], message=note.text)``. The question and the form of the answer are
+        written there, so that nothing in the data can change them."""
+        given = {k.arg: k.value for k in n.keywords}
+        question = n.args[0].value if len(n.args) == 1 and isinstance(n.args[0], ast.Constant) else None
+        if not isinstance(question, str) or not question.strip() or None in given or "gives" not in given or len(given) < 2:
+            raise self.no(n, 'Write it as ask_model("What is wanted?", gives=["refund", "repair"], message=note.text), with the question in quotes')
+        if (shape := _shape(given.pop("gives"))) is None:
+            raise self.no(n, 'gives has to be "number", "text", "date", "yesno", a list of up to 30 words such as ["refund", "repair"], '
+                             'or a table of these such as {"kind": ["refund", "repair"], "amount": "number"}')
+        if len(given) > MAX_INPUTS:
+            raise self.no(n, f"The model can be handed {MAX_INPUTS} values")
+        values = [(str(k), self.value(v)) for k, v in given.items()]
+        self.model = True
+
+        def run(r: _Run) -> Any:
+            if r.world is None:
+                raise CodeError("This function asks a model, so it cannot be run here")
+            r.spend(100)
+            return r.world.ask_model(question, shape, {k: v(r) for k, v in values})
+        return run
+
     def said_name(self, n: ast.expr) -> str:
         """The name of a type or a link, written as it is or as a text."""
         if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value:
@@ -1209,6 +1280,23 @@ def _property(r: _Run, v: Record, name: str) -> Any:
     return _number(out) if isinstance(out, Decimal) else out
 
 
+def _shape(n: ast.expr, inside: bool = False) -> Any:
+    """The form of an answer: the name of a kind, a tuple of words, or a table of these. None when it is none."""
+    if isinstance(n, ast.Constant):
+        return n.value if n.value in KINDS else None
+    if isinstance(n, ast.List):
+        words = tuple(e.value for e in n.elts if isinstance(e, ast.Constant) and isinstance(e.value, str) and 0 < len(e.value.strip()) <= 100)
+        return words if 2 <= len(words) <= 30 and len(words) == len(n.elts) == len(set(words)) else None
+    if isinstance(n, ast.Dict) and not inside and 1 <= len(n.keys) <= 10:
+        out = {k.value: _shape(v, True) for k, v in zip(n.keys, n.values) if isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.isidentifier()}
+        return out if len(out) == len(n.keys) and all(v is not None for v in out.values()) else None
+    return None
+
+
+def _size(v: Any) -> int:
+    return 1 + sum(map(_size, v.values() if isinstance(v, dict) else v if isinstance(v, list) else ()))
+
+
 def _each(run: _Run, v: Any) -> Any:
     if isinstance(v, str | list | tuple | dict):
         if run.whole:
@@ -1263,10 +1351,12 @@ def _said_record(n: ast.expr | None) -> tuple[str, bool] | None:
 
 
 def _searches(f: ast.FunctionDef) -> bool:
-    """Whether it looks for records. ``find(x)`` with a value of its own calls a function named find, saved before the word
+    """Whether it looks for records, or asks another system or a model. ``find(x)`` with a value of its own calls a function named find, saved before the word
     meant a search."""
     own = {a.arg for a in f.args.args} | {n.id for n in ast.walk(f) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "find" and (
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("ask_system", "ask_model") and (
+        n.keywords or bool(n.args) and isinstance(n.args[0], ast.Constant)) for n in ast.walk(f)) or any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "find" and (
         not n.args or (isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)) or (isinstance(n.args[0], ast.Name) and n.args[0].id not in own)) for n in ast.walk(f))
 
 
@@ -1279,7 +1369,7 @@ def read(text: str, others: Mapping[str, Function] | None = None) -> Function:
         if (o := others.get(name)) is None:
             raise CodeError(_NAME_IT if name == "find" else f"{name} {_NOT_CALLED}", line)
         if o.on_records:
-            raise CodeError(f"{name} works on records, so no other function can call it", line)
+            raise CodeError(f"{name} works on records or asks something elsewhere, so no other function can call it", line)
         if count != len(o.inputs):
             raise CodeError(f"{o.use} takes {len(o.inputs)} value{'' if len(o.inputs) == 1 else 's'}, not {count}", line)
         if f.name in behind(o, others):
@@ -1369,4 +1459,4 @@ def parsed(text: str) -> Function:
         return out[0] if out is not None else None
     return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), list_of(gives[0]) if gives_many else gives[0], work, frozenset(gaps),
                     bool(gives_many and gives[1]), tuple(reader.calls), reader.dated, reader.on_records, tuple(reader.types), frozenset(reader.links),
-                    on_tables, tuple(reader.columns), frozenset(reader.words), tuple(reader.writes), reader.copies)
+                    on_tables, tuple(reader.columns), frozenset(reader.words), tuple(reader.writes), tuple(reader.asks), reader.model, reader.copies)

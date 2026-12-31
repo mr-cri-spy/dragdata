@@ -23,10 +23,11 @@ from sqlalchemy.engine import Connection
 from . import actions as AX
 from . import asking as ASK
 from . import db as T
-from . import formats
+from . import folders, formats
 from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
+from . import labels
 from . import linked as L
 from . import measures as M
 from . import saved_sql as SQ
@@ -154,21 +155,51 @@ class Chosen(_Strict):
 
 
 # --------------------------------------------------------------------------- saved dashboards
-def listed(conn: Connection, ws: str, rows: Rows = EVERY_ROW) -> list[dict]:
-    return [{"id": r.id, "name": r.name} for r in conn.execute(
+def listed(conn: Connection, ws: str, view: View, user_id: str, role: str, rows: Rows = EVERY_ROW) -> list[dict]:
+    at, rights = folders.boards(conn, ws), folders.Rights(conn, ws, user_id, role)
+    return [{"id": r.id, "name": r.name, "folder_id": None if rows.limited else at.get(r.id), "may_change": not rows.limited and rights.may(at.get(r.id))} for r in conn.execute(
         sa.select(D.c.id, D.c.name, D.c.definition).where(D.c.workspace_id == ws).order_by(sa.func.lower(D.c.name), D.c.id))
-        if not rows.limited or r.definition.get("for_limited")]
+        if r.id not in view.boards and (not rows.limited or r.definition.get("for_limited"))]
 
 
-def _row(conn: Connection, ws: str, did: str, change: bool = False) -> Any:
+def _row(conn: Connection, ws: str, did: str, change: bool = False, view: View | None = None) -> Any:
     q = sa.select(D).where(D.c.workspace_id == ws, D.c.id == did)
     row = conn.execute(q.with_for_update() if change else q).first()
-    if row is None:
+    if row is None or view is not None and did in view.boards:
         raise ActionError("Dashboard not found", 404)
     return row
 
 
-def save(conn: Connection, ws: str, did: str | None, body: DashboardBody, view: View, user: dict, owner: bool = False) -> str:
+def _hold(conn: Connection, ws: str, did: str | None, folder: str | None, view: View, user_id: str, role: str) -> None:
+    """Refuse somebody who may not change what is in the folder of this dashboard, or in the one where it is made."""
+    at = folder
+    if did:
+        _row(conn, ws, did, change=True, view=view)  # held first: whoever moves it is done by then, and where it is now counts
+        if did in labels.closed_boards(conn, ws, user_id, role):
+            raise ActionError("Dashboard not found", 404)
+        at = folders.boards(conn, ws).get(did)
+    elif folder:
+        try:
+            folders.stays(conn, ws, folder)
+        except LookupError as exc:
+            raise ActionError(str(exc), 404) from exc
+    if not folders.may(conn, ws, at, user_id, role):
+        raise ActionError(folders.NOT_YOURS if at else "This needs the editor role", 403)
+
+
+def move(conn: Connection, ws: str, did: str, folder: str | None, view: View, user_id: str, role: str) -> tuple[str, set[str]]:
+    """Put a dashboard in a folder, or in none. Returns its name, and the labels that came or went."""
+    folders.in_turn(conn, ws)
+    name = _row(conn, ws, did, change=True, view=view).name  # it is not deleted meanwhile
+    return name, folders.put_board(conn, ws, did, folder, user_id, role)
+
+
+def save(conn: Connection, ws: str, did: str | None, body: DashboardBody, view: View, user: dict, role: str = "editor", folder: str | None = None) -> str:
+    """``folder`` is where a new one is made. ``move`` puts it elsewhere later."""
+    owner = role == "owner"
+    _hold(conn, ws, did, folder, view, user["id"], role)
+    if folder and not did and labels.shuts(conn, ws, folder, user["id"], role):
+        raise ActionError("A security label covers that folder, and you do not hold it", 403)
     if not owner and (body.for_limited or did and _row(conn, ws, did, change=True).definition.get("for_limited")):
         raise ActionError("People who see only some records can open this dashboard, so only an owner can change it", 403)
     have = conn.execute(sa.select(D.c.id, D.c.name).where(D.c.workspace_id == ws)).all()
@@ -193,13 +224,17 @@ def save(conn: Connection, ws: str, did: str | None, body: DashboardBody, view: 
         raise ActionError(f"A workspace can have {MAX_PER_WORKSPACE} dashboards", 409)
     did = T.new_id("db")
     conn.execute(D.insert().values(id=did, workspace_id=ws, version=1, created_by=user["id"], created_at=T.now(), **values))
+    if folder:
+        conn.execute(T.folder_boards.insert().values(dashboard_id=did, folder_id=folder))
     return did
 
 
-def delete(conn: Connection, ws: str, did: str, owner: bool = False) -> str:
+def delete(conn: Connection, ws: str, did: str, view: View, user_id: str, role: str = "editor") -> str:
+    _hold(conn, ws, did, None, view, user_id, role)
     row = _row(conn, ws, did, change=True)
-    if not owner and row.definition.get("for_limited"):
+    if role != "owner" and row.definition.get("for_limited"):
         raise ActionError("People who see only some records can open this dashboard, so only an owner can delete it", 403)
+    conn.execute(T.folder_boards.delete().where(T.folder_boards.c.dashboard_id == did))
     conn.execute(D.delete().where(D.c.id == did))
     return row.name
 
@@ -301,7 +336,7 @@ def show(conn: Connection, ws: str, did: str, view: View, chosen: list[Chosen], 
     """One page of the dashboard, worked out for one reader. A tile that fails says why and the others still show.
 
     ``of`` holds the records that were chosen, by type."""
-    row = _row(conn, ws, did)
+    row = _row(conn, ws, did, view=view)
     body = DashboardBody(name=row.name, **row.definition)
     page = page if page < len(body.pages) else 0
     left_out = 0

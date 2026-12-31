@@ -47,6 +47,7 @@ certification. The gaps are listed in `DATAGRAM_PRODUCTION_GAPS.md`.
 
 - **Ask** is deterministic and runs locally. An external AI summary needs a configured provider, the workspace's `external_ai` setting, **and** a per-request opt-in.
 - **Pip** works without any key (guide mode). With a key, Claude receives the product brief, the page name and the user's own messages. Workspace type names, property names and counts are added **only** when the user ticks "share workspace summary" for that message. Row values and document text are never sent (tested). Each Claude call is audited, and calls are throttled to 20 per user per 10 minutes.
+- **Functions in code** can ask Claude with `ask_model`, only in a workspace where an owner switched on `functions_ask_model` (off by default, apart from `external_ai`). The values that the function hands over are sent, and these can be row values. Properties hidden from some members and kinds of records closed by a label are refused. Agents and programs cannot set it off. Each run that asked is audited, also when it failed or changed nothing. Text in the values can still mislead the model, so actions that matter should need approval.
 
 ## Audit
 

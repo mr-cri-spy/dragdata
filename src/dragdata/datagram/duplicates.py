@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import difflib
 import functools
+import json
 import math
 import re
 import unicodedata
 from array import array
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -177,6 +178,19 @@ class Match:
     bits: float
     reasons: list[str]
     signs: list[str]  # the same evidence for ``fit``: "name:same" or "name:part", then "same:", "similar:" and "different:" with a property
+    judged: str = ""  # the reason among them that a function of the owners gave
+
+
+JUDGED = 10.0  # bits that a function can add: a thousand times as likely. A pair that needs more is not shown to it. It can take away as many as it likes
+
+
+@dataclass(frozen=True, slots=True)
+class Judge:
+    """A function that the owners wrote to judge a pair, see ``matching``."""
+    name: str
+    decides: bool  # it gives how likely it is that both are the same, and not bits for or against it
+    needs: frozenset[str]  # the properties it reads, as they are stored
+    ask: Callable[[dict[str, Any], dict[str, Any]], float | None]  # None when it cannot say
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +200,7 @@ class Tuning:
     ignore: frozenset[str] = frozenset()    # says nothing about whether two records are the same thing
     identify: frozenset[str] = frozenset()  # two records in which this clearly differs are two things
     learned: dict[str, float] = field(default_factory=dict)  # what people's decisions add to a sign, from ``fit``
+    judge: Judge | None = None
 
 
 USUAL = Tuning()
@@ -343,6 +358,8 @@ class Matcher:
         self.tuning = tuning
         skip = {*ignore, *tuning.ignore}
         self.records = _Records()
+        needs = tuning.judge.needs if tuning.judge else frozenset()
+        self.given: list[bytes] = []  # what the judge reads of each record
         seen: dict[str, list[tuple[array[int], array[int]]]] = defaultdict(lambda: [(array("q"), array("I")) for _ in range(PARTS)])
 
         def note(kind: str, what: str, n: int) -> None:
@@ -359,6 +376,8 @@ class Matcher:
             if n is None:
                 continue
             indian += r.indian
+            if tuning.judge:
+                self.given.append(json.dumps({k: props[k] for k in needs & props.keys()}, default=str).encode())
             note(NAME, " ".join(r.words), n)
             for w in set(r.words):
                 note(WORD, w, n)
@@ -452,6 +471,9 @@ class Matcher:
                 signs.append(f"same:{k}")
             else:
                 unsure.append((k, weight / 2))
+        judge = self.tuning.judge
+        if judge:
+            floor -= JUDGED
         if bits + sum(w for _, w in unsure) < floor and not same_name:
             return None
         against: list[str] = []
@@ -472,14 +494,26 @@ class Matcher:
             bits = max(bits, 0.0)  # a rare name twice, and no number that says otherwise: worth asking
         bits = max(-60.0, min(60.0, bits))
         one, two = sorted((a.id, b.id))
-        probability, reasons = 2 ** bits / (1 + 2 ** bits), [first, *sorted(agree), *sorted(against)]
+        judged = ""
+        if judge and bits >= floor:
+            said = judge.ask(*(json.loads(self.given[self.records.at[i]]) for i in (one, two)))
+            if said is not None:
+                if judge.decides:
+                    p = max(1e-6, min(1 - 1e-6, said))
+                    before, bits = 0.0, math.log2(p / (1 - p))
+                else:
+                    before, bits = bits, max(-60.0, bits + min(JUDGED, said))
+                if judge.decides or bits != before:
+                    signs.append("own:for" if bits > before else "own:against")
+                    judged = f"{judge.name} says {round(100 * p, 1):g}%" if judge.decides else f"{judge.name} speaks {'for' if bits > before else 'against'} it"
+        probability, reasons = 2 ** bits / (1 + 2 ** bits), [first, *sorted(agree), *sorted(against), *([judged] if judged else [])]
         # People only decide about pairs that were suggested, so what they say can take one away and never adds one.
         if self.tuning.learned and probability >= self.tuning.sure:
             probability = _chance(weigh(bits, signs, self.tuning.learned))
             change = weigh(0.0, signs, self.tuning.learned)
             if abs(change) >= 0.7:
                 reasons.append(f"Earlier decisions speak {'for' if change > 0 else 'against'} it")
-        return Match(one, two, probability, bits, reasons, signs)
+        return Match(one, two, probability, bits, reasons, signs, judged)
 
     def matches(self, ids: Iterable[str] | None = None, threshold: float | None = None) -> list[Match]:
         threshold = self.tuning.sure if threshold is None else threshold
@@ -487,6 +521,7 @@ class Matcher:
         wanted = range(self.size) if ids is None else {records.at[i] for i in ids if i in records}
         read = functools.lru_cache(maxsize=20_000)(records.number)
         found = []
+        decides = self.tuning.judge is not None and self.tuning.judge.decides
         for n in wanted:  # one record with all that share something with it, so that no list of all pairs is needed
             near = self.blocks.beside(n)
             for others, more in ((near, 0.0), (self.twice.beside(n) - near, SURER)):
@@ -494,8 +529,8 @@ class Matcher:
                     if other < n and other in wanted:
                         continue  # it was compared when the other one was looked at
                     a, b = sorted((n, other), key=records.ids.__getitem__)
-                    m = self.compare(read(a), read(b), floor + more)
-                    if m and m.probability >= threshold and (not more or m.bits >= floor + more):
+                    m = self.compare(read(a), read(b), floor + (0.0 if decides else more))
+                    if m and m.probability >= threshold and (not more or m.bits >= floor + more or decides and m.judged):
                         found.append(m)
         return sorted(found, key=lambda m: (-m.bits, m.a, m.b))
 

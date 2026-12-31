@@ -135,3 +135,8 @@ def test_a_saved_function_named_find_can_still_be_called():
     assert P.read("def f(x: number) -> number:\n    return len(find(Invoice))\n", old).on_records
     with pytest.raises(P.CodeError, match="Write the name of the type"):
         P.read("def f(x: text) -> number:\n    return find(x)\n")
+
+
+def test_exp_goes_as_far_down_as_any_number():
+    assert _run("return exp(x)", -100) > 0 and _run("return exp(x)", -130) > 0
+    assert _run("return exp(x)", -200) == 0 and _run("return exp(x)", -100000) == 0
