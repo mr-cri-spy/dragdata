@@ -1075,7 +1075,7 @@ def _distinctive_title(title: str, key: str) -> bool:
 
 
 COMPARED_AT_ONCE = 20_000  # a type with more objects than this is compared after the file is loaded, by ``matching.look_one``
-MAX_COMPARED = 100_000     # newest objects of a type that are compared with each other
+MAX_COMPARED = 1_000_000   # newest objects of a type that are compared with each other
 
 
 LESS_LIKELY = "how duplicates of this type are found has changed"  # closes a suggestion that can come back
@@ -1083,7 +1083,7 @@ LESS_LIKELY = "how duplicates of this type are found has changed"  # closes a su
 
 @dataclass(slots=True)
 class Compared:
-    """What is told about a record in a suggestion. Not its properties: with 100,000 of them that would be a lot of memory."""
+    """What is told about a record in a suggestion."""
     id: str
     title: str
     key_value: str
@@ -1102,15 +1102,22 @@ def comparable_rows(conn: Connection, type_id: str) -> Iterator[Any]:
             yield r
 
 
-def matcher(conn: Connection, type_id: str, key_property: str | None, tuning: Tuning) -> tuple[dict[str, Compared], Matcher]:
+def matcher(conn: Connection, type_id: str, key_property: str | None, tuning: Tuning) -> Matcher:
     """The records of a type, ready to be compared."""
-    by_id: dict[str, Compared] = {}
+    return Matcher(((r.id, r.title, r.properties or {}) for r in comparable_rows(conn, type_id)),
+                   ignore=[key_property] if key_property else [], tuning=tuning)
 
-    def read() -> Iterator[tuple[str, str, dict]]:
-        for r in comparable_rows(conn, type_id):
-            by_id[r.id] = Compared(r.id, r.title, r.key_value)
-            yield r.id, r.title, r.properties or {}
-    return by_id, Matcher(read(), ignore=[key_property] if key_property else [], tuning=tuning)
+
+def ask_about_all(conn: Connection, ws: str, found: list[Match], again: bool = False) -> int:
+    """Ask about each pair whose records are still there. Some hundred at a time, as a long list can have 100,000 pairs."""
+    o, asked = T.objects.c, 0
+    for i in range(0, len(found), 400):
+        some = found[i:i + 400]
+        there = {r.id: Compared(r.id, r.title, r.key_value) for r in conn.execute(
+            sa.select(o.id, o.title, o.key_value).where(o.id.in_({x for m in some for x in (m.a, m.b)}), o.status == "active"))}
+        before = questions(conn, ws, [mark_of(m.a, m.b) for m in some])
+        asked += sum(ask_about(conn, ws, there[m.a], there[m.b], m, again, before) for m in some if m.a in there and m.b in there)
+    return asked
 
 
 def mark_of(a: str, b: str) -> str:
@@ -1164,8 +1171,7 @@ def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str]) -> tu
             look_soon(conn, ws, tid)
             later += 1
             continue
-        by_id, compared = matcher(conn, tid, key_property, tuning(conn, ws, tid))
-        flagged += sum(ask_about(conn, ws, by_id[m.a], by_id[m.b], m) for m in compared.matches(candidate_ids))
+        flagged += ask_about_all(conn, ws, matcher(conn, tid, key_property, tuning(conn, ws, tid)).matches(candidate_ids))
     return flagged, later
 
 

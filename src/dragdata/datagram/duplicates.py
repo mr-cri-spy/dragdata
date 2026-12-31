@@ -15,8 +15,9 @@ import functools
 import math
 import re
 import unicodedata
+from array import array
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -231,21 +232,108 @@ def fit(decided: list[tuple[float, list[str], bool]]) -> dict[str, float]:
     return {s: round(w, 3) for s, w in learned.items() if abs(w) >= 0.05}
 
 
-def _twice(common: dict[tuple[str, str], list[str]]) -> list[list[str]]:
+class _Groups:
+    """Which records share something: the members of each group, and the groups of each record. In plain arrays, since a
+    million records are in several million groups and a list for each would take gigabytes."""
+
+    def __init__(self) -> None:
+        self.members, self.ends = array("I"), array("I", [0])
+        self.mine, self.starts = array("I"), array("I")
+
+    def add(self, ids: Iterable[int]) -> None:
+        self.members.extend(ids)
+        self.ends.append(len(self.members))
+
+    def close(self, size: int) -> None:
+        """No group comes after this. Now each record can be asked for its own."""
+        self.starts = array("I", bytes(4 * (size + 2)))
+        for n in self.members:
+            self.starts[n + 2] += 1
+        for n in range(2, size + 2):
+            self.starts[n] += self.starts[n - 1]
+        self.mine = array("I", bytes(4 * len(self.members)))
+        for g in range(len(self)):
+            for n in self.of(g):
+                self.mine[self.starts[n + 1]] = g
+                self.starts[n + 1] += 1
+
+    def __len__(self) -> int:
+        return len(self.ends) - 1
+
+    def of(self, group: int) -> array[int]:
+        return self.members[self.ends[group]:self.ends[group + 1]]
+
+    def groups(self, record: int) -> array[int]:
+        return self.mine[self.starts[record]:self.starts[record + 1]]
+
+    def beside(self, record: int) -> set[int]:
+        """The records that share a group with this one."""
+        return set[int]().union(*(self.of(g) for g in self.groups(record))) - {record}
+
+
+class _Records(Mapping[str, Record]):
+    """The records by id. Each is one short text until it is needed, which takes a tenth of the memory."""
+
+    def __init__(self) -> None:
+        self.at: dict[str, int] = {}
+        self.ids: list[str] = []
+        self.packed: list[bytes] = []
+        self.properties: list[str] = []
+        self._number: dict[str, int] = {}
+
+    def add(self, r: Record) -> int | None:
+        """The number it got, or None for one that is there."""
+        if r.id in self.at:
+            return None
+        parts = ["1" if r.indian else "", " ".join(r.words)]
+        for k, v in r.values.items():
+            if k not in self._number:
+                self._number[k] = len(self.properties)
+                self.properties.append(k)
+            parts += str(self._number[k]), v
+        self.at[r.id] = n = len(self.ids)
+        self.ids.append(r.id)
+        self.packed.append("\n".join(parts).encode())  # ``plain`` leaves no line break in anything
+        return n
+
+    def number(self, n: int) -> Record:
+        indian, said, *rest = self.packed[n].decode().split("\n")
+        return Record(self.ids[n], bool(indian), said.split(), {self.properties[int(k)]: v for k, v in zip(rest[::2], rest[1::2])})
+
+    def __getitem__(self, rid: str) -> Record:
+        return self.number(self.at[rid])
+
+    def __contains__(self, rid: object) -> bool:
+        return rid in self.at
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.ids)
+
+    def __len__(self) -> int:
+        return len(self.ids)
+
+
+def _twice(common: list[array[int]], size: int) -> _Groups:
     """Records that share the same two common values, such as a name word and a pincode."""
-    has: dict[str, list[int]] = defaultdict(list)
-    for i, ids in enumerate(common.values()):
-        for rid in ids:
-            has[rid].append(i)
-    out = []
-    for i, ids in enumerate(common.values()):  # one value at a time, as all pairs of values together would take a lot of memory
-        shared: dict[int, list[str]] = defaultdict(list)
-        for rid in ids:
-            for other in has[rid]:
+    has, out = _Groups(), _Groups()
+    for ids in common:
+        has.add(ids)
+    has.close(size)
+    for i in range(len(has)):  # one value at a time, as all pairs of values together would take a lot of memory
+        shared: dict[int, list[int]] = defaultdict(list)
+        for n in has.of(i):
+            for other in has.groups(n):
                 if other > i:
-                    shared[other].append(rid)
-        out += [both for both in shared.values() if 1 < len(both) <= MAX_TWICE]
+                    shared[other].append(n)
+        for both in shared.values():
+            if 1 < len(both) <= MAX_TWICE:
+                out.add(both)
+    out.close(size)
     return out
+
+
+NAME, WORD, START, SOUND = "=", "w", "", "~"  # what a record has beside its values, whose kind is "." and the property
+PARTS = 8  # what records have is counted in so many parts, so that only one of them is in memory as a table
 
 
 class Matcher:
@@ -254,52 +342,79 @@ class Matcher:
     def __init__(self, records: Iterable[tuple[str, str, dict[str, Any]]], ignore: Iterable[str] = (), tuning: Tuning = USUAL):
         self.tuning = tuning
         skip = {*ignore, *tuning.ignore}
-        self.records: dict[str, Record] = {}
-        self.word_count: Counter[str] = Counter()
-        self.name_count: Counter[str] = Counter()
-        self.value_count: dict[str, Counter[str]] = defaultdict(Counter)
+        self.records = _Records()
+        seen: dict[str, list[tuple[array[int], array[int]]]] = defaultdict(lambda: [(array("q"), array("I")) for _ in range(PARTS)])
+
+        def note(kind: str, what: str, n: int) -> None:
+            h = hash((kind, what))
+            hashes, numbers = seen[kind][h % PARTS]
+            hashes.append(h)
+            numbers.append(n)
+
+        indian = 0
         for rid, title, props in records:  # one at a time, so that a long list need not be in memory as it was stored
-            self.records[rid] = Record(rid, latin(title) != title, words(title), {
+            r = Record(rid, latin(title) != title, words(title), {
                 k: v for k, raw in props.items() if k not in skip and raw != title and (v := comparable(raw)) is not None})
-        starts: Counter[str] = Counter()
-        mixed = len({r.indian for r in self.records.values()}) > 1
-        for rid, r in self.records.items():
-            self.word_count.update(set(r.words))
-            self.name_count[" ".join(r.words)] += 1
-            starts.update({x[:4] for x in r.words})
-            for k, v in r.values.items():
-                self.value_count[k][v] += 1
-        blocks: dict[tuple[str, str], list[str]] = defaultdict(list)
-        for rid, r in self.records.items():  # most values are there once, and need no block
+            n = self.records.add(r)
+            if n is None:
+                continue
+            indian += r.indian
+            note(NAME, " ".join(r.words), n)
+            for w in set(r.words):
+                note(WORD, w, n)
             for w in {x[:4] for x in r.words}:
-                if starts[w] > 1:
-                    blocks["", w].append(rid)
-            for w in {sounds(x) for x in r.words} if mixed else ():
-                blocks["~", w].append(rid)
+                note(START, w, n)
             for k, v in r.values.items():
-                if self.value_count[k][v] > 1:
-                    blocks[k, v].append(rid)
-        self.blocks = [ids for ids in blocks.values() if 1 < len(ids) <= MAX_BLOCK]
-        self.twice = _twice({k: ids for k, ids in blocks.items() if len(ids) > MAX_BLOCK and k[0] != "~"}) if len(self.records) > LARGE else []
+                note("." + k, v, n)
+        self.size = len(self.records)
+        if 0 < indian < self.size:
+            for n in range(self.size):
+                for w in {sounds(x) for x in self.records.number(n).words}:
+                    note(SOUND, w, n)
+        self.shared: dict[int, int] = {}  # how many records have it, by its hash. What only one has is not here, which is most of it
+        self.blocks = _Groups()
         # Differing on a two-value property such as Retail or Wholesale says less than on a phone number.
         self.differ: dict[str, float] = {}
         self.unique: set[str] = set()
-        for k, counts in self.value_count.items():
-            total = sum(counts.values())
-            chance = sum((n / total) ** 2 for n in counts.values())
-            if len(counts) > 0.8 * total:
-                self.unique.add(k)
-            usual = DISAGREE_UNIQUE if k in self.unique else DISAGREE
-            self.differ[k] = min(0.0, math.log2(usual / max(1 - chance, usual)))
-        self.size = len(self.records)
+        common: list[array[int]] = []
+        for kind in list(seen):
+            total = different = squares = 0
+            for hashes, numbers in seen.pop(kind):
+                counts = Counter(hashes)
+                total, different = total + len(hashes), different + len(counts)
+                squares += sum(c * c for c in counts.values())
+                several = {h: c for h, c in counts.items() if c > 1}
+                self.shared.update(several)
+                if kind in (NAME, WORD):
+                    continue
+                members: dict[int, array[int]] = {h: array("I") for h in several}
+                for h, n in zip(hashes, numbers):
+                    if h in members:
+                        members[h].append(n)
+                for ids in members.values():
+                    if len(ids) <= MAX_BLOCK:
+                        self.blocks.add(ids)
+                    elif kind != SOUND and self.size > LARGE:
+                        common.append(ids)
+            if kind.startswith("."):
+                k = kind[1:]
+                if different > 0.8 * total:
+                    self.unique.add(k)
+                usual = DISAGREE_UNIQUE if k in self.unique else DISAGREE
+                self.differ[k] = min(0.0, math.log2(usual / max(1 - squares / total ** 2, usual)))
+        self.blocks.close(self.size)
+        self.twice = _twice(common, self.size)
         self.prior = math.log2(PRIOR / (self.size + SMOOTH))
+
+    def _count(self, kind: str, what: str) -> int:
+        return self.shared.get(hash((kind, what)), 1)
 
     def _rarity(self, count: int, floor: float = 0.0) -> float:
         """How often two unrelated records would share this by chance."""
         return max((count + 1) / (self.size + SMOOTH), floor)
 
     def _word_bits(self, w: str) -> float:
-        return math.log2(1 / self._rarity(self.word_count[w], 0.05 if w in GENERIC else 0.0))
+        return math.log2(1 / self._rarity(self._count(WORD, w), 0.05 if w in GENERIC else 0.0))
 
     def _title(self, a: Record, b: Record) -> tuple[float, str, bool]:
         """The evidence of the names, in words, and whether it is the same name."""
@@ -330,7 +445,7 @@ class Matcher:
         unsure: list[tuple[str, float]] = []
         for k in a.values.keys() & b.values.keys():
             x, y = a.values[k], b.values[k]
-            weight = max(0.0, math.log2(AGREE / self._rarity(max(self.value_count[k][x], self.value_count[k][y]))))
+            weight = max(0.0, math.log2(AGREE / self._rarity(max(self._count("." + k, x), self._count("." + k, y)))))
             if x == y:
                 bits += weight
                 agree.append(f"Same {k}")
@@ -353,7 +468,7 @@ class Matcher:
                 signs.append(f"different:{k}")
                 clash = clash or k in self.unique
                 against.append(f"Different {k}")
-        if same_name and not clash and max(self.name_count[" ".join(x.words)] for x in (a, b)) <= 3:
+        if same_name and not clash and max(self._count(NAME, " ".join(x.words)) for x in (a, b)) <= 3:
             bits = max(bits, 0.0)  # a rare name twice, and no number that says otherwise: worth asking
         bits = max(-60.0, min(60.0, bits))
         one, two = sorted((a.id, b.id))
@@ -366,24 +481,22 @@ class Matcher:
                 reasons.append(f"Earlier decisions speak {'for' if change > 0 else 'against'} it")
         return Match(one, two, probability, bits, reasons, signs)
 
-    def candidates(self, ids: Iterable[str], blocks: list[list[str]] | None = None) -> set[tuple[str, str]]:
-        wanted = set(ids) & self.records.keys()
-        out = set()
-        for members in self.blocks if blocks is None else blocks:
-            for x in wanted.intersection(members):
-                out.update((min(x, y), max(x, y)) for y in members if y != x)
-        return out
-
     def matches(self, ids: Iterable[str] | None = None, threshold: float | None = None) -> list[Match]:
         threshold = self.tuning.sure if threshold is None else threshold
-        among = self.records if ids is None else ids
-        floor = math.log2(threshold / (1 - threshold))
-        pairs = self.candidates(among)
-        found = [m for a, b in pairs if (m := self.compare(self.records[a], self.records[b], floor)) and m.probability >= threshold]
-        for a, b in self.candidates(among, self.twice):
-            if (a, b) not in pairs and (m := self.compare(self.records[a], self.records[b], floor + SURER)) and m.bits >= floor + SURER \
-                    and m.probability >= threshold:
-                found.append(m)
+        records, floor = self.records, math.log2(threshold / (1 - threshold))
+        wanted = range(self.size) if ids is None else {records.at[i] for i in ids if i in records}
+        read = functools.lru_cache(maxsize=20_000)(records.number)
+        found = []
+        for n in wanted:  # one record with all that share something with it, so that no list of all pairs is needed
+            near = self.blocks.beside(n)
+            for others, more in ((near, 0.0), (self.twice.beside(n) - near, SURER)):
+                for other in others:
+                    if other < n and other in wanted:
+                        continue  # it was compared when the other one was looked at
+                    a, b = sorted((n, other), key=records.ids.__getitem__)
+                    m = self.compare(read(a), read(b), floor + more)
+                    if m and m.probability >= threshold and (not more or m.bits >= floor + more):
+                        found.append(m)
         return sorted(found, key=lambda m: (-m.bits, m.a, m.b))
 
 

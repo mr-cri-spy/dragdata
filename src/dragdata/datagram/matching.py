@@ -22,8 +22,8 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import db as T
 from .actions import ActionError, _Strict
-from .duplicates import ANY, Match, Tuning, fit, weigh
-from .pipeline import DOCUMENT_CONCEPT, LESS_LIKELY, Compared, ask_about, mark_of, matcher, questions, type_id_for
+from .duplicates import ANY, Tuning, fit, weigh
+from .pipeline import DOCUMENT_CONCEPT, LESS_LIKELY, ask_about_all, matcher, type_id_for
 from .visibility import View
 
 S = T.matching
@@ -32,7 +32,8 @@ ENOUGH, EACH = 10, 3       # decisions before anything is learned, and how many 
 MORE = 5                   # further decisions after which it is learned again
 LAST = 500                  # decisions looked at, the newest
 PARTS = 5                  # each decision is tried with what the other four fifths teach
-LEASE = timedelta(minutes=30)
+LEASE = timedelta(minutes=30)  # and as much again for every
+LEASE_FOR = 200_000        # records of the type
 REST = timedelta(minutes=10)  # between two looks at a large type, however often files arrive
 
 
@@ -212,34 +213,38 @@ def look_soon(conn: Connection, ws: str, tid: str) -> None:
 def look_one(engine: Engine) -> str | None:
     """Compare all records of the next type that is due. Returns its id, or None when nothing is due."""
     now = T.now()
-    lease = now + LEASE
     # A lease that ran out belongs to a look that never finished, since a finished one takes its lease away.
     due = sa.or_(sa.and_(S.c.look_at <= now, S.c.lease_until.is_(None)), S.c.lease_until < now)
     with engine.begin() as conn:
         row = conn.execute(sa.select(S).join(T.workspaces, T.workspaces.c.id == S.c.workspace_id).where(
             due, T.workspaces.c.deleted_at.is_(None)).order_by(S.c.look_at).limit(1)).mappings().first()
-        if row is None or not conn.execute(S.update().where(S.c.id == row["id"], due).values(lease_until=lease, look_at=None)).rowcount:
+        if row is None:
+            return None
+        o = T.objects.c
+        many = conn.execute(sa.select(sa.func.count()).select_from(T.objects).where(o.object_type_id == row["object_type_id"])).scalar_one()
+        lease = now + LEASE * (1 + many // LEASE_FOR)
+        if not conn.execute(S.update().where(S.c.id == row["id"], due).values(lease_until=lease, look_at=None)).rowcount:
             return None
     ws, tid = row["workspace_id"], row["object_type_id"]
     with T.one_moment(engine) as conn:
         t, d = _type(conn, ws, tid), Matching.model_validate(row["definition"])
         learned = {**lesson(decisions(conn, ws, t, d.ignore), SURE[d.ask]), "at": now.isoformat()} if d.learn else None
-        by_id, compared = matcher(conn, tid, t["key_property"], _tuning({**row, "learned": learned}))
+        compared = matcher(conn, tid, t["key_property"], _tuning({**row, "learned": learned}))
         tasks = T.review_tasks.c
-        waiting = conn.execute(sa.select(tasks.id, tasks.payload).where(
-            tasks.workspace_id == ws, tasks.kind == "duplicate", tasks.status == "open")).all()
-        asked_about = sorted({i for task in waiting for i in task.payload["object_ids"]} & by_id.keys())
+        pair = [tasks.payload[("object_ids", i)].as_string() for i in (0, 1)]  # not all of the payload, as there can be 100,000
+        waiting = [(task_id, *sorted(ids)) for task_id, *ids in conn.execute(sa.select(tasks.id, *pair).where(
+            tasks.workspace_id == ws, tasks.kind == "duplicate", tasks.status == "open")) if all(i in compared.records for i in ids)]
+        asked_about = sorted({i for _, *ids in waiting for i in ids})
         before = _changed_at(conn, asked_about)
     found = {(m.a, m.b): m for m in compared.matches()}
     gone = []
-    for task in waiting:
-        a, b = sorted(task.payload["object_ids"])
-        if a in by_id and b in by_id and (a, b) not in found:
+    for task_id, a, b in waiting:
+        if (a, b) not in found:
             m = compared.compare(compared.records[a], compared.records[b])
             if m is not None and m.probability >= compared.tuning.sure:
                 found[a, b] = m  # it shares nothing rare any more, and still holds
             else:
-                gone.append((task.id, a, b))
+                gone.append((task_id, a, b))
     with engine.begin() as conn:
         now_row = conn.execute(sa.select(S.c.definition, S.c.updated_at).where(S.c.id == row["id"], S.c.lease_until == lease).with_for_update()).first()
         if now_row is None:  # it took longer than its lease, and another worker looks or has looked since: that answer is the newer one
@@ -247,7 +252,7 @@ def look_one(engine: Engine) -> str | None:
         if (now_row.definition, now_row.updated_at) != (row["definition"], row["updated_at"]):  # changed, or a property was renamed, meanwhile: that look is still to come
             conn.execute(S.update().where(S.c.id == row["id"]).values(lease_until=None, look_at=T.now()))
             return tid
-        added = _tell(conn, ws, by_id, list(found.values()))
+        added = ask_about_all(conn, ws, list(found.values()), again=True)
         # A record that changed since was compared by who changed it, and that answer is the newer one.
         # One that is being changed right now is missing here, and one that is not stays so until the question is closed.
         after, closed = _changed_at(conn, sorted({i for _, *pair in gone for i in pair}), hold=True), 0
@@ -260,7 +265,7 @@ def look_one(engine: Engine) -> str | None:
             closed += conn.execute(T.review_tasks.update().where(tasks.id.in_(still[i:i + 500]), tasks.status == "open").values(
                 status="superseded", resolved_at=T.now(), resolution={"reason": LESS_LIKELY})).rowcount
         conn.execute(S.update().where(S.c.id == row["id"]).values(
-            lease_until=None, learned=learned, looked={"at": T.now().isoformat(), "compared": len(by_id), "suggested": len(found), "added": added, "closed": closed}))
+            lease_until=None, learned=learned, looked={"at": T.now().isoformat(), "compared": compared.size, "suggested": len(found), "added": added, "closed": closed}))
     return tid
 
 
@@ -272,13 +277,3 @@ def _changed_at(conn: Connection, ids: list[str], hold: bool = False) -> dict[st
         q = sa.select(o.id, o.updated_at).where(o.id.in_(ids[i:i + 500]))
         out.update({r.id: r.updated_at for r in conn.execute(q.with_for_update(read=True, skip_locked=True) if hold else q)})
     return out
-
-
-def _tell(conn: Connection, ws: str, by_id: dict[str, Compared], found: list[Match]) -> int:
-    """Suggest the pairs whose records are still there."""
-    ids = sorted({i for m in found for i in (m.a, m.b)})
-    there: set[str] = set()
-    for i in range(0, len(ids), 500):
-        there.update(conn.execute(sa.select(T.objects.c.id).where(T.objects.c.id.in_(ids[i:i + 500]), T.objects.c.status == "active")).scalars())
-    asked = questions(conn, ws, [mark_of(m.a, m.b) for m in found])
-    return sum(ask_about(conn, ws, by_id[m.a], by_id[m.b], m, again=True, asked=asked) for m in found if m.a in there and m.b in there)
