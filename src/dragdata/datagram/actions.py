@@ -1395,11 +1395,11 @@ def _lookups(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict,
     if not d.lookups:
         return params, {}, []
     from . import lookups  # it builds on this module
-    found, reads = lookups.work_out(conn, ws, d, obj, params)
+    found, reads, given = lookups.work_out(conn, ws, d, obj, params)
     written = {k: found.get(k) for k in sorted(d.set_from_lookups())}
     if seen is not None and {k: exact(v) for k, v in jsonable(written).items()} != {k: exact(v) for k, v in seen.items()}:
         raise ActionError("What was worked out for this action is not the same any more. Look at the new value and send it again", 409)
-    return {**params, **found}, written, reads
+    return given, written, reads
 
 
 def _shares(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, linked: list[list], seen: dict | None = None) -> dict[str, dict]:

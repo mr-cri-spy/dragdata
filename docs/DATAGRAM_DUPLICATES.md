@@ -118,7 +118,7 @@ review queue. What people decide still counts on top, if learning is on.
 - "If it differs, they are different" still holds, whatever the function says.
 - When the function changes, all records are compared again. It cannot be deleted while it is chosen here.
 - If it takes more than 500 steps for each record of the type, and 20 million more, the look stops and says so. The suggestions stay as they were.
-- Who may not see a property that it reads does not see what it said.
+- Who may not see a property that it reads does not see the open questions of this type at all, because that a pair is there tells something too.
 
 Measured with a logistic regression that was fitted to the `dev` sets and written as one function of nine weights. These are the held-back sets, with other names:
 

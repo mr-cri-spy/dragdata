@@ -521,16 +521,16 @@ class Matcher:
         wanted = range(self.size) if ids is None else {records.at[i] for i in ids if i in records}
         read = functools.lru_cache(maxsize=20_000)(records.number)
         found = []
-        surer = 0.0 if self.tuning.judge and self.tuning.judge.decides else SURER
+        decides = self.tuning.judge is not None and self.tuning.judge.decides
         for n in wanted:  # one record with all that share something with it, so that no list of all pairs is needed
             near = self.blocks.beside(n)
-            for others, more in ((near, 0.0), (self.twice.beside(n) - near, surer)):
+            for others, more in ((near, 0.0), (self.twice.beside(n) - near, SURER)):
                 for other in others:
                     if other < n and other in wanted:
                         continue  # it was compared when the other one was looked at
                     a, b = sorted((n, other), key=records.ids.__getitem__)
-                    m = self.compare(read(a), read(b), floor + more)
-                    if m and m.probability >= threshold and (not more or m.bits >= floor + more):
+                    m = self.compare(read(a), read(b), floor + (0.0 if decides else more))
+                    if m and m.probability >= threshold and (not more or m.bits >= floor + more or decides and m.judged):
                         found.append(m)
         return sorted(found, key=lambda m: (-m.bits, m.a, m.b))
 

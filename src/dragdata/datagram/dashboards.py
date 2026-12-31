@@ -174,10 +174,15 @@ def _hold(conn: Connection, ws: str, did: str | None, folder: str | None, view: 
     """Refuse somebody who may not change what is in the folder of this dashboard, or in the one where it is made."""
     at = folder
     if did:
-        _row(conn, ws, did, view=view)
+        _row(conn, ws, did, change=True, view=view)  # held first: whoever moves it is done by then, and where it is now counts
+        if did in labels.closed_boards(conn, ws, user_id, role):
+            raise ActionError("Dashboard not found", 404)
         at = folders.boards(conn, ws).get(did)
     elif folder:
-        folders.stays(conn, ws, folder)
+        try:
+            folders.stays(conn, ws, folder)
+        except LookupError as exc:
+            raise ActionError(str(exc), 404) from exc
     if not folders.may(conn, ws, at, user_id, role):
         raise ActionError(folders.NOT_YOURS if at else "This needs the editor role", 403)
 

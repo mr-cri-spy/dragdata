@@ -247,14 +247,16 @@ under Administration, and it needs a key there or on the server. The setting for
   approve an action that matters.
 - **Only values** go there: numbers, texts, dates, yes or no, and lists of them. A whole record is refused.
 - **What is closed to some members is never sent**, whoever asks: neither a property that is hidden from someone, nor anything of
-  a kind of record that a label closes.
-- **The same question has the same answer** for 30 days. So a person approves what was shown, and nothing is paid twice.
-- **It is noted** in the audit log that a function asked, and how many questions. The answers are stored, the values are not.
+  a kind of record that a label closes. That also holds for a single value that comes from such a record, or from another lookup of the action.
+- **The same question has the same answer** for 30 days. So a person approves what was shown, and a question is not paid
+  twice. Two who ask it at the same moment wait for one answer, within one server process.
+- **It is noted** in the audit log that a function asked, and how many questions, also for a preview and for an action that was
+  refused in the end, because the values were sent by then. The answers are stored, the values are not.
 - **Members ask it** on the Functions page or in an action. A formula, metric, rule, table step, dashboard, agent or program cannot.
 
 | Limit | |
 |---|---|
-| One question | 25 seconds, 12,000 characters of values |
+| One question | 25 seconds, 12,000 characters of values, 20 lists inside each other |
 | One run of a function | 5 questions |
 | One workspace | 30 questions a minute and 500 a day, counted by each server process and from zero after a restart |
 | The whole server | 3 questions at the same time |

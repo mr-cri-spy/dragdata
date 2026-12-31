@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
-import { del, get, post, put } from "../api";
+import { del, draftOf, get, post, put } from "../api";
 import { DraftButton } from "../components/drafts";
 import { useFolders, type Folders } from "../components/folders";
 import { RunAction, type ActionType } from "../components/actions";
@@ -205,7 +205,7 @@ function Editor({ ws, start, from, owner, folders, loose, onSaved, onClose }: { 
   const [at, setAt] = useState<number | null>(null); // the tile that is open; the length means a new one
   const { run, busy } = useAction();
   const [page, setPage] = useState(0);
-  const [moved, setMoved] = useState(start.folder_id); // where it is now
+  const drafted = !!draftOf(ws); // folders are not part of a draft, and moving it would change who sees the dashboard now
   const here = d.tiles.map((t, i) => ({ t, i })).filter((x) => (x.t.page ?? 0) === page);
   const swap = (a: number, b: number) => { const tiles = [...d.tiles]; [tiles[a], tiles[b]] = [tiles[b], tiles[a]]; setD({ ...d, tiles }); };
   const addPage = () => { const pages = d.pages.length ? d.pages : ["Page 1"]; let n = pages.length + 1; while (pages.includes(`Page ${n}`)) n += 1; setD({ ...d, pages: [...pages, `Page ${n}`] }); setPage(pages.length); };
@@ -216,18 +216,16 @@ function Editor({ ws, start, from, owner, folders, loose, onSaved, onClose }: { 
   const filters = d.filters.filter((f) => props.includes(f));
   const says = (t: Tile) => t.kind === "note" ? t.text : t.kind === "query" ? t.title || from.queries.find((s) => s.id === t.query)?.name || "A saved query that is gone" : t.kind === "function" ? t.title || from.functions.find((f) => f.name === t.function)?.use || `${t.function}, which cannot be asked here`: t.kind === "record" ? t.title || `The chosen ${typeOf(t)?.name}` : t.title || from.measures.find((m) => m.name === t.measure)?.title || typeOf(t)?.name || t.measure;
   const save = () => { const body = { name: d.name.trim(), tiles: d.tiles, filters, pages: d.pages.map((p) => p.trim()), version: d.version, for_limited: d.for_limited }; run(async () => {
-    if (!d.id) return post<{ id: string }>(`/workspaces/${ws}/dashboards${d.folder_id ? `?folder_id=${d.folder_id}` : ""}`, body);
-    // Moved first: if that is refused, nothing else has changed yet, and the page still holds the edit.
-    if (d.folder_id !== moved) { await post(`/workspaces/${ws}/folders/dashboards`, { dashboard_id: d.id, folder_id: d.folder_id }); setMoved(d.folder_id); }
-    return put<{ id: string }>(`/workspaces/${ws}/dashboards/${d.id}`, body);
+    const into = !drafted && d.folder_id !== (d.id ? start.folder_id : null) ? `?folder_id=${d.folder_id ?? ""}` : "";
+    return d.id ? put<{ id: string }>(`/workspaces/${ws}/dashboards/${d.id}${into}`, body) : post<{ id: string }>(`/workspaces/${ws}/dashboards${into}`, body);
   }, "Dashboard saved").then((r) => { if (r) onSaved(r.id); }); };
   return (
     <div className="stack">
       <div className="row between wrap">
         <Field label="Name"><input className="input" value={d.name} maxLength={80} onChange={(e) => setD({ ...d, name: e.target.value })} /></Field>
-        {folders.items.length > 0 && <Field label="Folder"><select className="input" value={d.folder_id ?? ""} onChange={(e) => setD({ ...d, folder_id: e.target.value || null })}>
-          {loose && <option value="">None</option>}{folders.items.filter((f) => f.may_change).map((f) => <option key={f.id} value={f.id}>{f.path}{f.covered.length ? ` (${f.covered.join(", ")})` : ""}</option>)}
-        </select></Field>}
+        {folders.items.length > 0 && <Field label="Folder"><select className="input" disabled={drafted} value={drafted && !d.id ? "" : d.folder_id ?? ""} onChange={(e) => setD({ ...d, folder_id: e.target.value || null })}>
+          {(loose || drafted) && <option value="">None</option>}{folders.items.filter((f) => f.may_change).map((f) => <option key={f.id} value={f.id}>{f.path}{f.covered.length ? ` (${f.covered.join(", ")})` : ""}</option>)}
+        </select>{drafted && <span className="xs muted">Choose it when the draft is done</span>}</Field>}
         <span className="row"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !d.name.trim()} onClick={save}>Save dashboard</button></span>
       </div>
       {!d.id && d.tiles.length === 0 && from.types.some((t) => t.count > 0 && t.leads.length > 0) && (

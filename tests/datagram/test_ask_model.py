@@ -177,6 +177,80 @@ def test_what_goes_wrong_there_is_said_without_the_key(w):
     assert ["fallbacks" in a for a in w.asked] == [True, False]
 
 
+def _noted(w):
+    a = T.audit_events.c
+    with w.dg.rt.engine.connect() as conn:
+        return [(r.target, r.detail["questions"]) for r in conn.execute(sa.select(a.target, a.detail).where(a.action == "function.asked_model").order_by(a.id))]
+
+
+def test_what_was_sent_is_noted_whatever_comes_of_it(w):
+    _ready(w, LIMIT)
+    w.says = "no JSON"
+    _action(w)
+    w.submit(parameters={}, status=409)
+    assert _noted(w) == [("by_model", 1)] and w.kept() == 0
+    w.says = {"answer": 500}
+    w.call("POST", "action-types/raise_limit/worked-out", {"object_id": w.ids["C1"], "parameters": {}})
+    assert _noted(w) == [("by_model", 1)] * 2 and w.kept() == 1  # a look before, which changes nothing else
+    assert w.submit(parameters={})["status"] == "applied" and len(w.asked) == 2
+    w.says = {"answer": 700}
+    _action(w, checks=[{"property": "city", "op": "eq", "value": "nowhere", "message": "Not here"}])
+    w.submit("C3", parameters={}, status=409)
+    assert len(w.asked) == len(_noted(w)), "one line for each time that something was sent"
+
+
+def test_two_who_ask_the_same_at_once_are_answered_once(w):
+    from concurrent.futures import ThreadPoolExecutor
+    from time import sleep
+    memory, asked = M._Memory(), []
+
+    def one(_):
+        with memory.turn("k"):
+            if memory.get("k") is None:
+                asked.append(1)
+                sleep(0.1)
+                memory.put("k", b"{}")
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(one, range(4)))
+    assert asked == [1] and not memory.turns
+
+
+def test_lists_that_grow_when_they_are_written_out(w):
+    _ready(w, '''def big(message: text) -> text:
+    a = [message]
+    for i in range(18):
+        a = [a, a]
+    return ask_model("What?", gives="text", a=a)
+''')
+    assert "at once" in w.ask("big", 409)["detail"] and not w.asked
+
+
+def test_a_plain_value_of_a_closed_record_is_not_sent(w):
+    """The function gets the name alone, which a label leaves readable, so nothing in it says which record it is of."""
+    _ready(w, '''def by_name(who: text) -> text:
+    return ask_model("Who is it?", gives="text", who=who)
+''')
+    w.code("def called(customer: Customer) -> text:\n    return customer.name\n")
+    w.says = {"answer": "a trader"}
+
+    def action(first, second, status=200):
+        return w.call("PUT", "action-types", {
+            "name": "raise_limit", "title": "Say who", "object_type_id": w.type_id, "requires_approval": False, "parameters": [], "checks": [],
+            "lookups": [*first, {"name": "found", "label": "Found", "type": "text", "function": "by_name", "inputs": [{"name": "who", **second}]}],
+            "edits": [{"op": "set_property", "property": "about", "lookup": "found"}]}, status)
+    label = {"id": None, "name": "Private", "people": [], "kinds": [], "types": [], "properties": []}
+    lid = w.call("PUT", "labels", label)["id"]
+    through = {"name": "called", "label": "Called", "type": "text", "function": "called", "inputs": [{"name": "customer", "special": "object_id"}]}
+    for key, first, second in (("C1", [], {"property": "name"}), ("C2", [through], {"lookup": "called"})):
+        w.call("PUT", "labels", {**label, "id": lid})
+        action(first, second)
+        w.asked.clear()
+        assert w.submit(key, parameters={})["status"] == "applied" and len(w.asked) == 1
+        w.call("PUT", "labels", {**label, "id": lid, "types": [w.type_id]})
+        w.asked.clear()
+        assert "A label closes Customer" in w.submit("C3", parameters={}, status=409)["detail"] and not w.asked
+
+
 def test_an_action_changes_a_record_by_what_a_model_says(w):
     _ready(w, LIMIT)
     w.says = {"answer": 500}

@@ -287,6 +287,11 @@ def closed_boards(conn: Connection, ws: str, user_id: str | None, role: str = "v
     return {b for lid, ids in folders.labelled_boards(conn, ws).items() if lid in shut for b in ids}
 
 
+def sees_all(conn: Connection, ws: str, user_id: str, role: str) -> bool:
+    """Whether no label keeps anything from them now."""
+    return not _shut(conn, ws, user_id, role)
+
+
 def shuts(conn: Connection, ws: str, fid: str, user_id: str, role: str) -> bool:
     """Whether a label on this folder, or on one around it, closes it to someone."""
     return bool(folders.labels_at(conn, ws, fid) & _shut(conn, ws, user_id, role))

@@ -652,13 +652,20 @@ def serve(server: DataGramMCP, stdin: TextIO = sys.stdin, stdout: TextIO = sys.s
                 stdout.flush()
 
 
+def connected(settings: Settings) -> Engine:
+    """The database as the web app opens it, so that a function which asks another system can read its key."""
+    engine = T.make_engine(settings.database_url)
+    engine.update_execution_options(datagram_settings=settings)
+    return engine
+
+
 def main(argv: list[str] | None = None) -> None:  # pragma: no cover - process entry point
     p = argparse.ArgumentParser(description="DataGram MCP server (stdio), scoped to one workspace")
     p.add_argument("--workspace", required=True, help="Workspace id, e.g. ws_123")
     p.add_argument("--actor", default="mcp-agent", help="Name recorded on proposals and audit events")
     args = p.parse_args(argv)
     settings = load_settings()
-    engine = T.make_engine(settings.database_url)
+    engine = connected(settings)
     try:
         server = DataGramMCP(engine, args.workspace, settings, args.actor)
     except sa.exc.DBAPIError as exc:

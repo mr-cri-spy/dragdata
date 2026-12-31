@@ -38,6 +38,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from . import actions as AX
+from . import ask_model
 from . import asking as ASK
 from . import attached
 from . import code_functions as CF
@@ -781,7 +782,7 @@ def build_program_router(rt: Runtime) -> APIRouter:
     def action(name: str, body: Asked, g: dict = Depends(bearer)) -> dict:
         if "propose" not in g["scopes"]:
             raise HTTPException(403, ONLY_READS)
-        with reading() as conn, conn.begin() as work:
+        with ask_model.noted(rt.engine, g["user"]["id"] if "user" in g else None), reading() as conn, conn.begin() as work:
             out = ask(conn, g, name, body, body.check_only)
             if body.check_only:
                 work.rollback()
@@ -794,7 +795,7 @@ def build_program_router(rt: Runtime) -> APIRouter:
         if "propose" not in g["scopes"]:
             raise HTTPException(403, ONLY_READS)
         runs = []
-        with reading() as conn, conn.begin() as work:
+        with ask_model.noted(rt.engine, g["user"]["id"] if "user" in g else None), reading() as conn, conn.begin() as work:
             for n, one in enumerate(body.asks, 1):
                 try:
                     runs.append(ask(conn, g, one.action, one, body.check_only))

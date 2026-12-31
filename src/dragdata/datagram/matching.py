@@ -68,8 +68,10 @@ def _row(conn: Connection, ws: str, tid: str) -> Any:
     return conn.execute(sa.select(S).where(S.c.workspace_id == ws, S.c.object_type_id == tid)).mappings().first()
 
 
-def takes(f: P.Function, properties: Mapping[str, str], fs: dict[str, P.Function]) -> tuple[dict[str, str], dict[str, str]]:
-    """Which input takes which property of the one record, and of the other. Refuses a function that cannot judge a pair."""
+def takes(f: P.Function, properties: Mapping[str, str], fs: dict[str, P.Function], was: Judging | None = None) -> tuple[dict[str, str], dict[str, str]]:
+    """Which input takes which property of the one record, and of the other. Refuses a function that cannot judge a pair. With ``was`` an input
+    of the same function takes what it took before, whose name may have changed since."""
+    before = {**was.first, **was.second} if was and was.function == f.name else {}
     if f.on_records or f.on_tables:
         raise ActionError(f"{f.name} works on {'whole tables' if f.on_tables else 'records'}. A function that judges a pair gets values of both, such as phone_1 and phone_2")
     if f.gives != P.NUMBER:
@@ -79,6 +81,7 @@ def takes(f: P.Function, properties: Mapping[str, str], fs: dict[str, P.Function
     sides: dict[str, dict[str, str]] = {"1": {}, "2": {}}
     for name, kind, _ in f.inputs:
         prop, _, side = name.rpartition("_")
+        prop = before.get(name, prop)
         if side not in sides or prop not in properties:
             raise ActionError(f"{name} of {f.name} has to be a property with _1 or _2 at its end, for the one record and the other")
         if kind not in (P.TEXT, properties[prop]):  # a phone that is kept as a number can be read as a text
@@ -246,11 +249,13 @@ def shown(conn: Connection, ws: str, tid: str, view: View) -> dict:
     functions = []
     for f in fs.values():
         try:
-            takes(f, properties, fs)
+            takes(f, properties, fs, d.judge)
         except ActionError:
             continue
         functions.append({"name": f.name, "use": f.use, "about": f.about})
     secret = _hidden(d.judge, tid, view)
+    if secret:  # how often people agreed with it tells what it says
+        weights = [w for w in weights if not w["sign"].startswith("own:")]
     return {**d.model_dump(exclude={"judge"}), "judge": {"function": d.judge.function, "how": d.judge.how} if d.judge and not secret else None,
             "judge_kept": secret, "functions": functions, "ignore": [p for p in d.ignore if not view.hides(tid, p)], "identify": [p for p in d.identify if not view.hides(tid, p)],
             "properties": [p for p in _choosable(t) if not view.hides(tid, p)], "lesson": {**taught, "weights": weights[:12], "needs": ENOUGH, "each": EACH},
@@ -277,7 +282,7 @@ def save(conn: Connection, ws: str, tid: str, body: Matching, view: View, user: 
         fs, properties = _can_judge(conn, ws, tid, t, view)
         if body.judge.function not in fs:
             raise ActionError(f"There is no function {body.judge.function} here")
-        first, second = takes(fs[body.judge.function], properties, fs)
+        first, second = takes(fs[body.judge.function], properties, fs, judge)
         judge = Judging(function=body.judge.function, how=body.judge.how, first=first, second=second)
     else:
         judge = None
@@ -371,11 +376,11 @@ def _compare(engine: Engine, ws: str, tid: str, row: Any, now: datetime) -> tupl
             tasks.workspace_id == ws, tasks.kind == "duplicate", tasks.status == "open")) if all(i in compared.records for i in ids)]
         asked_about = sorted({i for _, *ids in waiting for i in ids})
         before = _changed_at(conn, asked_about)
-    found = {(m.a, m.b): m for m in compared.matches()}
+    found, floor = {(m.a, m.b): m for m in compared.matches()}, math.log2(compared.tuning.sure / (1 - compared.tuning.sure))
     gone = []
     for task_id, a, b in waiting:
         if (a, b) not in found:
-            m = compared.compare(compared.records[a], compared.records[b])
+            m = compared.compare(compared.records[a], compared.records[b], floor)
             if m is not None and m.probability >= compared.tuning.sure:
                 found[a, b] = m  # it shares nothing rare any more, and still holds
             else:

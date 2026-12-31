@@ -130,6 +130,44 @@ def test_a_draft_keeps_to_the_folders_too(t):
     assert r.status_code in (404, 409)
 
 
+def test_a_dashboard_moves_with_what_is_in_it_or_not_at_all(t):
+    top, away = _folder(t, "Board"), _folder(t, "Finance")
+    did = t.board("Figures", top)
+
+    def put(folder, version, text, status=200, client=None):
+        return t.call("PUT", f"dashboards/{did}?folder_id={folder}", {"name": "Figures", "tiles": [{"kind": "note", "text": text}], "version": version}, status, client)
+    put(away, 7, "old", 409)
+    t.team(away, only=True)
+    put(away, 1, "not mine", 403, t.editor)
+    put("fld_none", 1, "nowhere", 404)
+    assert t.boards()["Figures"][0] == top and "hello" in str(t.get(f"dashboards/{did}"))
+    put(away, 1, "both")
+    assert t.boards()["Figures"][0] == away and "both" in str(t.get(f"dashboards/{did}"))
+    t.board("Figures", did=did, version=2)
+    assert t.boards()["Figures"][0] == away  # nothing was said about it
+    put("", 3, "out")
+    assert t.boards()["Figures"][0] is None
+    with t.dg.rt.engine.connect() as conn:
+        a = T.audit_events.c
+        assert conn.execute(sa.select(sa.func.count()).where(a.action == "dashboard.moved", a.target == did)).scalar() == 2
+    t.board("New", "fld_none", status=404)
+    t.put(did, "fld_none", 404)
+    rid = t.call("POST", "drafts", {"name": "Mine"})["id"]
+    r = t.c.put(f"/api/dg/workspaces/{t.ws}/dashboards/{did}?folder_id={top}", json={"name": "Figures", "tiles": [], "version": 4}, headers={**H, "X-DataGram-Draft": rid})
+    assert r.status_code == 409 and "does not move one" in r.json()["detail"]
+
+
+def test_the_name_of_a_deleted_dashboard_stays_with_its_label(t):
+    second = t.member("second@example.com", "owner")
+    top = _folder(t, "Board")
+    me = next(m["id"] for m in t.get("members")["items"] if m["role"] == "owner" and m["email"] != "second@example.com")
+    t.call("PUT", "labels", {"id": None, "name": "Kept", "folders": [top], "people": [me], "keepers": [me]})
+    did = t.board("Take over Zebra Ltd", top)
+    t.call("DELETE", f"dashboards/{did}")
+    told = lambda c=None: str([x for x in t.get("audit", c)["items"] if x["target"] == did])  # noqa: E731
+    assert "Zebra" in told() and "Zebra" not in told(second)
+
+
 def test_a_label_on_the_folder_hides_its_dashboards(t):
     top = _folder(t, "Board")
     low = _folder(t, "Plans", top)

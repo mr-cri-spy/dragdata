@@ -92,7 +92,7 @@ An owner can give a folder a team, with "Team" on the Uploads page. It counts in
 - Who leaves the workspace leaves its teams.
 
 Code: `folders.py`. `GET` and `PUT /api/dg/workspaces/{ws}/folders`, `DELETE .../folders/{id}`, `POST .../folders/files` and `.../folders/dashboards`,
-`PUT .../folders/{id}/team`, and `GET .../files?folder_id=` for the files in a folder and in those inside it.
+`PUT .../dashboards/{id}?folder_id=` to change and move a dashboard at once, `PUT .../folders/{id}/team`, and `GET .../files?folder_id=` for the files in a folder and in those inside it.
 
 ## Whole kinds of records
 

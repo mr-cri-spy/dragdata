@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { del, post, put } from "../api";
 import { KEYS } from "./sources";
@@ -45,8 +45,11 @@ export function SystemsPanel({ ws }: { ws: string }) {
   );
 }
 
+/** JSON without its escapes, in which { can also be written as \u007b. While it is being written it may not be JSON yet. */
+const plain = (body: string) => { try { return JSON.stringify(JSON.parse(body)); } catch { return body; } };
+
 /** The names in small letters between { and }, once each, in the address and the body. */
-const gapsOf = (f: Asked) => [...new Set([...(f.url + (f.method === "POST" ? f.body : "")).matchAll(/\{([a-z][a-z0-9_]*)\}/g)].map((m) => m[1]))];
+const gapsOf = (f: Asked) => [...new Set([...(f.url + (f.method === "POST" ? plain(f.body) : "")).matchAll(/\{([a-z][a-z0-9_]*)\}/g)].map((m) => m[1]))];
 
 function Editor({ ws, old, onClose, onSaved }: { ws: string; old: System | null; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState<Asked>(() => old ? Object.fromEntries(Object.keys(NEW).map((k) => [k, old[k as keyof Asked]])) as unknown as Asked : NEW);
@@ -54,11 +57,13 @@ function Editor({ ws, old, onClose, onSaved }: { ws: string; old: System | null;
   const [values, setValues] = useState<Record<string, string>>({});
   const [found, setFound] = useState<Found | null>(null);
   const { run, busy } = useAction();
-  const set = (x: Partial<Asked>) => { setF({ ...f, ...x }); setFound(null); };
+  const turn = useRef(0); // an answer counts only while nothing was changed since it was asked for
+  const forget = () => { turn.current += 1; setFound(null); };
+  const set = (x: Partial<Asked>) => { setF({ ...f, ...x }); forget(); };
   const keyName = KEYS.find(([v]) => v === f.secret_in)?.[2] ?? "";
   const gaps = gapsOf(f);
   const body = () => ({ ...f, body: f.method === "POST" ? f.body : "", secret_name: keyName ? f.secret_name.trim() : "", secret: f.secret_in !== "none" && secret ? secret : null });
-  const attempt = () => run(() => post<Found>(`/workspaces/${ws}/outside-systems/try`, { ...body(), values: Object.fromEntries(gaps.filter((g) => values[g]).map((g) => [g, values[g]])) })).then((r) => setFound(r ?? null));
+  const attempt = () => { const mine = ++turn.current; run(() => post<Found>(`/workspaces/${ws}/outside-systems/try`, { ...body(), values: Object.fromEntries(gaps.filter((g) => values[g]).map((g) => [g, values[g]])) })).then((r) => { if (mine === turn.current) setFound(r ?? null); }); };
   const save = () => run(() => put(`/workspaces/${ws}/outside-systems`, body()), "System saved").then((r) => { if (r) onSaved(); });
   const ready = f.name && f.url.length > 8;
   return (
@@ -71,13 +76,13 @@ function Editor({ ws, old, onClose, onSaved }: { ws: string; old: System | null;
       {f.method === "POST" && <p className="small muted">Use this only for questions. The same one can be asked more than once, for example before and after an approval. To tell a system about a change, add a webhook.</p>}
       <Field label="Key"><select className="input" value={f.secret_in} onChange={(e) => set({ secret_in: e.target.value })}><option value="none">It needs no key</option>{KEYS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
       {keyName && <Field label={keyName}><input className="input" value={f.secret_name} onChange={(e) => set({ secret_name: e.target.value })} /></Field>}
-      {f.secret_in !== "none" && <Field label={old?.has_secret ? "New key (leave empty to keep the saved one)" : "The key itself"}><input className="input" type="password" autoComplete="off" value={secret} onChange={(e) => { setSecret(e.target.value); setFound(null); }} /></Field>}
+      {f.secret_in !== "none" && <Field label={old?.has_secret ? "New key (leave empty to keep the saved one)" : "The key itself"}><input className="input" type="password" autoComplete="off" value={secret} onChange={(e) => { setSecret(e.target.value); forget(); }} /></Field>}
       <Field label="Where the answer is (optional)"><input className="input mono" value={f.answer} onChange={(e) => set({ answer: e.target.value })} /><span className="xs muted">{"Such as data.rates. Empty: all of it"}</span></Field>
       <Field label="Keep an answer for"><select className="input" value={f.keep_minutes} onChange={(e) => set({ keep_minutes: Number(e.target.value) })}>{[...KEPT, ...(KEPT.some(([m]) => m === f.keep_minutes) ? [] : [[f.keep_minutes, `${f.keep_minutes} minutes`] as [number, string]])].map(([m, l]) => <option key={m} value={m}>{l}</option>)}</select></Field>
       <label className="check"><input type="checkbox" checked={f.for_programs} onChange={(e) => set({ for_programs: e.target.checked })} /> Agents and programs with a token may ask it too, through a function</label>
       {gaps.length > 0 && <fieldset className="stack tight" style={{ border: 0, padding: 0, margin: 0 }}>
         <legend className="small muted">To try it, fill in{f.method === "POST" && " (each is sent as text here)"}</legend>
-        {gaps.map((g) => <Field key={g} label={g}><input className="input" value={values[g] ?? ""} onChange={(e) => { setValues({ ...values, [g]: e.target.value }); setFound(null); }} /></Field>)}
+        {gaps.map((g) => <Field key={g} label={g}><input className="input" value={values[g] ?? ""} onChange={(e) => { setValues({ ...values, [g]: e.target.value }); forget(); }} /></Field>)}
       </fieldset>}
       <div aria-live="polite">{found && (found.found ? <><p className="small">It answered:</p><pre className="mono xs" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 180, overflow: "auto" }}>{found.answer}{found.cut && " …"}</pre></> : <p className="small">It has nothing for this. The function gets a blank.</p>)}</div>
     </Modal>

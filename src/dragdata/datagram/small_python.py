@@ -511,8 +511,8 @@ def _likeness(run: _Run, a: Any, b: Any) -> Decimal:
 
 
 def _exp(n: Decimal) -> Decimal:
-    """e to the power of n, which turns the sum of a trained model into a chance: ``1 / (1 + exp(-x))``."""
-    return Decimal(0) if n < SMALLEST * 2 else _number(min(n, Decimal(100)).exp())
+    """e to the power of n, which turns the sum of a trained model into a chance: ``1 / (1 + exp(-x))``. Below -140 it has more zeros than ``SMALLEST``."""
+    return Decimal(0) if n < -140 else _number(min(n, Decimal(100)).exp())
 
 
 FUNCTIONS: dict[str, tuple[Callable, int, int]] = {  # how it works, and how many values it takes

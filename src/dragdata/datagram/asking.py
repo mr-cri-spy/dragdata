@@ -16,7 +16,6 @@ from . import code_functions as CF
 from . import db as T
 from . import small_python as P
 from .actions import ActionError, Scalar, _Strict
-from .ask_model import Asker
 from .by_function import Hidden, World
 from .pipeline import jsonable
 from .small_python import CodeError, Record
@@ -72,17 +71,16 @@ def _work_out(conn: Connection, ws: str, f: P.Function, ready: dict[str, P.Funct
         raise ActionError(f"{f.name} could not work it out: {exc}", 409) from exc
 
 
-def ask(conn: Connection, ws: str, name: str, given: dict[str, Any], view: View, models: list[Asker] | None = None) -> dict:
-    """``models`` gets the one that asked a model, for the caller to note what it was told. Without it, no model is asked."""
+def ask(conn: Connection, ws: str, name: str, given: dict[str, Any], view: View, models: bool = False) -> dict:
+    """``models``: it may ask a model. The caller sees to it that this is noted, see ``ask_model.noted``."""
     ready = CF.ready(conn, ws)
     f = _found(ready, name, given)
-    if f.model and models is None:
+    if f.model and not models:
         raise ActionError(f"{f.name} asks a model, so only a person can ask it, on the Functions page or in an action", 409)
     if f.model:  # what is sent there has to be open to every member, whoever asks
         view = View.load(conn, ws)
     world, today = World(conn, ws, view, "some members" if f.model else "you"), T.now().date()
-    if models is not None:
-        models.append(world.model)
+    world.model.name = f.name
     out, records = _work_out(conn, ws, f, ready, given, world)
 
     def shown(r: Any) -> dict:

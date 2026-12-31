@@ -25,6 +25,7 @@ import time
 import urllib.parse
 from collections import OrderedDict, defaultdict, deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import date
@@ -56,6 +57,7 @@ KEPT_BYTES = 8 * 1024 * 1024  # of all answers that are remembered
 _NAME = r"^[^\x00-\x20\x7f-\uffff]*$"
 _GAP = re.compile(r"\{([a-z][a-z0-9_]{0,39})\}")
 _WAITS = threading.BoundedSemaphore(AT_ONCE)
+_RESOLVERS = ThreadPoolExecutor(AT_ONCE, "resolve")  # looking up a host has no time limit of its own
 _BY_PROGRAM: ContextVar[bool] = ContextVar("asked_by_a_program", default=False)
 
 
@@ -114,7 +116,8 @@ class System(_Strict):
 
     @property
     def gaps(self) -> list[str]:
-        return list(dict.fromkeys(_GAP.findall(self.url + (self.body if self.method == "POST" else ""))))
+        texts = _texts(_loads(self.body or "{}")) if self.method == "POST" else ()  # read as JSON, where { can also be written as \u007b
+        return list(dict.fromkeys(g for text in (self.url, *texts) for g in _GAP.findall(text)))
 
     @property
     def use(self) -> str:
@@ -127,6 +130,13 @@ class SaveBody(System):
 
 class TryBody(SaveBody):
     values: dict[str, Scalar] = Field(default_factory=dict, max_length=P.MAX_INPUTS)
+
+
+def _texts(doc: Any) -> Iterator[str]:
+    if isinstance(doc, str):
+        yield doc
+    for x in doc.values() if isinstance(doc, dict) else doc if isinstance(doc, list) else ():
+        yield from _texts(x)
 
 
 def _names(doc: Any) -> Iterator[str]:
@@ -211,15 +221,21 @@ def _send(s: System, secret: str, target: str, body: bytes | None) -> tuple[int,
     check_url(_GAP.sub("x", s.url))
     if secret and s.secret_in == "address":
         target += ("&" if "?" in target else "?") + urllib.parse.urlencode({s.secret_name: secret})
-    conn = _PinnedConnection(where, resolve(where))
+    until = time.monotonic() + SECONDS
+    try:
+        address = _RESOLVERS.submit(resolve, where).result(SECONDS)
+    except TimeoutError as exc:  # the look goes on, in one of a few threads that nothing else waits for
+        raise CodeError(f"{s.name} did not answer within {SECONDS} seconds") from exc
+    conn = _PinnedConnection(where, address)
+    conn.until = until
     late, wire = threading.Event(), conn.sock  # ``conn`` lets go of it when the other side closes after its answer
 
     def cut() -> None:
         late.set()
-        if wire is not None:
+        if (open_now := wire or conn.sock) is not None:
             with suppress(OSError):
-                wire.shutdown(socket.SHUT_RDWR)
-    timer = threading.Timer(SECONDS, cut)  # an answer that comes in drops never runs into the time limit of a single read
+                open_now.shutdown(socket.SHUT_RDWR)
+    timer = threading.Timer(max(0.0, until - time.monotonic()), cut)  # an answer that comes in drops never runs into the time limit of a single read
     timer.daemon = True
     timer.start()
     try:
@@ -418,7 +434,9 @@ def _ready(conn: Connection, body: SaveBody, old: Any) -> tuple[System, str]:
     if s.secret_in == "none":
         return s, ""
     if body.secret:
-        return s, body.secret.strip()
+        if not (secret := body.secret.strip()):
+            raise ActionError("The key holds only spaces. Enter it again, or leave it empty to keep the one that is there")
+        return s, secret
     if old is None or not old.ciphertext:
         raise ActionError("Enter the key")
     was = System.model_validate(old.definition)

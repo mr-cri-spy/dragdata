@@ -137,6 +137,47 @@ def test_an_answer_in_drops_does_not_hold_the_server(w, monkeypatch):
     assert time.monotonic() - began < 1.1
 
 
+def test_looking_up_the_host_does_not_hold_the_server_either(w, monkeypatch):
+    _rates(w)
+    monkeypatch.setattr(O, "SECONDS", 0.2)
+    monkeypatch.setattr(O, "resolve", lambda host: time.sleep(1.5) or "203.0.113.9")
+    began = time.monotonic()
+    assert "did not answer within" in w.ask(status=409)["detail"] and time.monotonic() - began < 1.2
+
+
+def test_a_connection_is_made_in_the_time_that_is_left():
+    """A server that takes the connection and then says nothing."""
+    import socket
+
+    from dragdata.datagram.webhooks import _PinnedConnection
+    real, waits = socket.create_connection, []
+    with socket.create_server(("127.0.0.1", 0)) as quiet:
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(socket, "create_connection", lambda at, timeout: waits.append(timeout) or real(quiet.getsockname(), timeout))
+            conn = _PinnedConnection("example.com", "203.0.113.9")
+            conn.until = time.monotonic() + 0.3
+            began = time.monotonic()
+            with pytest.raises(OSError):
+                conn.connect()
+    assert time.monotonic() - began < 2 and 0 < waits[0] <= 0.3 and conn.sock is None
+
+
+def test_a_key_of_spaces_and_a_gap_written_with_escapes(w):
+    w.online(lambda q, h: {"ok": True})
+    assert "only spaces" in w.system(422, secret="   ")["detail"]
+    w.system(name="tax", url="https://api.example.com/check", method="POST", secret_in="none", answer="ok", body='{"who": "\\u007bwho}"}')
+    assert next(s for s in w.get("outside-systems")["items"] if s["name"] == "tax")["gaps"] == ["who"]
+
+
+def test_the_server_for_agents_reads_the_key_as_the_web_app_does(w):
+    from dragdata.datagram import mcp_server
+    _rates(w)
+    engine = mcp_server.connected(w.dg.settings)
+    with engine.connect() as conn:
+        assert O._secret(conn, O._one(conn, w.ws, "rates")) == "example-key"
+    engine.dispose()
+
+
 def test_how_often_is_limited(w, monkeypatch):
     s = _rates(w)
     monkeypatch.setattr(O, "MOST_IN_A_MINUTE", 12)

@@ -289,6 +289,18 @@ def behind(box: Q.Sandbox, reads: dict[str, set[str]]) -> set[tuple[str, str]]:
     return out
 
 
+def types(box: Q.Sandbox, reads: dict[str, set[str]]) -> set[str | None]:
+    """The types of record that an answer comes from, also when only their names, or how many there are, was asked for. None for a table of
+    links, as it does not say here what it joins."""
+    out: set[str | None] = set()
+    for name, columns in reads.items():
+        if (about := box.known[name].about) is None:
+            out.add(None)
+            continue
+        out |= set(about.maps) | {tid for c in box.known[name].columns if c.prop and c.name in columns for tid, _ in about.linked_behind(c.prop)}
+    return out
+
+
 def uses(conn: Connection, ws: str) -> list[dict]:
     """The types and links each one reads, with the properties."""
     rows = _rows(conn, ws)

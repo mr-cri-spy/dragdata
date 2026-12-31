@@ -9,7 +9,8 @@ Claude, and an owner has to allow it for the workspace, because the values that 
   taken in all the same, so what matters should wait for a person: an action with approval shows what would change.
 * **Only what every member may see is sent**, whoever asks, since nobody knows here who will read it there.
 * **The same question has the same answer** for ``KEEP_DAYS``, once an action was asked for with it. So a person approves what was shown,
-  also after the server started again, and nothing is paid twice.
+  also after the server started again. Two who ask it at the same moment wait for one answer, in one server.
+* **What was sent is noted whatever comes of it** (``noted``): also for a preview, an answer that was no use and an action that was refused.
 """
 from __future__ import annotations
 
@@ -18,14 +19,17 @@ import json
 import logging
 import threading
 import time
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Engine
 
 from . import db as T
 from . import small_python as P
@@ -39,6 +43,7 @@ MOST_IN_A_RUN = 5
 MOST_IN_A_MINUTE, MOST_IN_A_DAY = 30, 500  # of one workspace
 AT_ONCE = 3  # of the whole server, as each keeps a connection to the database waiting
 WAIT = 5  # seconds for one of these
+MAX_INSIDE = 20  # lists inside each other
 MAX_SENT = 12_000  # characters of the values in one question
 KEEP_DAYS = 30
 _WAITS = threading.BoundedSemaphore(AT_ONCE)
@@ -97,9 +102,16 @@ def read(shape: Any, body: bytes) -> Any:
 
 
 # --------------------------------------------------------------------------- one question
-def _sent(name: str, v: Any) -> Any:
+def _sent(name: str, v: Any, left: list[int], deep: int = 0) -> Any:
+    """The value as it is sent. ``left`` counts the characters that there is still room for, before anything is copied: a list that holds
+    another one twice, and so on, is small here and endless when it is written out."""
+    left[0] -= len(v) if isinstance(v, str) else 1
+    if left[0] < 0:
+        raise CodeError(f"The model can be handed {MAX_SENT:,} characters at once, and these are more")
     if isinstance(v, list):
-        return [_sent(name, x) for x in v]
+        if deep >= MAX_INSIDE:
+            raise CodeError(f"{name} has more than {MAX_INSIDE} lists inside each other")
+        return [_sent(name, x, left, deep + 1) for x in v]
     if v is not None and P._kind(v) not in P.KINDS.values():
         raise CodeError(f"{name} is {P._a(v)}. Hand the model the values that it needs, such as {name}.city")
     return v
@@ -112,6 +124,26 @@ class _Memory:
         self.lock = threading.Lock()
         self.answers: dict[str, tuple[float, bytes]] = {}  # when it came, and what it is
         self.asked: dict[str, deque[float]] = defaultdict(deque)
+        self.turns: dict[str, tuple[threading.Lock, list[int]]] = {}  # questions that are being asked now, and for how many
+
+    @contextmanager
+    def turn(self, key: str) -> Iterator[None]:
+        """One at a time for the same question, so that the second one finds the answer of the first."""
+        with self.lock:
+            one, many = self.turns.setdefault(key, (threading.Lock(), [0]))
+            many[0] += 1
+        mine = one.acquire(timeout=SECONDS + WAIT)
+        try:
+            if not mine:
+                raise CodeError("The same question is being asked right now. Try again in a moment")
+            yield
+        finally:
+            if mine:
+                one.release()
+            with self.lock:
+                many[0] -= 1
+                if not many[0]:
+                    del self.turns[key]
 
     def get(self, key: str) -> bytes | None:
         with self.lock:
@@ -139,8 +171,50 @@ class _Memory:
 memory = _Memory()
 
 
-def _call(key: str, model: str, question: str, shape: Any, values: str) -> bytes:
-    """Ask Claude once. The answer is the JSON as it came."""
+class _Notes:
+    """What was sent in one piece of work and what came back, until it can be stored."""
+
+    def __init__(self, user_id: str | None) -> None:
+        self.user_id = user_id
+        self.questions: Counter[tuple[str, str]] = Counter()  # by the workspace and the function
+        self.answers: dict[str, tuple[str, bytes]] = {}  # by the question: the workspace and the answer
+
+    def keep(self, conn: Connection) -> None:
+        now, before = T.now(), T.now() - timedelta(days=KEEP_DAYS)
+        for ws in sorted({ws for ws, _ in self.answers.values()}):
+            conn.execute(A.delete().where(A.c.workspace_id == ws, A.c.created_at <= before))
+        if self.answers:
+            insert = postgresql.insert if conn.dialect.name == "postgresql" else sqlite.insert
+            conn.execute(insert(A).on_conflict_do_nothing(index_elements=["id"]), [
+                {"id": k, "workspace_id": ws, "answer": v.decode(), "created_at": now} for k, (ws, v) in sorted(self.answers.items())])
+        for (ws, name), n in sorted(self.questions.items()):
+            conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=self.user_id, action="function.asked_model", target=name,
+                                                        detail={"questions": n}, created_at=now))
+
+
+_NOTES: ContextVar[_Notes | None] = ContextVar("asked_of_a_model", default=None)
+
+
+@contextmanager
+def noted(engine: Engine, user_id: str | None = None) -> Iterator[None]:
+    """Around the whole transaction in which a function may ask a model. The answers, and that values were sent, are stored after it, also
+    when it was taken back: the values have left by then. Without this around it no function asks."""
+    mine = _Notes(user_id)
+    before = _NOTES.set(mine)
+    try:
+        yield
+    finally:
+        _NOTES.reset(before)
+        if mine.questions or mine.answers:
+            try:
+                with engine.begin() as conn:
+                    mine.keep(conn)
+            except sa.exc.SQLAlchemyError:  # what was asked for is done or refused already, and stays so
+                log.exception("could not note what functions asked the model: %s", dict(mine.questions))
+
+
+def _call(key: str, model: str, question: str, shape: Any, values: str, sending: Callable[[], None]) -> bytes:
+    """Ask Claude once. The answer is the JSON as it came. ``sending`` is told right before the values leave."""
     import anthropic
 
     from .assistant import _api_message, _client
@@ -152,6 +226,7 @@ def _call(key: str, model: str, question: str, shape: Any, values: str) -> bytes
     if not _WAITS.acquire(timeout=WAIT):
         raise CodeError("Too many are waiting for the model. Try again in a moment")
     try:
+        sending()
         try:
             resp = client.beta.messages.create(**request, betas=["server-side-fallback-2026-07-01"], fallbacks="default")
         except anthropic.BadRequestError as exc:  # some accounts cannot use the fallback, and then the plain request is still valid
@@ -186,19 +261,20 @@ class Asker:
 
     def __init__(self, conn: Connection, ws: str, said: dict[str, bytes]):
         self.conn, self.ws, self.said, self.times = conn, ws, said, 0
-        self.new: dict[str, bytes] = {}  # what no row holds yet
+        self.name = ""  # of the function
 
     def ask(self, question: str, shape: Any, values: dict[str, Any]) -> Any:
         from . import outside
         from .assistant import _load_key
-        if outside._BY_PROGRAM.get():
+        if (notes := _NOTES.get()) is None or outside._BY_PROGRAM.get():
             raise CodeError("Agents and programs cannot make a function ask the model")
         if not allowed(self.conn, self.ws):
             raise CodeError("Functions may not ask a model here. An owner can allow it under Administration")
         self.times += 1
         if self.times > MOST_IN_A_RUN:
             raise CodeError(f"A function can ask the model {MOST_IN_A_RUN} times. Hand it a list instead")
-        text = outside._json({k: _sent(k, v) for k, v in values.items()})
+        left = [MAX_SENT]
+        text = outside._json({k: _sent(k, v, left) for k, v in values.items()})
         if len(text) > MAX_SENT:
             raise CodeError(f"The model can be handed {MAX_SENT:,} characters at once, and these are {len(text):,}")
         text = text.replace("<", "\\u003c")  # so that no value can end the part that holds them
@@ -209,28 +285,16 @@ class Asker:
             out = self.conn.execute(sa.select(A.c.answer).where(A.c.id == mark, A.c.workspace_id == self.ws, A.c.created_at > T.now() - timedelta(days=KEEP_DAYS))).scalar()
             out = None if out is None else out.encode()
         if out is None:
-            if (out := memory.get(mark)) is None:
-                key, _ = _load_key(self.conn, settings, self.ws)
-                if not key:
-                    raise CodeError("There is no key for a model. An owner can add one under Administration")
-                memory.count(self.ws)
-                out = _call(key, settings.assistant_model, question, shape, text)
-                read(shape, out)  # first, so that an answer in another form is not kept
-                memory.put(mark, out)
-                log.info("a function asked the model", extra={"workspace": self.ws})
-            self.new[mark] = out
+            with memory.turn(mark):
+                if (out := memory.get(mark)) is None:
+                    key, _ = _load_key(self.conn, settings, self.ws)
+                    if not key:
+                        raise CodeError("There is no key for a model. An owner can add one under Administration")
+                    memory.count(self.ws)
+                    out = _call(key, settings.assistant_model, question, shape, text, lambda: notes.questions.update([(self.ws, self.name)]))
+                    read(shape, out)  # first, so that an answer in another form is not kept
+                    memory.put(mark, out)
+                    log.info("a function asked the model", extra={"workspace": self.ws})
+            notes.answers[mark] = self.ws, out
         self.said[mark] = out
         return read(shape, out)
-
-    def keep(self, name: str, user_id: str | None = None, conn: Connection | None = None) -> None:
-        """Note the answers, and that values were sent. ``conn`` is for a run that could only read."""
-        conn = self.conn if conn is None else conn
-        if not self.new:
-            return
-        now, before = T.now(), T.now() - timedelta(days=KEEP_DAYS)
-        conn.execute(A.delete().where(A.c.workspace_id == self.ws, A.c.created_at <= before))
-        insert = postgresql.insert if conn.dialect.name == "postgresql" else sqlite.insert
-        conn.execute(insert(A).on_conflict_do_nothing(index_elements=["id"]), [{"id": k, "workspace_id": self.ws, "answer": v.decode(), "created_at": now} for k, v in self.new.items()])
-        conn.execute(T.audit_events.insert().values(workspace_id=self.ws, actor_id=user_id, action="function.asked_model", target=name,
-                                                         detail={"questions": len(self.new)}, created_at=now))
-        self.new = {}

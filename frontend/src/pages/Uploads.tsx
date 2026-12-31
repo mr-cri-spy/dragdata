@@ -114,8 +114,8 @@ function Timeline({ events }: { events: JobEvent[] }) {
   );
 }
 
-function FileLine({ f, local, events, canEdit, isOwner, folders, onChanged }: {
-  f: FileRow; folders: Folders; local?: LocalUpload; events: JobEvent[]; canEdit: boolean; isOwner: boolean; onChanged: () => void;
+function FileLine({ f, local, events, canEdit, anywhere, isOwner, folders, onChanged }: {
+  f: FileRow; folders: Folders; local?: LocalUpload; events: JobEvent[]; canEdit: boolean; anywhere: boolean; isOwner: boolean; onChanged: () => void;
 }) {
   const { ws = "" } = useParams();
   const [open, setOpen] = useState(false);
@@ -197,7 +197,7 @@ function FileLine({ f, local, events, canEdit, isOwner, folders, onChanged }: {
             <span className="faint">File</span> <span className="mono xs">{f.id}</span>
             {f.sha256 && <><span className="faint">SHA-256</span> <span className="mono xs truncate" style={{ maxWidth: 260 }}>{f.sha256}</span></>}
             <Link to={`/w/${ws}/datasets?file=${f.id}`}>Datasets from this file</Link>
-            <InFolder ws={ws} file={f} folders={folders} canEdit={canEdit} onChanged={onChanged} />
+            <InFolder ws={ws} file={f} folders={folders} canEdit={anywhere} onChanged={onChanged} />
           </div>
         </div>
       )}
@@ -330,7 +330,7 @@ export function Uploads() {
                               </div>
                             </div>
                             {g.files.map((f) => (
-                              <FileLine key={f.id} f={f} local={localByFile.get(f.id)} events={byFile.get(f.id) ?? []} canEdit={folders.items.find((x) => x.id === f.folder_id)?.may_change ?? canEdit} isOwner={role === "owner"} folders={folders} onChanged={reloadAll} />
+                              <FileLine key={f.id} f={f} local={localByFile.get(f.id)} events={byFile.get(f.id) ?? []} canEdit={folders.items.find((x) => x.id === f.folder_id)?.may_change ?? canEdit} anywhere={canEdit} isOwner={role === "owner"} folders={folders} onChanged={reloadAll} />
                             ))}
                           </section>
                         );

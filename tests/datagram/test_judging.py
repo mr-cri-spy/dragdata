@@ -99,6 +99,10 @@ def test_new_files_are_judged_as_well_and_a_rename_is_followed(w):  # noqa: F811
                                          b"903,Apex Glass,9123456781,6 Station Road\n904,Apex Glass,9000000000,6 Station Rd\n")])
     new = [t["title"] for i, t in _open(w).items() if i not in before]
     assert len(new) == 1 and "Apex Glass" in new[0]
+    # The input is still called address_1, and an owner can go on changing the rest.
+    assert [f["name"] for f in w.get(w.at)["functions"]] == ["same_place"]
+    w.call("PUT", w.at, {"judge": {"function": "same_place", "how": "adds"}})
+    assert w.get(w.at)["judge"] == {"function": "same_place", "how": "adds"}
 
 
 def test_what_is_refused(w):  # noqa: F811
@@ -155,9 +159,27 @@ def test_what_it_said_is_hidden_with_what_it_read(w):  # noqa: F811
     w.call("PUT", w.at, {"judge": {"function": "same_place"}})
     _look(w)
     ed = w.member("ed@example.org", "editor")
+    shown = _open(w)
+    assert shown.keys() <= {t["id"] for t in w.get("reviews", ed)["items"]}
     w.call("PUT", f"ontology/types/{w.outlet}/visibility", {"property": "address", "visible_to": "owner"})
-    tasks = [t for t in w.get("reviews", ed)["items"] if t["id"] in _open(w)]
-    assert tasks and all("same_place" not in str(t["payload"]) and "address" not in str(t["payload"]) for t in tasks)
+    # That a pair is here and how certain it is comes from the address, so without it the whole pair goes.
+    assert not shown.keys() & {t["id"] for t in w.get("reviews", ed)["items"]}
+    w.call("POST", f"reviews/{next(iter(shown))}/resolve", {"decision": "reject"}, 403, ed)
+    assert shown.keys() == _open(w).keys()
+
+
+def test_one_that_said_nothing_is_kept_from_the_same_people(w):  # noqa: F811
+    _save(w, "def no_idea(address_1: text, address_2: text) -> number:\n    return None\n", [{"given": ["a", "b"], "gives": None}])
+    w.call("PUT", w.at, {"judge": {"function": "no_idea"}})
+    _look(w)
+    ed = w.member("ed@example.org", "editor")
+    assert _open(w) and all(t["payload"]["judged"]["reason"] == "" for t in _open(w).values())
+    w.call("PUT", f"ontology/types/{w.outlet}/visibility", {"property": "address", "visible_to": "owner"})
+    assert not _open(w).keys() & {t["id"] for t in w.get("reviews", ed)["items"]}
+
+
+def test_one_that_decides_is_asked_also_where_little_speaks_for_the_pair():
+    assert _with(0.9, decides=True, sure=0.8)[0].judged == "mine says 90%"
 
 
 def test_an_owner_who_may_not_see_what_it_reads_cannot_swap_it(w):  # noqa: F811

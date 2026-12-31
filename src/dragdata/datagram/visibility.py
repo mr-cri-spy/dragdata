@@ -191,6 +191,10 @@ class View:
         if task.get("kind") == "definition":  # open to every member, but how a value is coloured can name the value
             return not any(s["op"] == "format_property" and self.hides(s["at"], s["body"]["property"]) for s in p.get("steps") or [p])
         o = T.objects.c
+        if task.get("kind") == "duplicate" and (by := (p.get("judged") or {}).get("by")):
+            # That the pair is here, and how certain it is, comes from what the function read, so without that there is nothing to show.
+            type_id = conn.execute(sa.select(o.object_type_id).where(o.id == p["object_ids"][0])).scalar()
+            return not any(self.hides(type_id, prop) for prop in by)
         type_id = conn.execute(sa.select(o.object_type_id).where(o.id == p.get("object_id"))).scalar()
         definition = conn.execute(sa.select(T.action_types.c.definition).where(
             T.action_types.c.workspace_id == task["workspace_id"], T.action_types.c.name == p["action"])).scalar() \
@@ -229,10 +233,8 @@ class View:
 
         def keep(text: str) -> bool:
             return not any(f" {g} " in f" {' '.join(words(text))} " for g in gone)
-        judged = payload.get("judged") or {}
-        secret = judged.get("reason") if self.hidden[type_id or ""] & set(judged.get("by", ())) else None
         shown = {k: v for k, v in payload.items() if k not in ("signs", "bits", "judged")}
-        return {**shown, "reasons": [r for r in payload.get("reasons", []) if keep(r) and r != secret],
+        return {**shown, "reasons": [r for r in payload.get("reasons", []) if keep(r)],
                 "shared_properties": [s for s in payload.get("shared_properties", []) if keep(s)]}
 
 

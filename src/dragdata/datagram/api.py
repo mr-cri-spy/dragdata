@@ -2201,7 +2201,7 @@ def build_router(rt: Runtime) -> APIRouter:
 
     @router.post("/workspaces/{ws}/reviews/{rid}/resolve")
     def resolve(ws: str, rid: str, body: ResolveBody, user: dict = Depends(current_user)) -> dict:
-        with engine.begin() as conn:
+        with ask_model.noted(engine, user["id"]), engine.begin() as conn:
             role = ws_guard(conn, ws, user, "editor")
             merging.one_at_a_time(conn, ws, rid)
             r = conn.execute(sa.select(T.review_tasks).where(T.review_tasks.c.id == rid, T.review_tasks.c.workspace_id == ws)).mappings().first()
@@ -2346,7 +2346,10 @@ def build_router(rt: Runtime) -> APIRouter:
                 .where(T.audit_events.c.workspace_id == ws).order_by(T.audit_events.c.id.desc()).limit(300)).mappings().all()
             told = labels.audited(conn, ws, user["id"], role)
             seen = [x for r in rows if (x := told(dict(r)))]
-        return {"items": [{**r, "detail": {}} if view or r["target"] in view.boards else r for r in seen]}
+            # Nobody can tell any more which folder a deleted dashboard was in, and so not which label covered it.
+            lost = set() if role == "owner" and labels.sees_all(conn, ws, user["id"], role) else {
+                r["target"] for r in seen if str(r["action"]).startswith("dashboard.")} - set(conn.execute(sa.select(T.dashboards.c.id).where(T.dashboards.c.workspace_id == ws)).scalars())
+        return {"items": [{**r, "detail": {}} if view or r["target"] in view.boards or r["target"] in lost else r for r in seen]}
 
     @router.get("/domain-packs")
     def domain_packs(user: dict = Depends(current_user)) -> dict:

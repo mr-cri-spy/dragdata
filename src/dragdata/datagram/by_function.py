@@ -75,6 +75,7 @@ class World:
         self.gone: dict[str, None] = {}
         self.followed: set[tuple[str, str, str]] = set()  # the links it went over: the type of link, which end was known, and that record
         self.asked = self.through = 0
+        self.sources: set[str | None] = set()  # the types that something it was told comes from, beside ``rows``. None: some type
 
     # ----------------------------------------------------------------- names
     def type_named(self, word: str) -> dict:
@@ -147,6 +148,7 @@ class World:
             return []
         self._question()
         self.followed.add((end.link_type_id, end.own, record.id))
+        self.sources.add(end.type_id)  # that there is none tells something too
         k, o = T.links.c, T.objects.c
         mine, other = (k.source_id, k.target_id) if end.own == "source" else (k.target_id, k.source_id)
         rows = self.conn.execute(sa.select(T.objects).where(
@@ -160,6 +162,7 @@ class World:
 
     def find(self, type_name: str, values: dict[str, Any]) -> list[Record]:
         t, o = self.type_named(type_name), T.objects.c
+        self.sources.add(t["id"])
         want = [(self.property_of(t["id"], name), v) for name, v in values.items()]
         for p, v in want:
             self._fits(t, _one(p), v)
@@ -187,11 +190,17 @@ class World:
         return self.outside.ask(name, values)
 
     def ask_model(self, question: str, gives: Any, values: dict[str, Any]) -> Any:
-        """What it was read from has to be open to every member, whoever asks. ``view`` sees to that for properties."""
+        """What it was read from has to be open to every member, whoever asks. ``view`` sees to that for properties, though not for the names
+        and keys of records, which it does not hide."""
         if (every := labels.open_types(self.conn, self.ws, None, "viewer")) is not None:
-            for tid in sorted({r.object_type_id for r in self.rows.values()} - every):
-                raise CodeError(f"A label closes {self.types[tid]['name']} to some members, so nothing that was read there goes to a model")
+            for tid in sorted(self.told_by() - every, key=str):
+                name = self.types[tid]["name"] if tid in self.types else "a type of record"
+                raise CodeError(f"A label closes {name} to some members, so nothing that was read there goes to a model")
         return self.model.ask(question, gives, values)
+
+    def told_by(self) -> set[str | None]:
+        """The types of all records that what it knows comes from."""
+        return self.sources | {r.object_type_id for r in self.rows.values()} | {tid for tid, _ in self.behind}
 
     # ----------------------------------------------------------------- changing
     def _fits(self, t: dict, p: dict, v: Any) -> None:
@@ -443,7 +452,6 @@ def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, given: di
         return [], []
     world, plan = _run(conn, ws, d, e, obj, given)
     if lock:
-        world.model.keep(e.function)
         _hold(conn, world)
         again, plan_now = _run(conn, ws, d, e, obj, given, world.outside.said)
         if plan_now != plan or _reaches_more(again, world):
@@ -490,20 +498,19 @@ def _run(conn: Connection, ws: str, d: ActionDefinition, e: CodeEdit, obj: Any, 
     return world, world.plan()
 
 
-def value(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, given: dict, lock: bool = True) -> tuple[Any, list[tuple[str, str]]]:
-    """The one value that a function works out for a lookup, and the [type, property] pairs behind it. ``lock`` as for ``work_out``."""
+def value(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, given: LU.Given, lock: bool = True) -> tuple[Any, list[tuple[str, str]], set[str | None]]:
+    """The one value that a function works out for a lookup, the [type, property] pairs behind it, and the types that it comes from.
+    ``lock`` as for ``work_out``."""
     def run(said: dict[str, bytes] | None = None) -> tuple[World, Any]:
         return _work(conn, ws, d, k, k.function or "", LU._KINDS.get(k.type, F.TEXT), obj, given, said)
     world, v = run()
-    if lock:
-        world.model.keep(k.function or "")
     if lock and world.rows:
         _hold(conn, world)
         again, now = run(world.outside.said)
         if now != v or _reaches_more(again, world):
             raise LinkedError(MOVED, 409)
         world.behind |= again.behind
-    return CF.plain(v), sorted(world.behind)
+    return CF.plain(v), sorted(world.behind), world.told_by()
 
 
 def _work(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, name: str, gives: str, obj: Any, given: dict, said: dict[str, bytes] | None = None) -> tuple[World, Any]:
@@ -513,6 +520,12 @@ def _work(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, name: str, 
     if f is None or f.gives != gives or own.keys() - {n for n, _, _ in f.inputs} or any(n not in own and not blank for n, _, blank in f.inputs):
         raise ActionError(f"The function {name} is gone, no longer works or has other inputs than when this action was made", 409)
     world = World(conn, ws, said=said)
+    world.model.name = name
+    for i in k.inputs:  # a value of a record, or one that a lookup found before, comes without the record
+        if i.property or i.special == "object_id":
+            world.sources.add(obj.object_type_id)
+        if i.lookup:
+            world.sources |= given.of[i.lookup] if isinstance(given, LU.Given) else {None}
     mine = {p["name"]: F.kind_of(p) for p in world.types[obj.object_type_id]["properties"]}
     kinds, plain = LU._kinds(d, k, mine, {n: kind for n, kind, _ in f.inputs}), LU._given(k, {}, obj, given, world.view) or {}
     world.behind |= {(obj.object_type_id, i.property) for i in k.inputs if i.property}

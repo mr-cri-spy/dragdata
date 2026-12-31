@@ -1146,12 +1146,12 @@ def ask_about(conn: Connection, ws: str, a: Any, b: Any, m: Match, again: bool =
               by: list[str] | None = None) -> bool:
     """Ask a person whether two records are the same thing, unless somebody answered that. ``again`` also corrects an open question.
     ``asked`` holds what is there already, by ``mark_of``, for someone who asks about many pairs. ``by`` are the properties
-    that a function of the owners read when it judged the pair: who may not see one of them does not see what it said."""
+    that a function of the owners read when it judged the pair: who may not see one of them does not see the pair here at all."""
     r, mark, title = T.review_tasks, mark_of(a.id, b.id), f"Possible duplicate: {a.title} / {b.title}"[:400]
     payload = jsonable({
         "object_ids": [a.id, b.id], "score": round(m.probability, 3), "shared_properties": [x.removeprefix("same:") for x in m.signs if x.startswith("same:")],
         "reasons": m.reasons, "method": "name and property evidence", "bits": round(m.bits, 2), "signs": m.signs,
-        **({"judged": {"reason": m.judged, "by": by}} if m.judged else {}),
+        **({"judged": {"reason": m.judged, "by": by}} if by else {}),  # also when it said nothing, which tells something too
         "titles": {a.id: a.title, b.id: b.title}, "keys": {a.id: a.key_value, b.id: b.key_value}})
     there = (questions(conn, ws, [mark]) if asked is None else asked).get(mark)
     if there is None:

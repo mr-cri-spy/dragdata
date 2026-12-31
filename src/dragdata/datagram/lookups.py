@@ -29,6 +29,15 @@ if TYPE_CHECKING:
 SECONDS = 2.0  # each, to read and to run: the object is locked meanwhile
 
 
+class Given(dict[str, Any]):
+    """The inputs of an action with what its lookups found. ``of`` says for each lookup from which types of record that comes, also when it
+    found nothing. None stands for a type that cannot be told."""
+
+    def __init__(self, values: dict[str, Any], of: dict[str, set[str | None]]):
+        super().__init__(values)
+        self.of = of
+
+
 def _query(conn: Connection, ws: str, k: Lookup, view: View) -> dict:
     try:
         return SQ.found(conn, ws, view, k.query or "")
@@ -185,24 +194,28 @@ def _typed(k: Lookup, v: Any) -> Any:
     return str(v)
 
 
-def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, params: dict, lock: bool = True) -> tuple[dict[str, Any], list[list[str]]]:
-    """What each lookup finds for this object, without the blank ones, and every [type, property] that was read for it.
+def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, params: dict, lock: bool = True) -> tuple[dict[str, Any], list[list[str]], Given]:
+    """What each lookup finds for this object, without the blank ones, every [type, property] that was read for it, and ``params`` with these.
     ``lock``: as for ``by_function.work_out``, and only for functions."""
     view = View.load(conn, ws)
     own = CF.own(conn, ws) if any(k.formula for k in d.lookups) else {}
     out: dict[str, Any] = {}
     behind: set[tuple[str, str]] = set()
+    of: dict[str, set[str | None]] = {}
     for k in d.lookups:
+        of[k.name] = {t for i in k.inputs if i.lookup for t in of[i.lookup]} | {obj.object_type_id for i in k.inputs if i.property or i.special == "object_id"}
         if k.function:
             from . import by_function  # it builds on this module
-            v, read = by_function.value(conn, ws, d, k, obj, {**params, **out}, lock)
+            v, read, types = by_function.value(conn, ws, d, k, obj, Given({**params, **out}, of), lock)
             behind.update(read)
+            of[k.name] |= types
             if v not in (None, ""):
                 out[k.name] = _typed(k, v)
             continue
         if k.chosen or k.formula:
             v, read = _of_chosen(conn, ws, d, k, params, view) if k.chosen else _of_formula(conn, ws, d, k, obj, {**params, **out}, view, own)
             behind.update(read)
+            of[k.name] |= {t for t, _ in read}
             if v not in (None, ""):
                 out[k.name] = _typed(k, v)
             continue
@@ -215,25 +228,26 @@ def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, params: d
             with Q.Question(conn, ws, s["query"], view, SQ.values(list(asks.values()), given), SECONDS) as question:
                 found = question.answer(rows=1)
                 behind |= SQ.behind(question, question.used)
+                of[k.name] |= SQ.types(question, question.used)
         except ActionError as exc:
             raise ActionError(f"{_called(k)} could not be looked up. {exc}", 409) from exc
         if found["more"] or len(found["columns"]) != 1:
             raise ActionError(f"{_called(k)} should be one value, and the saved query gave more", 409)
         if found["rows"] and found["rows"][0][0] not in (None, ""):
             out[k.name] = _typed(k, found["rows"][0][0])
-    return out, [list(p) for p in sorted(behind)]
+    return out, [list(p) for p in sorted(behind)], Given({**params, **out}, of)
 
 
 def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, view: View, who: dict) -> dict:
     """The values for the person about to run the action, and why it would be refused, if so."""
     d, obj, params = AX.about_to_run(conn, ws, name, object_id, parameters, view, who)
-    found, _ = work_out(conn, ws, d, obj, params, lock=False)
+    found, _, given = work_out(conn, ws, d, obj, params, lock=False)
     refused, shares, plan = None, {}, []
     try:
-        AX._run_checks(d, obj, {**params, **found}, who)
-        shares = AX._shares(conn, ws, d, obj, {**params, **found}, AX._linked(conn, ws, d, obj.id, params, lock=False)) if obj.id else {}
+        AX._run_checks(d, obj, given, who)
+        shares = AX._shares(conn, ws, d, obj, given, AX._linked(conn, ws, d, obj.id, params, lock=False)) if obj.id else {}
         from . import by_function as BF  # it builds on this module
-        plan, _ = BF.work_out(conn, ws, d, obj, {**params, **found}, None, lock=False)
+        plan, _ = BF.work_out(conn, ws, d, obj, given, None, lock=False)
     except ActionError as exc:
         refused = str(exc)
     written = d.set_from_lookups()
