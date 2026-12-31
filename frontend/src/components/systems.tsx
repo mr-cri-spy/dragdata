@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { del, post, put } from "../api";
+import { OwnServerButton } from "./ownServer";
 import { KEYS } from "./sources";
 import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
@@ -19,7 +20,7 @@ export function SystemsPanel({ ws }: { ws: string }) {
     <div className="panel" data-testid="systems">
       <div className="panel-head">
         <div><h2>Systems to ask</h2><p className="small muted">A function in code can ask another system a question, such as today's exchange rate or what a register says about a tax number, and work on with the answer.</p></div>
-        <button className="btn primary" onClick={() => setOpen("new")}><Plus size={14} /> Add system</button>
+        <span className="row wrap"><OwnServerButton ws={ws} onAdded={state.reload} /><button className="btn primary" onClick={() => setOpen("new")}><Plus size={14} /> Add system</button></span>
       </div>
       <Async state={state}>
         {(d) => d.items.length === 0 ? <Empty title="No systems yet" /> : (

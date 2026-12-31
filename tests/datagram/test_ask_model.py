@@ -342,3 +342,16 @@ def test_where_an_answer_may_not_differ_it_is_refused(w):
     assert "asks a model" in got["detail"]
     [f] = [f for f in w.get("functions")["items"] if f["name"] == "wanted"]
     assert f["asks_model"] is True and f["asks"] == []
+
+
+def test_a_case_tells_how_often_a_function_with_a_model_is_right(w):
+    _ready(w)
+    ids = [w.call("POST", "functions/wanted/cases", {"inputs": {"message": m}, "gives": "refund"})["id"] for m in ("Money back please", "It is broken")]
+    trial = lambda i: w.call("POST", f"functions/wanted/cases/{i}/try")  # noqa: E731
+    assert trial(ids[0])["right"] is True
+    w.says = {"answer": "repair"}
+    out = trial(ids[1])
+    assert (out["right"], out["value"]) == (False, "repair")
+    assert w.get("functions/wanted/cases")["versions"] == [{"version": 1, "right": 1, "tried": 2}]
+    w.allow(False)
+    assert trial(ids[0])["right"] is False and trial(ids[0])["problem"]

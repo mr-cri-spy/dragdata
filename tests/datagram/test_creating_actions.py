@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from dragdata.datagram import db as T
 from dragdata.datagram import webhooks as W
 
+from .conftest import says
 from .test_actions import Client, _mcp
 
 INVOICES = b"invoice_id,customer_id,amount,status\nI1,C1,100,open\nI2,C2,200,paid\n"
@@ -166,7 +167,7 @@ def test_webhooks_name_the_record_without_what_viewers_cannot_see(w, monkeypatch
     _bill(w)
     change = sent[0]["changes"][0]
     assert (change["op"], change["object"]["type"], change["object"]["key"]) == ("create_object", "Invoice", "i9")
-    assert {"property": "amount", "hidden": True} in change["values"] and "900" not in str(change)
+    assert {"property": "amount", "hidden": True} in change["values"] and not says("900", change)
 
 
 def test_a_rename_reaches_what_the_action_fills_in(w):

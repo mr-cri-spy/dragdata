@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator
 
 from . import actions as AX
@@ -27,6 +28,7 @@ from . import forms as FO
 from . import asking as ASK
 from . import code_functions as CF
 from . import formulas as FX
+from . import function_cases as FCS
 from . import intake
 from . import interfaces as I
 from . import lookups as LU
@@ -35,6 +37,7 @@ from . import measures as M
 from . import note_emails as NE
 from . import notices as NT
 from . import outside
+from . import own_server
 from . import proposals as P
 from . import question_rounds as QR
 from . import source_reading as R
@@ -544,6 +547,47 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             role = require_role(conn, ws, user, "viewer")
             return ASK.ask(conn, ws, name, body.inputs, View.load(conn, ws, role, user["id"]), models=True)
 
+    @router.get("/workspaces/{ws}/functions/{name}/cases")
+    def function_cases(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        """What the function has to give for some inputs, and how often each version did."""
+        with one_moment() as conn:
+            role = require_role(conn, ws, user, "owner")
+            return jsonable(FCS.listed(conn, ws, name, View.load(conn, ws, role, user["id"])))
+
+    @router.post("/workspaces/{ws}/functions/{name}/cases")
+    def new_function_case(ws: str, name: str, body: FCS.Case, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            role = require_role(conn, ws, user, "owner")
+            cid = FCS.save(conn, ws, name, body, user, View.load(conn, ws, role, user["id"]))
+            audit(conn, ws, user, "function_case.saved", name, {"case": cid})
+        return {"id": cid}
+
+    @router.put("/workspaces/{ws}/functions/{name}/cases/{cid}")
+    def change_function_case(ws: str, name: str, cid: str, body: FCS.Case, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            role = require_role(conn, ws, user, "owner")
+            FCS.save(conn, ws, name, body, user, View.load(conn, ws, role, user["id"]), cid)
+            audit(conn, ws, user, "function_case.saved", name, {"case": cid})
+        return {"id": cid}
+
+    @router.delete("/workspaces/{ws}/functions/{name}/cases/{cid}")
+    def delete_function_case(ws: str, name: str, cid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            FCS.delete(conn, ws, name, cid)
+            audit(conn, ws, user, "function_case.deleted", name, {"case": cid})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/functions/{name}/cases/{cid}/try")
+    def try_function_case(ws: str, name: str, cid: str, version: int | None = None, user: dict = Depends(current_user)) -> dict:
+        """Run it now with the newest version or an earlier one. It changes no record, and only whether it came out right is kept."""
+        with ask_model.noted(rt.engine, user["id"]), one_moment() as conn:
+            role = require_role(conn, ws, user, "owner")
+            out = FCS.tried(conn, ws, name, cid, version, View.load(conn, ws, role, user["id"]))
+        with change() as conn:
+            FCS.note(conn, ws, cid, out)
+        return jsonable({k: v for k, v in out.items() if k != "of"})
+
     @router.put("/workspaces/{ws}/functions")
     def save_function(ws: str, body: CF.CodeBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         if draft:
@@ -798,6 +842,41 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             outside.delete(conn, ws, name)
             audit(conn, ws, user, "outside_system.deleted", name, {})
         return {"ok": True}
+
+    # ---------------------------------------------------------------- functions on a server of the owner's own (owners only)
+    def on_server(ws: str, user: dict, body: own_server.LookBody) -> tuple[str, list]:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            key, ask = own_server.look(conn, ws, body)
+        try:
+            return key, ask()
+        except AX.ActionError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+    @router.get("/workspaces/{ws}/function-server/file")
+    def function_server_file(ws: str, user: dict = Depends(current_user)) -> Response:
+        """The file that serves functions. It is the same for everyone and holds no key."""
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+        return PlainTextResponse(own_server.file(), headers={"content-disposition": f'attachment; filename="{own_server.FILE}"', "x-content-type-options": "nosniff"})
+
+    @router.post("/workspaces/{ws}/function-server/look")
+    def look_at_function_server(ws: str, body: own_server.LookBody, user: dict = Depends(current_user)) -> dict:
+        """Which functions the server has, and which of them are here already. Nothing is saved."""
+        _, found = on_server(ws, user, body)
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            return {"items": own_server.shown(conn, ws, body.url, found)}
+
+    @router.post("/workspaces/{ws}/function-server/add")
+    def add_from_function_server(ws: str, body: own_server.AddBody, user: dict = Depends(current_user)) -> dict:
+        key, found = on_server(ws, user, body)
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            items = own_server.add(conn, ws, body, key, found, user)
+            for x in items:
+                audit(conn, ws, user, "function.from_server", x["name"], {"version": x["version"], "host": body.host, "for_programs": x["for_programs"]})
+        return {"items": items}
 
     # ---------------------------------------------------------------- webhooks (owners only)
     @router.get("/workspaces/{ws}/webhooks")

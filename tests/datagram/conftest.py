@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -137,3 +138,8 @@ def dg_with(tmp_path):
     yield make
     for d in made:
         d.rt.engine.dispose()
+
+
+def says(number: str, found: object) -> bool:
+    """Whether a number stands there by itself. The same digits in an id or in the fraction of a second say nothing."""
+    return re.search(rf"(?<![\w.]){number}(?!\w)", str(found)) is not None

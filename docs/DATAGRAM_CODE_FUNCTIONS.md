@@ -221,12 +221,53 @@ def in_rupees(amount: number, currency: text, day: date) -> number:
 
 | Limit | |
 |---|---|
-| One question | 10 seconds, 500 characters in a gap, an answer of 256 KB with 5,000 values |
+| One question | 10 seconds, 500 characters in a gap of the address and 4,000 in one of the body, an answer of 256 KB with 5,000 values |
 | One run of a function | 10 questions |
-| One workspace | 20 systems, 60 questions a minute that are not answered from memory |
+| One workspace | 50 systems, 60 questions a minute that are not answered from memory |
 | The whole server | 4 questions at the same time; others wait up to 10 seconds |
 
 If a system does not answer, or answers with an error, the function stops and says why, and an action changes nothing.
+
+## Functions with libraries, on your own server
+
+The small Python here has no `import`. A function that needs a library, such as a trained model or a solver, runs on a server
+that the owner chooses and looks after. DataGram never gets its code, only its answers.
+
+1. On the Integrations page, under **Systems to ask**, open **Functions on your server** and download `datagram_functions.py`.
+   It is one file, needs Python 3.10 or newer and no other package.
+2. Put it next to your code, and mark the functions that DataGram may call:
+
+```python
+import os
+from datagram_functions import Functions
+
+app = Functions(key=os.environ["DATAGRAM_KEY"])
+
+@app.function
+def credit_risk(amount: float, days_late: int) -> float:
+    """How likely it is that this is never paid, from 0 to 1."""
+    return float(model.predict_proba([[amount, days_late]])[0][1])
+```
+
+3. Run it where HTTPS reaches it from the internet, for example with `gunicorn yourfile:app` behind the HTTPS of your host.
+4. Give the address and the key in the same form. **See its functions** lists them; choose the ones to use.
+
+Each chosen one becomes a system to ask and a function in code of the same name that asks it. So everything said above under
+[Asking another system](#asking-another-system) holds for it, with the same limits: people ask it, an action works with it,
+and formulas, metrics, rules and table steps cannot.
+
+- **Inputs** are `int`, `float`, `Decimal`, `str`, `date` or `bool`, up to ten, each a single value that is not blank.
+- **It gives** one of these or a list of them. `float | None` says that there may be no answer. `nan` is refused, because it
+  is no number.
+- **The key** has to be sent with each question. Whoever has it can call every function on that server. The owner's server
+  sees the values that it is asked about, and writes its own errors to its own log. DataGram only says that a function failed.
+- **When a function changes** its inputs or what it gives, open the form and save it again, which makes a new version. Until then
+  a call that does not fit any more fails, and one that still fits goes on. One that is gone is an error, and not a blank.
+- **A name that is taken** by a function or system made here is never replaced, and neither is one that came
+  from the server and was changed here. Delete it first to take the one from the server. Only the description between the
+  `"""` is no such change: saving the form again writes the one from the server, and the earlier version stays.
+
+Tried with a scikit-learn model behind gunicorn on the same computer, not yet over the internet or with a company's own model.
 
 ## Asking a model
 
@@ -334,6 +375,27 @@ It was tested with a stand-in for the model, not yet with a real key. How often 
 In a step that asks a model, tick the types and properties that it may look up. It then searches by itself, and answers in a fixed form. It
 cannot call other functions or actions by itself, as it can in Foundry's AIP Logic: the steps after it do that.
 
+## Cases that a function has to get right
+
+A function on values has examples, and is not saved while one comes out different. That does not work for one that reads records,
+which change, or that asks a model or another system, which can answer in another way. For these an owner keeps **Cases**, with
+the button of that name beside the function: what goes in, and what has to come out.
+
+- **Right can be loose**: exactly this, a number near this, a text with certain words, or a list with at least certain values.
+  Records are named by their titles, so a case still fits after a file is loaded again.
+- **See what it gives now** fills in the answer of today. Correct it if it is wrong; that is what the case is for.
+- **Try all** runs every case and shows what came out. Choose an earlier version to try that one, and see how many each version gets right.
+- **Nothing is stopped by a case.** A new version is saved at once, also when it gets fewer right. Try the cases after a change, and put the earlier version back
+  if that one was better.
+- A case uses the records of now, so it can turn wrong because a record changed. One that asks a model costs what a question costs. An answer that is
+  still kept is used again for the same question, so trying twice does not show whether the model would say something else.
+- What a function gave is not kept, only whether it was right. An owner from whom something is hidden cannot open the cases.
+- Up to 50 cases for each function. One that decides changes has none.
+
+It was tested with a stand-in for the model. [AIP Evals](https://www.palantir.com/docs/foundry/aip-evals/overview)
+in Foundry also takes measures that you write yourself, among them a model that judges an answer, and compares several models. DataGram
+cannot.
+
 ## In the steps and checks of a table
 
 A [cleaning step](DATAGRAM_SOURCES.md#cleaning-the-rows-on-the-way-in), a step of a [combined table](DATAGRAM_COMBINED_TABLES.md)
@@ -408,6 +470,6 @@ never shown or handed to the code. But the values do leave DataGram: whoever may
 
 ## What it cannot do
 
-Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Use a library, merge records, or let a model decide which function or action comes next. Foundry can do these.
+Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Import a library (it can ask [a function on your server](#functions-with-libraries-on-your-own-server) that does), merge records, or let a model decide which function or action comes next. Foundry can do these.
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.
