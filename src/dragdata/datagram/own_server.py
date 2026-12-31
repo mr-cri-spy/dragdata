@@ -156,19 +156,19 @@ def _made(code: str) -> _Offered | None:
     return f if f.code.split("\n", 1)[1] == m[4] else None
 
 
-def _ours(system: dict, function: dict | None, url: str) -> bool:
+def _ours(f: _Offered, system: dict, function: dict | None, url: str) -> bool:
     """Whether this page made both, and nobody changed them since. What was added by hand has no other copy, so it is never replaced."""
     name = system["name"]
     if system["method"] != "POST" or system["secret_in"] != "bearer" or system["answer"] or not system["url"].endswith(f"/{name}"):
         return False
     if function:
         return (was := _made(function["code"])) is not None and system["body"] == was.body
-    return system["url"] == f"{url}/{name}" and system["body"] == json.dumps({g: f"{{{g}}}" for g in system["gaps"]})
+    return system["url"] == f"{url}/{name}" and system["body"] == f.body
 
 
 def _state(f: _Offered, url: str, system: dict | None, function: dict | None) -> str:
     """``new``, ``same``, ``changed``, ``elsewhere`` for one that another address serves so far, or ``taken`` by something that was made or changed here."""
-    if (function and not system) or (system and not _ours(system, function, url)):
+    if (function and not system) or (system and not _ours(f, system, function, url)):
         return "taken"
     if system and system["url"] != f"{url}/{f.name}":
         return "elsewhere"

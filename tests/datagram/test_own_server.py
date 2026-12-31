@@ -254,7 +254,7 @@ def test_what_is_there_under_the_same_name_is_not_replaced(w):
         assert "already something else" in w.add(name, status=409)["detail"]
 
 
-@pytest.mark.parametrize("change", ["answer", "body", "code", "alone"])
+@pytest.mark.parametrize("change", ["answer", "body", "code", "alone", "other inputs"])
 def test_what_an_owner_changed_here_is_not_replaced(w, change):
     w.add()
     system = {"name": "credit_risk", "url": f"{URL}/credit_risk", "method": "POST", "secret_in": "bearer", "body": '{"amount": "{amount}", "days_late": "{days_late}"}'}
@@ -266,6 +266,9 @@ def test_what_an_owner_changed_here_is_not_replaced(w, change):
         url = "https://new.example.com/risk"
         w.call("DELETE", "functions/credit_risk?version=1")
         assert w.states()["credit_risk"] == "new"
+    elif change == "other inputs":  # made by hand for the same address, so nothing says what else it is asked with
+        w.call("DELETE", "functions/credit_risk?version=1")
+        w.call("PUT", "outside-systems", {**system, "body": '{"amount": "{amount}"}'})
     else:
         w.call("PUT", "outside-systems", {**system, **({"answer": "gives"} if change == "answer" else {"body": '{"amount": "{amount}", "days_late": "{days_late}", "by": "us"}'})})
     before = w.get("outside-systems")["items"], w.get("functions")["items"]
