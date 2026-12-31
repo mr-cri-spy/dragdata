@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import threading
+import time
 from datetime import date, datetime
 from decimal import Decimal
 from wsgiref.simple_server import WSGIRequestHandler, make_server
@@ -16,6 +17,7 @@ import sqlalchemy as sa
 
 from dragdata.datagram import db as T
 from dragdata.datagram import outside as O
+from dragdata.datagram import own_server as OS
 from dragdata.datagram.datagram_functions import Functions
 
 from .test_actions import Client, _mcp
@@ -275,6 +277,13 @@ def test_what_an_owner_changed_here_is_not_replaced(w, change):
     assert w.states(url=url)["credit_risk"] == "taken"
     assert "changed here" in w.add("credit_risk", url=url, status=409)["detail"]
     assert (w.get("outside-systems")["items"], w.get("functions")["items"]) == before
+
+
+def test_long_code_that_somebody_wrote_is_refused_at_once():
+    code = "def f(a: number) -> number:\n    if a:\n" + "        x = 1\n" * 200 + "\n    return a\n"
+    start = time.perf_counter()
+    assert OS._made(code) is None
+    assert time.perf_counter() - start < 1
 
 
 def test_functions_of_every_kind_are_known_again(w):

@@ -46,7 +46,7 @@ export function CasesDialog({ ws, f, onClose }: { ws: string; f: CodeFunction; o
       <button className="btn" onClick={() => setEditing("new")}><Plus size={13} /> Add a case</button>
       <button className="btn primary" disabled={left > 0 || !state.data?.items.length} onClick={() => attempt(state.data?.items ?? [])}>{left > 0 ? `${left} to go…` : "Try all"}</button>
     </>}>
-      <p className="small muted" style={{ margin: 0 }}>What the function has to give for some inputs. Try them after a change, or with an earlier version, to see which one gets more right. They use the records of now, and change nothing. One that asks a model or another system asks it each time you try.</p>
+      <p className="small muted" style={{ margin: 0 }}>What the function has to give for some inputs. Try them after a change, or with an earlier version, to see which one gets more right. They use the records of now, and change nothing. An answer of a model or another system is kept and used again for the same question, so trying twice does not show whether a model would say something else.</p>
       <Async state={state}>{(d) => d.items.length === 0 ? <Empty title="No cases yet" /> : <>
         <Field label="Try them with"><select className="input" value={version} disabled={left > 0} onChange={(e) => setVersion(Number(e.target.value))}>
           {d.versions.map((v, i) => <option key={v.version} value={v.version}>Version {v.version}{i === 0 ? ", the newest" : ""}{v.tried > 0 ? `: ${num(v.right)} of ${num(v.tried)} right` : ": not tried"}</option>)}</select></Field>
@@ -89,6 +89,7 @@ function EditCase({ at, ws, f, old, onClose, onSaved }: { at: string; ws: string
   const hows: [How, string][] = [["same", records ? "exactly these records, in any order" : "exactly this"], ...(kind === "number" ? [["near", "a number near this"] as [How, string]] : []), ...(many || kind === "text" ? [["has", many ? "at least these" : "a text with these words"] as [How, string]] : [])];
   const inputs = () => Object.fromEntries(f.inputs.map((i) => [i.name, isRecord(i) ? chosen(i)?.id ?? null : given[i.name] ?? (isList(i) ? [] : null)]));
   const changed = () => { turn.current += 1; setNow(null); };
+  const correct = (v: Given) => { turn.current += 1; setGives(v); }; // an answer that is still to come does not replace it
   const look = () => { const mine = ++turn.current; run(() => post<{ value: Given; records: Seen[] | null }>(`/workspaces/${ws}/functions/${f.name}/ask`, { inputs: inputs() })).then((r) => {
     if (!r || mine !== turn.current) return;
     const v = r.records ? r.records.map((x) => x.title) : r.value;
@@ -104,9 +105,9 @@ function EditCase({ at, ws, f, old, onClose, onSaved }: { at: string; ws: string
     </>}>
       <GivenInputs ws={ws} inputs={f.inputs} given={given} setGiven={(v) => { setGiven(v); changed(); }} chosen={chosen} pick={(name, x) => { setPicked({ ...picked, [name]: x }); changed(); }} />
       <Field label="It has to give"><select className="input" value={how} onChange={(e) => setHow(e.target.value as How)}>{hows.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
-      {list ? <Field label={records ? "The names of the records, with ; between them" : "The values, with ; between them"}><ListInput key={now ?? ""} label="What it has to give" value={(Array.isArray(gives) ? gives : gives === null ? [] : [gives]) as (string | number | boolean | null)[]} onChange={setGives} /></Field>
-        : <Field label="The value">{kind === "yes or no" ? <select className="input" value={said(gives as string | null)} onChange={(e) => setGives(e.target.value || null)}><option value="">blank</option><option value="yes">Yes</option><option value="no">No</option></select>
-          : <input className="input" type={kind === "date" ? "date" : "text"} inputMode={kind === "number" ? "decimal" : undefined} value={said(gives as string | null)} placeholder="blank" onChange={(e) => setGives(e.target.value || null)} />}</Field>}
+      {list ? <Field label={records ? "The names of the records, with ; between them" : "The values, with ; between them"}><ListInput key={now ?? ""} label="What it has to give" value={(Array.isArray(gives) ? gives : gives === null ? [] : [gives]) as (string | number | boolean | null)[]} onChange={correct} /></Field>
+        : <Field label="The value">{kind === "yes or no" ? <select className="input" value={said(gives as string | null)} onChange={(e) => correct(e.target.value || null)}><option value="">blank</option><option value="yes">Yes</option><option value="no">No</option></select>
+          : <input className="input" type={kind === "date" ? "date" : "text"} inputMode={kind === "number" ? "decimal" : undefined} value={said(gives as string | null)} placeholder="blank" onChange={(e) => correct(e.target.value || null)} />}</Field>}
       {how === "near" && <Field label="How far it may be off"><input className="input" type="number" min={0} step="any" value={within} onChange={(e) => setWithin(e.target.value)} /></Field>}
       <div aria-live="polite">{now !== null && <p className="small">It gives <b>{now}</b> now, which is filled in above. Correct it if that is wrong.</p>}</div>
     </Modal>

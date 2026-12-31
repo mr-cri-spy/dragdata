@@ -29,7 +29,7 @@ from .actions import ActionError, _Strict
 FILE = "datagram_functions.py"
 MOST = 200  # functions that one server can list
 _ID = r"^[a-z][a-z0-9_]{0,39}$"
-_CODE = re.compile(r'def (\w+)\(([^()\n]*)\) -> ([^\n]*):\n(?:    """[^\n]*"""\n)?((?:    [^\n]*\n?)+)')
+_CODE = re.compile(r'def (\w+)\(([^()\n]*)\) -> ([^\n]*):\n(?:    """[^\n]*"""\n)?((?:    [^\n]*\n)+)')  # each line with its end, or a long function takes minutes to be refused
 
 
 def file() -> str:

@@ -83,6 +83,28 @@ def test_a_case_that_could_never_be_right_is_refused(w, case, why):
     assert why in str(_new(w, status=422, **case)["detail"])
 
 
+def test_a_text_of_spaces_says_nothing(w):
+    _code(w, 'def said(customer: Customer) -> text:\n    return "hello"\n')
+    assert "what it has to give" in str(_new(w, "said", status=422, how="has", gives="   ")["detail"])
+
+
+def test_no_list_is_not_an_empty_one(w):
+    _code(w, "def amounts(customer: Customer) -> list[number]:\n    return []\n")
+    case = _new(w, "amounts", gives=[])
+    assert _try(w, case, "amounts")["right"] is True
+    _code(w, "def amounts(customer: Customer) -> list[number]:\n    return None\n", replaces=1)
+    out = _try(w, case, "amounts")
+    assert (out["right"], out["value"]) == (False, None)
+
+
+def test_all_records_count_also_those_that_are_not_shown(w, monkeypatch):
+    from dragdata.datagram import asking
+    monkeypatch.setattr(asking, "MAX_SHOWN", 1)
+    _code(w, LATE)
+    outs = [_try(w, _new(w, "late", inputs={"customer": "C1", "day": "2026-06-01"}, how="has", gives=[t]), "late") for t in ("I1", "I2")]
+    assert [(o["right"], len(o["records"]), o["count"]) for o in outs] == [(True, 1, 2)] * 2
+
+
 def test_what_has_no_cases(w):
     _code(w, "def fee(a: number) -> number:\n    return a\n", examples=[{"given": [1], "gives": 1}])
     assert "its examples say" in _new(w, "fee", 422, inputs={"a": 1}, gives=1)["detail"]
@@ -124,7 +146,9 @@ def test_cases_are_for_owners_and_for_none_from_whom_something_is_hidden(w):
     _new(w, status=403, client=editor, gives=1)
     _try(w, case, status=403, client=editor)
     w.call("GET", "functions/owes/cases", None, 403, editor)
+    assert _try(w, case)["value"] == 600
     with w.dg.rt.engine.connect() as conn:  # what it gave is kept nowhere
+        assert len(conn.execute(sa.select(T.function_case_tries)).all()) == 1
         assert not any(says("600", conn.execute(sa.select(t)).all()) for t in (T.function_case_tries, T.audit_events))
 
 

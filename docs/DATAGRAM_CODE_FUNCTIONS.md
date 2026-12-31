@@ -264,7 +264,8 @@ and formulas, metrics, rules and table steps cannot.
 - **When a function changes** its inputs or what it gives, open the form and save it again, which makes a new version. Until then
   a call that does not fit any more fails, and one that still fits goes on. One that is gone is an error, and not a blank.
 - **A name that is taken** by a function or system made here is never replaced, and neither is one that came
-  from the server and was changed here. Delete it first to take the one from the server.
+  from the server and was changed here. Delete it first to take the one from the server. Only the description between the
+  `"""` is no such change: saving the form again writes the one from the server, and the earlier version stays.
 
 Tried with a scikit-learn model behind gunicorn on the same computer, not yet over the internet or with a company's own model.
 
@@ -386,7 +387,8 @@ the button of that name beside the function: what goes in, and what has to come 
 - **Try all** runs every case and shows what came out. Choose an earlier version to try that one, and see how many each version gets right.
 - **Nothing is stopped by a case.** A new version is saved at once, also when it gets fewer right. Try the cases after a change, and put the earlier version back
   if that one was better.
-- A case uses the records of now, so it can turn wrong because a record changed. One that asks a model sends its values each time, and costs what a question costs.
+- A case uses the records of now, so it can turn wrong because a record changed. One that asks a model costs what a question costs. An answer that is
+  still kept is used again for the same question, so trying twice does not show whether the model would say something else.
 - What a function gave is not kept, only whether it was right. An owner from whom something is hidden cannot open the cases.
 - Up to 50 cases for each function. One that decides changes has none.
 

@@ -43,7 +43,8 @@ class Case(_Strict):
     def _shape(self) -> Case:
         if (self.how == "near") != (self.within is not None):
             raise ValueError("say how far a number may be off, for one that only has to be near")
-        if self.how != "same" and (self.gives in (None, "", []) or isinstance(self.gives, list) and None in self.gives):
+        empty = self.gives in (None, []) or isinstance(self.gives, str) and not self.gives.strip()
+        if self.how != "same" and (empty or isinstance(self.gives, list) and None in self.gives):
             raise ValueError("say what it has to give")
         return self
 
@@ -72,7 +73,9 @@ def _right(f: P.Function, case: Case, out: dict) -> bool:
         return not need - found and (case.how == "has" or len(want) == out["of"])
     got = out["value"]
     if isinstance(want, list):
-        have = [None if v is None else CF._value(v, f.gives.removeprefix(_LIST), f.name) for v in got or []]
+        if got is None:
+            return False  # no list is not an empty one
+        have = [None if v is None else CF._value(v, f.gives.removeprefix(_LIST), f.name) for v in got]
         if case.how == "same":
             return len(want) == len(have) and all(_one(a, b) for a, b in zip(have, want))
         for w in want:
@@ -172,17 +175,19 @@ def tried(conn: Connection, ws: str, name: str, cid: str, version: int | None, v
         raise ActionError(f"There is no version {at} of {name}", 404)
     case = Case.model_validate(row.definition)
     try:
-        out = ASK.run(conn, ws, ASK.RunBody(code=versions[at], inputs=case.inputs), view)
+        out = ASK.run(conn, ws, ASK.RunBody(code=versions[at], inputs=case.inputs), view, most=P.MAX_LIST)
         problem = out["problem"]
         right = problem is None and _right(P.read(versions[at], CF.ready(conn, ws)), case, out)
     except ActionError as exc:  # it took other inputs then, or a record is gone
         out, problem, right = {"value": None, "records": None, "model_looked": [], "of": 0}, str(exc), False
-    return {"version": at, "right": right, "problem": problem, "of": row.updated_at, **{k: out[k] for k in ("value", "records", "model_looked")}, "count": out["of"]}
+    return {"version": at, "right": right, "problem": problem, "of": row.updated_at, "value": out["value"],
+            "records": out["records"] and out["records"][:ASK.MAX_SHOWN], "model_looked": out["model_looked"], "count": out["of"]}
 
 
 def note(conn: Connection, ws: str, cid: str, out: dict) -> None:
     """Keep how it came out, unless the case was changed or deleted meanwhile."""
-    if conn.execute(sa.select(C.c.updated_at).where(C.c.workspace_id == ws, C.c.id == cid).with_for_update()).scalar() != out["of"]:
+    this = (C.c.workspace_id == ws, C.c.id == cid)
+    if not T.hold(conn, C, *this) or conn.execute(sa.select(C.c.updated_at).where(*this)).scalar() != out["of"]:
         return
     here = sa.and_(R.c.case_id == cid, R.c.version == out["version"])
     values = {"right": out["right"], "tried_at": T.now()}

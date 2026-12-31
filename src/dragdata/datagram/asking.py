@@ -95,9 +95,10 @@ class RunBody(CF.TryBody):
     inputs: dict[str, Scalar | None | list[Scalar | None]] = Field(default_factory=dict, max_length=P.MAX_INPUTS)
 
 
-def run(conn: Connection, ws: str, body: RunBody, view: View) -> dict:
+def run(conn: Connection, ws: str, body: RunBody, view: View, most: int = MAX_SHOWN) -> dict:
     """What a function does that is not saved yet, for the owner who makes it: what each line works out, what comes out and what it would
-    change. Nothing is changed. It reads as the owner, or as a viewer where what comes out is for others to see, as it does once saved."""
+    change. Nothing is changed. It reads as the owner, or as a viewer where what comes out is for others to see, as it does once saved.
+    ``most`` is how many of the records it tells."""
     ready = CF.ready(conn, ws)
     with CF.by_step(body.steps):
         f = P.read(body.code, ready)
@@ -131,7 +132,7 @@ def run(conn: Connection, ws: str, body: RunBody, view: View) -> dict:
     value = jsonable(CF.plain(out)) if given else None
     return {"use": f.use, "gives": f.gives, "problem": problem, "today": today.isoformat() if CF.dated(f, ready) else None,
             "value": [AX.exact(v) for v in value] if isinstance(value, list) else AX.exact(value),
-            "records": None if records is None else [_named(world, r) for r in records[:MAX_SHOWN]], "of": len(records or ()), "changes": plan, "model_looked": world.model.trail,
+            "records": None if records is None else [_named(world, r) for r in records[:most]], "of": len(records or ()), "changes": plan, "model_looked": world.model.trail,
             "seen": [{"line": n, "step": body.steps.step_at(n) if body.steps else None, "name": lines[n - 1].split("=")[0].strip(" +-*/"), **at}
                      for n, at in sorted(seen.items())],
             "looked_at": {"count": len(world.rows), "records": [_named(world, r) for r in list(world.rows.values())[:MAX_SHOWN]]}}
