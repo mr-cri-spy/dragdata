@@ -36,6 +36,7 @@ from .. import __version__
 from . import db as T
 from . import actions as AX
 from . import asking as ASK
+from . import outside
 from . import code_functions as CF
 from . import formulas as F
 from . import graphops as G
@@ -581,7 +582,8 @@ class DataGramMCP:
                 if Rows.load(conn, self.ws, None, "viewer").limited:
                     return _tool_result({"error": PART}, error=True)
         try:
-            return _tool_result(handler(args))
+            with outside.for_a_program():
+                return _tool_result(handler(args))
         except ToolError as exc:
             return _tool_result({"error": str(exc)}, error=True)
 

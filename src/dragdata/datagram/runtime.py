@@ -30,6 +30,7 @@ def build_store(settings: Settings) -> ObjectStore:
 def build_runtime(settings: Settings, start_worker: bool = True) -> Runtime:
     engine = make_engine(settings.database_url)
     migrate(engine)
+    engine.update_execution_options(datagram_settings=settings)  # for the keys of other systems that a function asks
     waking.install(engine)
     store = build_store(settings)
     worker = None

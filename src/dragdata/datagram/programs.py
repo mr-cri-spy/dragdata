@@ -24,7 +24,7 @@ import json
 import urllib.parse
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -50,6 +50,7 @@ from . import interfaces as I
 from . import labels, library, lists, splits
 from . import linked as L
 from . import measures as M
+from . import outside
 from . import own_pages as OP
 from . import worked_out as WO
 from .actions import ActionError, PropName, _number, _Strict
@@ -460,9 +461,10 @@ def _sender(g: dict) -> str:
 
 def request(conn: Connection, ws: str, name: str, body: Input, g: dict, view: View, only_try: bool) -> dict:
     actor = _sender(g)
-    run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=actor, user=None, role=None, view=view,
-                    note=body.why, only_try=only_try, files=True,
-                    idempotency_key=f"api:{hashlib.sha256(actor.encode()).hexdigest()[:12]}:{body.key}" if body.key and not only_try else None)
+    with outside.for_a_program():
+        run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=actor, user=None, role=None, view=view,
+                        note=body.why, only_try=only_try, files=True,
+                        idempotency_key=f"api:{hashlib.sha256(actor.encode()).hexdigest()[:12]}:{body.key}" if body.key and not only_try else None)
     if not run["repeated"]:
         conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=None, action="api.action_submitted", target=run["id"],
                                                     detail=jsonable({"actor": actor, "action": name}), created_at=T.now()))
@@ -758,7 +760,8 @@ def build_program_router(rt: Runtime) -> APIRouter:
             view, rows = _eyes(conn, g)
             if rows.limited:
                 raise ActionError(NOT_FOR_LIMITED, 403)
-            out = ASK.ask(conn, g["workspace_id"], name, body.inputs, view)
+            with nullcontext() if "user" in g else outside.for_a_program():
+                out = ASK.ask(conn, g["workspace_id"], name, body.inputs, view)
             return jsonable(out if g["only"] is None else _without_others(conn, g["workspace_id"], out, g["only"]))
 
     @router.get("/v1/metrics/{name}")

@@ -183,6 +183,49 @@ out different, the change is not saved, and the message says which. While anothe
 
 One that works on records can call the others. No function can call it.
 
+## Asking another system
+
+A function can ask another system a question and work on with the answer: today's exchange rate, what a register says about
+a tax number, how much a warehouse has left. An owner first adds the system on the Integrations page, under **Systems to
+ask**, with its address, how it takes its key, and gaps for what the function fills in:
+
+    https://api.example.com/rates/{currency}?on={day}
+
+The function then asks it by its name:
+
+```python
+def in_rupees(amount: number, currency: text, day: date) -> number:
+    """What an amount in another currency is worth."""
+    found = ask_system("rates", currency=currency, day=day)
+    if found is None:
+        return None
+    return round(amount * found["rate"], 2)
+```
+
+- **The answer** has to be JSON. The function gets the numbers, texts, lists and tables in it, or only the part that the
+  owner points to, such as `data.rates`. A date comes as text; `date(found["day"])` turns it into one. When the other
+  system says that it does not know (404 or 204), the answer is blank.
+- **Try it** in the form asks once with values of your choice, and saves nothing.
+- **An action** with such a function shows what it would change first. If a person has to approve it and the answer is
+  another one by then, the change is refused, and has to be asked for again. While an action is carried out, the question is
+  asked before the records are locked, and the function runs again with the same answers.
+- **An answer is kept** for an hour, or for as long as the owner says, up to a day. It is kept in the memory of the server
+  and is gone when that starts again.
+- **Only questions.** The same one can be asked more than once, so do not use it to order or book something. To tell another
+  system about a change, use a webhook, which is sent once the change is made.
+- **A formula, metric, rule or table step cannot ask.** They give the same for everyone, also for many records and past days.
+- **Agents and programs** with a token cannot make a function ask, unless the owner opens that system to them. Members can,
+  also on a web page where they sign in.
+
+| Limit | |
+|---|---|
+| One question | 10 seconds, 500 characters in a gap, an answer of 256 KB with 5,000 values |
+| One run of a function | 10 questions |
+| One workspace | 20 systems, 60 questions a minute that are not answered from memory |
+| The whole server | 4 questions at the same time; others wait up to 10 seconds |
+
+If a system does not answer, or answers with an error, the function stops and says why, and an action changes nothing.
+
 ## In the steps and checks of a table
 
 A [cleaning step](DATAGRAM_SOURCES.md#cleaning-the-rows-on-the-way-in), a step of a [combined table](DATAGRAM_COMBINED_TABLES.md)
@@ -239,8 +282,13 @@ says on which line it stopped.
 ## Why it is safe to run
 
 The code is never given to Python to run. DataGram reads it and works through it itself, step by step, and knows only what
-is listed above. There is no import, file, network, or way to reach the program around it. A function gets the values
+is listed above. There is no import, file, or way to reach the program around it, and no network except for the systems that an owner added. A function gets the values
 that the formula hands it and nothing else (one that works on records asks DataGram for each of them), so what is hidden from someone stays hidden in the answer too.
+
+For [another system](#asking-another-system), the code chooses values and never the address. They are made safe for their
+place, so they cannot lead to another host or another part of the same one. Only HTTPS addresses on the public internet are
+reached, and redirects are not followed. The key is kept encrypted, goes only to the host for which it was entered, and is
+never shown or handed to the code. But the values do leave DataGram: whoever may ask the function sends what it fills in.
 
 | Limit | |
 |---|---|
@@ -252,6 +300,6 @@ that the formula hands it and nothing else (one that works on records asks DataG
 
 ## What it cannot do
 
-Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Call a web service, use a library, or merge records. Foundry's functions can do these.
+Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Use a library, or merge records. Foundry's functions can do these.
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.

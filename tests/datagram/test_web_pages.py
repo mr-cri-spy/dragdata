@@ -26,7 +26,7 @@ class Site:
     """Answers with what ``page(query, headers)`` returns: rows, or (status, headers, body)."""
 
     def __init__(self, page):
-        self.asked, self.connections = [], 0
+        self.asked, self.bodies, self.connections = [], [], 0
         site = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -48,6 +48,10 @@ class Site:
                 self.end_headers()
                 self.wfile.write(raw)
                 self.close_connection = "close" in head.get("x-then", "")
+
+            def do_POST(self):
+                site.bodies.append(self.rfile.read(int(self.headers["content-length"])).decode())
+                self.do_GET()
 
             def log_message(self, *a):
                 pass

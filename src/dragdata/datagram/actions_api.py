@@ -33,6 +33,7 @@ from . import many as MA
 from . import measures as M
 from . import note_emails as NE
 from . import notices as NT
+from . import outside
 from . import proposals as P
 from . import question_rounds as QR
 from . import source_reading as R
@@ -741,6 +742,41 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             AU.delete(conn, ws, aid)
             audit(conn, ws, user, "automation.deleted", aid, {})
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- systems that a function asks (owners only)
+    @router.get("/workspaces/{ws}/outside-systems")
+    def outside_systems(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            return {"items": jsonable(outside.listed(conn, ws))}
+
+    @router.put("/workspaces/{ws}/outside-systems")
+    def save_outside_system(ws: str, body: outside.SaveBody, user: dict = Depends(current_user)) -> dict:
+        """What a function can ask by its name. The key is never returned."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = outside.save(conn, ws, body, user)
+            audit(conn, ws, user, "outside_system.saved", name, {"host": outside.host(body), "for_programs": body.for_programs})
+        return {"name": name}
+
+    @router.post("/workspaces/{ws}/outside-systems/try")
+    def try_outside_system(ws: str, body: outside.TryBody, user: dict = Depends(current_user)) -> dict:
+        """Ask it once with these values. Nothing is saved."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            ask = outside.attempt(conn, ws, body)
+        try:
+            return ask()
+        except AX.ActionError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+    @router.delete("/workspaces/{ws}/outside-systems/{name}")
+    def delete_outside_system(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            outside.delete(conn, ws, name)
+            audit(conn, ws, user, "outside_system.deleted", name, {})
         return {"ok": True}
 
     # ---------------------------------------------------------------- webhooks (owners only)

@@ -20,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 44
+SCHEMA_VERSION = 45
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -719,6 +719,16 @@ code_functions = sa.Table(
     sa.Column("created_by", sa.String(320)),
     _ts("created_at"),
     sa.UniqueConstraint("workspace_id", "name", "version", name="uq_code_function_version"))
+
+outside_systems = sa.Table(  # what a function in code can ask, see ``outside``
+    "outside_systems", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(40), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),  # the address, what is filled in, and how long an answer is kept
+    sa.Column("ciphertext", sa.Text, nullable=False),  # the key, encrypted, or nothing
+    sa.Column("version", sa.Integer, nullable=False),
+    sa.Column("created_by", sa.String(40)), sa.Column("updated_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_outside_system_name"))
 
 dashboards = sa.Table(
     "dashboards", metadata, _id(), _ws(),

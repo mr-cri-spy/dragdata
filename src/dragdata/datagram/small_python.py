@@ -85,6 +85,7 @@ class World(Protocol):
     def read(self, record: Record, name: str) -> Any: ...
     def linked(self, record: Record, word: str) -> list[Record]: ...
     def find(self, type_name: str, values: dict[str, Any]) -> list[Record]: ...
+    def ask_system(self, name: str, values: dict[str, Any]) -> Any: ...
     def create(self, type_name: str, values: dict[str, Any]) -> Record: ...
     def change(self, record: Record, values: dict[str, Any]) -> None: ...
     def link(self, a: Record, b: Record, name: str | None = None) -> None: ...
@@ -151,6 +152,7 @@ class Function:
     columns: tuple[tuple[str, int], ...] = ()  # each column that it reads as ``row.column``, and the line
     words: frozenset[str] = frozenset()  # every name in it that can be a column it reads
     writes: tuple[str, ...] = ()  # the columns that its rows get, in the order of the code
+    asks: tuple[tuple[str, frozenset[str], int], ...] = ()  # each other system that it asks, with the names of what it fills in, and the line
     copies: bool = False  # it makes rows that also have the columns of the first table
 
     @property
@@ -555,9 +557,9 @@ METHODS: dict[str, tuple[type, Callable, int, int]] = {
     "weekday": (date, lambda run, d: Decimal(d.weekday()), 0, 0)}
 OF_A_DATE = ("year", "month", "day")
 # What a function that works on records can do besides: how many values each takes before those with a name.
-ON_RECORDS = {"find": (1, 2), "create": (1, 2), "change": (1, 2), "link": (2, 3), "unlink": (2, 3), "delete": (1, 1)}
+ON_RECORDS = {"find": (1, 2), "ask_system": (1, 1), "create": (1, 2), "change": (1, 2), "link": (2, 3), "unlink": (2, 3), "delete": (1, 1)}
 MAKES_A_ROW = ("new_row", "copy_row")  # what one that works on whole tables can do besides
-CHANGING = ON_RECORDS.keys() - {"find"}
+CHANGING = ON_RECORDS.keys() - {"find", "ask_system"}
 KNOWN = {*FUNCTIONS, *KINDS, "list"}  # a function or an input with such a name would hide what it means
 
 
@@ -587,6 +589,7 @@ class _Reader:
         self.types: list[tuple[str, tuple[str, ...], int]] = []
         self.names: set[str] = set()
         self.links: set[str] = set()
+        self.asks: list[tuple[str, frozenset[str], int]] = []
         self.calls: list[tuple[str, int, int]] = []
         self.dated = False
 
@@ -979,6 +982,8 @@ class _Reader:
         word = n.func.id if isinstance(n.func, ast.Name) else n.func.attr if isinstance(n.func, ast.Attribute) else ""
         if word == "sorted" and isinstance(n.func, ast.Name) and n.keywords:
             return self.sorted_by(n)
+        if self.on_records and word == "ask_system" and isinstance(n.func, ast.Name):
+            return self.outside(n)
         if self.on_records and (word in ON_RECORDS if isinstance(n.func, ast.Name) else word == "linked"):
             return self.on_a_record(n, word)
         if self.on_tables and word in MAKES_A_ROW and isinstance(n.func, ast.Name):
@@ -1137,6 +1142,22 @@ class _Reader:
             return NewRow({name: _cell_value(name, v(r)) for name, v in zip(names, values)}, tuple(made_from), word == "copy_row")
         return run
 
+    def outside(self, n: ast.Call) -> Work:
+        """``ask_system("rates", currency="USD")``. What is asked has to be written there, so that it can be checked on saving."""
+        if len(n.args) != 1 or not isinstance(n.args[0], ast.Constant) or not isinstance(n.args[0].value, str) or any(k.arg is None for k in n.keywords):
+            raise self.no(n, 'Write it as ask_system("rates", currency="USD"), with the name of the system in quotes')
+        name, given = n.args[0].value, [(str(k.arg), self.value(k.value)) for k in n.keywords]
+        self.asks.append((name, frozenset(k for k, _ in given), n.lineno))
+
+        def run(r: _Run) -> Any:
+            if r.world is None:
+                raise CodeError("This function asks another system, so it cannot be run here")
+            r.spend(100)
+            out = r.world.ask_system(name, {k: v(r) for k, v in given})
+            r.spend(_size(out))
+            return out
+        return run
+
     def said_name(self, n: ast.expr) -> str:
         """The name of a type or a link, written as it is or as a text."""
         if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value:
@@ -1227,6 +1248,10 @@ def _property(r: _Run, v: Record, name: str) -> Any:
     return _number(out) if isinstance(out, Decimal) else out
 
 
+def _size(v: Any) -> int:
+    return 1 + sum(map(_size, v.values() if isinstance(v, dict) else v if isinstance(v, list) else ()))
+
+
 def _each(run: _Run, v: Any) -> Any:
     if isinstance(v, str | list | tuple | dict):
         if run.whole:
@@ -1281,10 +1306,12 @@ def _said_record(n: ast.expr | None) -> tuple[str, bool] | None:
 
 
 def _searches(f: ast.FunctionDef) -> bool:
-    """Whether it looks for records. ``find(x)`` with a value of its own calls a function named find, saved before the word
+    """Whether it looks for records, or asks another system. ``find(x)`` with a value of its own calls a function named find, saved before the word
     meant a search."""
     own = {a.arg for a in f.args.args} | {n.id for n in ast.walk(f) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "find" and (
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "ask_system" and (
+        n.keywords or bool(n.args) and isinstance(n.args[0], ast.Constant)) for n in ast.walk(f)) or any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "find" and (
         not n.args or (isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)) or (isinstance(n.args[0], ast.Name) and n.args[0].id not in own)) for n in ast.walk(f))
 
 
@@ -1297,7 +1324,7 @@ def read(text: str, others: Mapping[str, Function] | None = None) -> Function:
         if (o := others.get(name)) is None:
             raise CodeError(_NAME_IT if name == "find" else f"{name} {_NOT_CALLED}", line)
         if o.on_records:
-            raise CodeError(f"{name} works on records, so no other function can call it", line)
+            raise CodeError(f"{name} works on records or asks another system, so no other function can call it", line)
         if count != len(o.inputs):
             raise CodeError(f"{o.use} takes {len(o.inputs)} value{'' if len(o.inputs) == 1 else 's'}, not {count}", line)
         if f.name in behind(o, others):
@@ -1387,4 +1414,4 @@ def parsed(text: str) -> Function:
         return out[0] if out is not None else None
     return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), list_of(gives[0]) if gives_many else gives[0], work, frozenset(gaps),
                     bool(gives_many and gives[1]), tuple(reader.calls), reader.dated, reader.on_records, tuple(reader.types), frozenset(reader.links),
-                    on_tables, tuple(reader.columns), frozenset(reader.words), tuple(reader.writes), reader.copies)
+                    on_tables, tuple(reader.columns), frozenset(reader.words), tuple(reader.writes), tuple(reader.asks), reader.copies)

@@ -28,6 +28,7 @@ from . import link_limits
 from . import linked as L
 from . import lists
 from . import lookups as LU
+from . import outside
 from . import small_python as P
 from .actions import ActionDefinition, ActionError, CodeEdit, CreateEdit, LinkedError, Lookup
 from .pipeline import jsonable
@@ -57,8 +58,10 @@ def _one(p: dict) -> dict:
 class World:
     """What one run of a function sees and wants to change. Nothing is written here."""
 
-    def __init__(self, conn: Connection, ws: str, view: View | None = None, whose: str = "some members"):
-        """``view`` is what the reader may see, and ``whose`` names them. Without it, what every member may."""
+    def __init__(self, conn: Connection, ws: str, view: View | None = None, whose: str = "some members", said: dict[str, bytes] | None = None):
+        """``view`` is what the reader may see, and ``whose`` names them. Without it, what every member may. ``said`` is what other
+        systems answered in a run before this one."""
+        self.outside = outside.Asker(conn, ws, said)
         self.conn, self.ws, self.view, self.whose = conn, ws, View.load(conn, ws) if view is None else view, whose
         self.types = {i: t for i, t in G._type_map(conn, ws).items() if t["status"] != "rejected"}
         self.links = [lt for lt in G._link_type_map(conn, ws).values() if lt["status"] != "rejected"]
@@ -178,6 +181,9 @@ class World:
                 if len(found) > P.MAX_LIST:
                     raise CodeError(f"find gives more than {P.MAX_LIST:,} {t['name']}. Say more about which ones are meant")
         return self._met(found)
+
+    def ask_system(self, name: str, values: dict[str, Any]) -> Any:
+        return self.outside.ask(name, values)
 
     # ----------------------------------------------------------------- changing
     def _fits(self, t: dict, p: dict, v: Any) -> None:
@@ -357,7 +363,7 @@ def names_problem(conn: Connection, ws: str, f: P.Function) -> str | None:
                 world.property_of(t["id"], p)
         except CodeError as exc:
             return str(CodeError(str(exc), line))
-    return None
+    return outside.problem(conn, ws, f.asks)
 
 
 def _own(e: CodeEdit) -> Lookup:
@@ -430,7 +436,7 @@ def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, given: di
     world, plan = _run(conn, ws, d, e, obj, given)
     if lock:
         _hold(conn, world)
-        again, plan_now = _run(conn, ws, d, e, obj, given)
+        again, plan_now = _run(conn, ws, d, e, obj, given, world.outside.said)
         if plan_now != plan or _reaches_more(again, world):
             raise LinkedError(MOVED, 409)
         world.behind |= again.behind  # it can come to the same plan another way
@@ -466,8 +472,8 @@ def _reaches_more(again: World, world: World) -> bool:
     return not (again.rows.keys() <= world.rows.keys() and again.followed <= world.followed)
 
 
-def _run(conn: Connection, ws: str, d: ActionDefinition, e: CodeEdit, obj: Any, given: dict) -> tuple[World, list[dict]]:
-    world = _work(conn, ws, d, _own(e), e.function, P.CHANGES, obj, given)[0]
+def _run(conn: Connection, ws: str, d: ActionDefinition, e: CodeEdit, obj: Any, given: dict, said: dict[str, bytes] | None = None) -> tuple[World, list[dict]]:
+    world = _work(conn, ws, d, _own(e), e.function, P.CHANGES, obj, given, said)[0]
     if not world.cut:  # a link that is removed can make room for another one, which shows when they are made
         for lt, *ends in world.joined:
             if why := link_limits.problem(conn, ws, lt, *(None if i in world.made else i for i in ends)):
@@ -477,25 +483,25 @@ def _run(conn: Connection, ws: str, d: ActionDefinition, e: CodeEdit, obj: Any, 
 
 def value(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, given: dict, lock: bool = True) -> tuple[Any, list[tuple[str, str]]]:
     """The one value that a function works out for a lookup, and the [type, property] pairs behind it. ``lock`` as for ``work_out``."""
-    def run() -> tuple[World, Any]:
-        return _work(conn, ws, d, k, k.function or "", LU._KINDS.get(k.type, F.TEXT), obj, given)
+    def run(said: dict[str, bytes] | None = None) -> tuple[World, Any]:
+        return _work(conn, ws, d, k, k.function or "", LU._KINDS.get(k.type, F.TEXT), obj, given, said)
     world, v = run()
     if lock and world.rows:
         _hold(conn, world)
-        again, now = run()
+        again, now = run(world.outside.said)
         if now != v or _reaches_more(again, world):
             raise LinkedError(MOVED, 409)
         world.behind |= again.behind
     return CF.plain(v), sorted(world.behind)
 
 
-def _work(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, name: str, gives: str, obj: Any, given: dict) -> tuple[World, Any]:
+def _work(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, name: str, gives: str, obj: Any, given: dict, said: dict[str, bytes] | None = None) -> tuple[World, Any]:
     """Run the function with its inputs filled in. Nothing is written: what it wants to change is in the world."""
     ready, own = CF.ready(conn, ws), {i.name: i for i in k.inputs}
     f = ready.get(name)
     if f is None or f.gives != gives or own.keys() - {n for n, _, _ in f.inputs} or any(n not in own and not blank for n, _, blank in f.inputs):
         raise ActionError(f"The function {name} is gone, no longer works or has other inputs than when this action was made", 409)
-    world = World(conn, ws)
+    world = World(conn, ws, said=said)
     mine = {p["name"]: F.kind_of(p) for p in world.types[obj.object_type_id]["properties"]}
     kinds, plain = LU._kinds(d, k, mine, {n: kind for n, kind, _ in f.inputs}), LU._given(k, {}, obj, given, world.view) or {}
     world.behind |= {(obj.object_type_id, i.property) for i in k.inputs if i.property}

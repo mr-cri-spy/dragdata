@@ -360,8 +360,8 @@ def test_it_looks_again_after_taking_the_locks(w, monkeypatch):
     _save(w)
     real, runs = BF._run, []
 
-    def once(conn, ws, d, e, obj, given):
-        world, plan = real(conn, ws, d, e, obj, given)
+    def once(conn, ws, d, e, obj, given, *said):
+        world, plan = real(conn, ws, d, e, obj, given, *said)
         runs.append(plan)
         return world, plan if len(runs) == 1 else plan[1:]
     monkeypatch.setattr(BF, "_run", once)

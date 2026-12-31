@@ -114,6 +114,8 @@ def _records(world: World, f: P.Function, out: Any) -> list[Record] | None:
 # --------------------------------------------------------------------------- the objects of a metric or a rule
 def _lister(ready: dict[str, P.Function], name: str, given: dict[str, Any]) -> P.Function:
     f = ready.get(name)
+    if f and f.asks:
+        raise ActionError(f"{f.name} asks another system, and a metric or rule has to give the same for everyone at any time")
     if f and not (f.gives.startswith(P.list_of("")) and f.gives.endswith(P.RECORD)):
         raise ActionError(f"{f.use} gives {'' if f.gives == P.CHANGES else 'a '}{f.gives}. For a condition it has to give a list of records, as in -> list[Invoice]")
     return _found(ready, name, given)

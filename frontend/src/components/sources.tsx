@@ -21,7 +21,7 @@ const PAGES: [string, string, string, string][] = [
   ["last", "With a value of the last row", "Which value, such as id", "Name in the address that takes it, such as starting_after"],
   ["link", "With a Link header", "", ""],
 ];
-const KEYS: [string, string, string][] = [["bearer", "As a bearer token (most common)", ""], ["header", "In a header of its own", "Name of the header, such as X-Api-Key"], ["basic", "As user:password (Basic)", ""], ["address", "In the address", "Name in the address, such as api_key"]];
+export const KEYS: [string, string, string][] = [["bearer", "As a bearer token (most common)", ""], ["header", "In a header of its own", "Name of the header, such as X-Api-Key"], ["basic", "As user:password (Basic)", ""], ["address", "In the address", "Name in the address, such as api_key"]];
 interface Seen { file?: string; files?: number; pages?: { rows_at: string; first: number; second: number }; tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
 const EVERY: [string, string][] = [["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"], ["", "Only by hand"]];
 const SENT: [string, string][] = [["arrival", "Soon after they arrive"], ...EVERY];
