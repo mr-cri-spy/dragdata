@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from .conftest import says
 from .test_actions import Client
 
 
@@ -152,6 +153,6 @@ def test_the_effect_shows_nothing_hidden(w):
     assert w.get(f"reviews/{rid}/effect")["measures"][0]["after"] == "370"
     for x in (rid, name):
         seen = w.get(f"reviews/{x}/effect", w.ed)
-        assert "130" not in str(seen["measures"]) and all(e["before"] is None for e in seen["examples"])
+        assert not says("130", seen["measures"]) and all(e["before"] is None for e in seen["examples"])
     viewer = w.member("v@example.test", "viewer")
     assert viewer.get(f"/api/dg/workspaces/{w.ws}/reviews/{rid}/effect").status_code == 403

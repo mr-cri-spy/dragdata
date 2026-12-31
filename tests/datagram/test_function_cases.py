@@ -7,6 +7,7 @@ import sqlalchemy as sa
 from dragdata.datagram import db as T
 
 from . import test_by_function as base
+from .conftest import says
 from .test_asking import LATE
 from .test_by_function import OWES, _code, _edit
 
@@ -124,7 +125,7 @@ def test_cases_are_for_owners_and_for_none_from_whom_something_is_hidden(w):
     _try(w, case, status=403, client=editor)
     w.call("GET", "functions/owes/cases", None, 403, editor)
     with w.dg.rt.engine.connect() as conn:  # what it gave is kept nowhere
-        assert "600" not in str(conn.execute(sa.select(T.function_case_tries)).all()) + str(conn.execute(sa.select(T.audit_events)).all())
+        assert not any(says("600", conn.execute(sa.select(t)).all()) for t in (T.function_case_tries, T.audit_events))
 
 
 def test_at_most_so_many(w, monkeypatch):

@@ -11,6 +11,7 @@ from dragdata.datagram import db as T
 from dragdata.datagram import question_rounds as QR
 from dragdata.datagram.ai import OutOfTime
 
+from .conftest import says
 from .test_proposals import w  # noqa: F401
 
 R = T.question_rounds
@@ -239,7 +240,7 @@ def test_only_owners_choose_and_the_answer_is_not_kept(w):  # noqa: F811
     with w.dg.rt.engine.connect() as conn:
         row, = conn.execute(sa.select(T.question_rounds)).all()
     (found,) = row.found.values()
-    assert set(found) == {"of", "passed", "at", "told"} and "370" not in str(row.found)
+    assert set(found) == {"of", "passed", "at", "told"} and not says("370", row.found)
     said = [a for a in w.get("audit")["items"] if a["action"] == "checked_question.scheduled"]
     assert [a["detail"] for a in said] == [{"every": "hour"}, {"every": "day"}]
 
