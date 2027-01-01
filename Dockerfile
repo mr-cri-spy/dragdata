@@ -36,8 +36,10 @@ ENV DRAGDATA_BUILD_COMMIT=${BUILD_COMMIT}
 RUN python -m pip install --no-cache-dir --upgrade "pip>=26.2" "setuptools>=84.1" \
     && python -m pip install --no-cache-dir . \
     && python -m pip uninstall --yes pip \
-    && useradd --system --uid 10001 --no-create-home dragdata
+    && useradd --system --uid 10001 --no-create-home dragdata \
+    && install -d -o dragdata -m 700 /data /keys
 
+# /data and /keys stay empty here. compose.datagram.yml puts a volume on each, which takes its owner from them.
 USER dragdata
 
 EXPOSE 8000

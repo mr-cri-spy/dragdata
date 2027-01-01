@@ -1,0 +1,131 @@
+# DataGram on your own computer. What to do: docs/DATAGRAM_OWN_COMPUTER.md
+#
+#   docker compose -f compose.datagram.yml up -d --build --wait
+#
+# Only this computer can open it, at http://localhost:8765, and everything is kept in Docker volumes on it.
+name: datagram
+
+services:
+  keys: # makes the keys once, before anything else starts
+    build: .
+    image: datagram:local
+    command: ["python", "-m", "dragdata.datagram.own_computer", "keys"]
+    healthcheck: { disable: true }
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes: ["keys:/keys"]
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: datagram
+      POSTGRES_DB: datagram
+      POSTGRES_PASSWORD_FILE: /keys/database_password
+    healthcheck:
+      # Over the network: while the database is made for the first time, it answers on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "datagram"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    networks: [inside]
+    restart: unless-stopped
+    volumes: ["database:/var/lib/postgresql/data", "keys:/keys:ro"]
+    depends_on:
+      keys: { condition: service_completed_successfully }
+
+  app:
+    image: datagram:local
+    pull_policy: never # it is built above
+    command: ["python", "-m", "dragdata.datagram.own_computer", "start"]
+    env_file: [{ path: datagram.env, required: false }] # your own settings, such as a mail server: docs/DATAGRAM_DEPLOYMENT_GUIDE.md
+    environment:
+      DATAGRAM_ENABLED: "true"
+      DATAGRAM_LOCAL_STORAGE_DIR: /data/files
+      DATAGRAM_PUBLIC_URL: "http://localhost:${DATAGRAM_PORT:-8765}"
+      DATAGRAM_COOKIE_SECURE: "false" # the address is http, and what is sent stays on this computer
+      DATAGRAM_WORKSPACE_QUOTA_BYTES: "5368709120"
+      DATAGRAM_MAX_ROWS_PER_FILE: "100000"
+      DRAGDATA_RATE_LIMIT_PER_MINUTE: "600"
+      DRAGDATA_RATE_LIMIT_BURST: "120"
+    ports: ["127.0.0.1:${DATAGRAM_PORT:-8765}:8000"]
+    networks: [inside, outside]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    volumes: ["files:/data", "keys:/keys:ro"]
+    depends_on:
+      db: { condition: service_healthy }
+
+  backup: # docker compose -f compose.datagram.yml run --rm backup
+    profiles: [tools]
+    image: postgres:17
+    networks: [inside]
+    volumes: ["files:/data:ro", "keys:/keys:ro", "./backups:/backups"]
+    entrypoint: ["bash", "-euc"]
+    command:
+      - |
+        umask 077
+        export PGPASSWORD="$$(cat /keys/database_password)"
+        work="$$(mktemp -d)"
+        name="datagram-$$(date -u +%Y-%m-%d-%H%M%S).tar"
+        # The database first: a file that comes later is then one too many, and never one too few.
+        pg_dump -h db -U datagram -Fc -f "$$work/database" datagram
+        cp /keys/app.json "$$work/app.json"
+        from=/data
+        if [ ! -d /data/files ]; then from="$$work/none"; mkdir -p "$$from/files"; fi
+        tar -cf "/backups/$$name.part" -C "$$work" database app.json -C "$$from" files
+        chown --reference=/backups "/backups/$$name.part"
+        mv "/backups/$$name.part" "/backups/$$name"
+        echo "Saved as backups/$$name"
+
+  restore: # docker compose -f compose.datagram.yml run --rm restore NAME
+    profiles: [tools]
+    image: postgres:17
+    networks: [inside]
+    volumes: ["files:/data", "keys:/keys", "./backups:/backups:ro"]
+    entrypoint:
+      - bash
+      - -euc
+      - |
+        umask 077
+        from="/backups/$$(basename "$${1:-none}")"
+        if [ ! -f "$$from" ]; then
+          echo "Say which file of the folder backups, such as datagram-2027-01-31-180000.tar"
+          exit 1
+        fi
+        export PGPASSWORD="$$(cat /keys/database_password)" PGHOST=db PGUSER=datagram
+        if [ "$$(psql -d postgres -Atc "SELECT count(*) FROM pg_stat_activity WHERE datname = 'datagram'")" != 0 ]; then
+          echo "DataGram is running. Stop it first: docker compose -f compose.datagram.yml stop app"
+          exit 1
+        fi
+        # All of it is read before anything changes places, and what was here is set aside under another name.
+        at="$$(date -u +%Y%m%d%H%M%S)"
+        work="$$(mktemp -d)"
+        tar -xf "$$from" -C "$$work"
+        test -s "$$work/app.json"
+        psql -v ON_ERROR_STOP=1 -qd postgres -c "CREATE DATABASE coming_$$at"
+        pg_restore --exit-on-error --no-owner -d "coming_$$at" "$$work/database"
+        cp -r "$$work/files" "/data/coming_$$at"
+        chown -R --reference=/keys/app.json "/data/coming_$$at"
+        cp "$$work/app.json" /keys/app.json.coming
+        chown --reference=/keys/app.json /keys/app.json.coming
+        psql -v ON_ERROR_STOP=1 -qd postgres -c "ALTER DATABASE datagram RENAME TO before_$$at" -c "ALTER DATABASE coming_$$at RENAME TO datagram"
+        if [ -d /data/files ]; then mv /data/files "/data/before_$$at"; fi
+        mv "/data/coming_$$at" /data/files
+        cp -p /keys/app.json "/keys/app.json.before_$$at"
+        mv /keys/app.json.coming /keys/app.json
+        echo "Restored. Start DataGram again: docker compose -f compose.datagram.yml up -d --wait"
+      - restore
+
+networks:
+  inside: { internal: true } # the database reaches nothing but DataGram
+  outside: {}
+
+volumes:
+  keys: {}
+  database: {}
+  files: {}

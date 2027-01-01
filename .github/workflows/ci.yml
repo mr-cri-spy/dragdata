@@ -152,6 +152,10 @@ jobs:
         run: |
           python3 scripts/hosted_acceptance.py --base http://127.0.0.1:8000 \
             --expect-commit "${{ github.sha }}" --rate-limit-burst 80 | tee /tmp/hosted-acceptance-ci.json
+      - name: DataGram on a company's own computer, with a backup that another computer takes over
+        run: |
+          docker tag dragdata:ci datagram:local
+          bash scripts/own_computer_check.sh
       - name: Inventory image packages and audit its Python packages
         run: |
           mkdir -p /tmp/image-inventory

@@ -20,3 +20,5 @@ frontend/e2e/output
 src/dragdata/static/app
 .datagram
 examples/datagram
+backups
+datagram.env

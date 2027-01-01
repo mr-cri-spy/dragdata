@@ -4,6 +4,10 @@ DataGram ships inside the existing `dragdata` image. It is switched on with one 
 original synthetic tax demo (`render.yaml` service `dragdata-demo`) is unaffected: it does not set
 `DATAGRAM_ENABLED`, so it keeps its routes and `/health` mode.
 
+## On a company's own computer
+
+One command, with the data staying on that computer: [DATAGRAM_OWN_COMPUTER.md](DATAGRAM_OWN_COMPUTER.md).
+
 ## Local development
 
 ```bash
