@@ -20,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 49
+SCHEMA_VERSION = 50
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -772,7 +772,7 @@ folder_boards = sa.Table(
     sa.Column("dashboard_id", sa.String(40), sa.ForeignKey("dashboards.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), nullable=False, index=True))
 
-# The same for a kind of record, and for a metric or rule.
+# The same for a kind of record, for a metric or rule, and for an action.
 folder_types = sa.Table(
     "folder_types", metadata,
     sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"), primary_key=True),
@@ -781,6 +781,11 @@ folder_types = sa.Table(
 folder_measures = sa.Table(
     "folder_measures", metadata,
     sa.Column("measure_id", sa.String(40), sa.ForeignKey("measures.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), nullable=False, index=True))
+
+folder_actions = sa.Table(
+    "folder_actions", metadata,
+    sa.Column("action_type_id", sa.String(40), sa.ForeignKey("action_types.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), nullable=False, index=True))
 
 explorations = sa.Table(

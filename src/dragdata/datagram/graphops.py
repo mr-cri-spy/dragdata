@@ -498,7 +498,7 @@ def undo_merge(conn: Connection, ws: str, merge_id: str, together: bool = False)
     return {"merge_id": merge_id, "restored": m.merged_id}
 
 
-def export_graph(conn: Connection, ws: str, fmt: str) -> tuple[str, str]:
+def export_graph(conn: Connection, ws: str, fmt: str, view: View) -> tuple[str, str]:
     types = _type_map(conn, ws)
     ltypes = _link_type_map(conn, ws)
     objs = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.status == "active")
@@ -518,7 +518,7 @@ def export_graph(conn: Connection, ws: str, fmt: str) -> tuple[str, str]:
         return buf.getvalue().decode(), "application/graphml+xml"
     doc = {"format": "datagram-graph/1", "workspace_id": ws,
            "object_types": [{"id": t["id"], "name": t["name"], "key_property": t["key_property"],
-                             "properties": t["properties"]} for t in types.values()],
+                             "properties": view.sourced(t["properties"])} for t in types.values()],
            "link_types": [{"id": t["id"], "name": t["name"], "source": t["source_type_id"], "target": t["target_type_id"],
                            "via": t["via_property"]} for t in ltypes.values()],
            "objects": [{"id": o.id, "type_id": o.object_type_id, "key": o.key_value, "title": o.title,

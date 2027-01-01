@@ -1006,7 +1006,9 @@ def asking(conn: Connection, ws: str, qid: str) -> list[str]:
 
 def told(change: dict, known: Container[str], view: View, sees_all: bool) -> bool:
     """Whether a reader may know of this change of the ontology, by what it says of a metric or rule. Nobody can tell any more which folder
-    a deleted one was in, and so not which label covered it."""
+    a deleted one was in, and so not which label covered it. A retired action stays in its folder."""
+    if str(change.get("op")).endswith("_action_type"):
+        return change.get("name") not in view.actions
     return not str(change.get("op")).endswith(("_metric", "_rule")) or change.get("name") not in view.measures and (sees_all or change.get("name") in known)
 
 

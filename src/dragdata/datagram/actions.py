@@ -1066,6 +1066,8 @@ def list_action_types(conn: Connection, ws: str, view: View, object_type_id: str
     out, code = [], None
     for r in conn.execute(sa.select(T.action_types).where(
             T.action_types.c.workspace_id == ws, T.action_types.c.status == "active").order_by(T.action_types.c.title)):
+        if r.name in view.actions:
+            continue
         ident, problem, left = r.definition["object_type_id"], None, {}
         name, on = types.get(ident, {}).get("name"), [ident]
         own: dict[str, ActionDefinition] = {}
@@ -1347,7 +1349,7 @@ def linked_records(conn: Connection, ws: str, name: str, object_id: str, view: V
     ``given`` names the inputs they filled in that are optional, or not always asked for."""
     row = conn.execute(sa.select(T.action_types.c.definition).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == name, T.action_types.c.status == "active")).first()
-    if row is None:
+    if row is None or name in view.actions:
         raise ActionError(f"There is no action named {name!r}", 404)
     obj = _object(conn, ws, object_id)
     d = _for_object(conn, ws, ActionDefinition.model_validate(row.definition), obj.object_type_id)
@@ -1366,7 +1368,7 @@ def about_to_run(conn: Connection, ws: str, name: str, object_id: str | None, pa
     """The definition, object and inputs of an action that a person has open and may run. Changes nothing."""
     a = T.action_types.c
     row = conn.execute(sa.select(a.definition).where(a.workspace_id == ws, a.name == name, a.status == "active")).first()
-    d = ActionDefinition.model_validate(row.definition) if row else None
+    d = ActionDefinition.model_validate(row.definition) if row and name not in view.actions else None
     if d and d.starts_from == "nothing" and object_id is None:
         obj, parameters, _ = _new_record(conn, ws, d, parameters)
     else:
@@ -1514,7 +1516,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
     row = conn.execute(sa.select(T.action_types).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == name,
         T.action_types.c.status == "active")).first()
-    if row is None:
+    if row is None or name in view.actions:
         raise ActionError(f"There is no action named {name!r}", 404)
     d = ActionDefinition.model_validate(row.definition)
     if user and ROLES[role or "viewer"] < ROLES[d.required_role]:

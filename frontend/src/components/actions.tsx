@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Check, Plus, Trash2, Undo2, X } from "lucide-react";
-import { del, get, post, put, qs, type NodeView } from "../api";
+import { del, draftOf, get, post, put, qs, type NodeView } from "../api";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi, useToast, type Loaded } from "./ui";
 import { show, stamp } from "../format";
 import { waysFrom } from "../ways";
@@ -10,6 +10,7 @@ import type { SavedQuery } from "./savedsql";
 import { condBody, condReady, ConditionFields, condWords, NONE, OPS, right, type Case, type Cond, type Condition, type Readable } from "./conditions";
 import { PickFitting, useForm } from "./forms";
 import { fileOf, UploadFile, WaitingFile } from "./attached";
+import { asksIn, ChooseFolder, Place, type Folders } from "./folders";
 
 type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object" | "file";
 export interface Parameter { name: string; label: string; type: ParamType; several?: boolean; help?: string; section?: string; required: boolean; choices: string[]; object_type_id: string | null;
@@ -25,6 +26,7 @@ export interface ActionType {
   by_function?: { name: string; about: string } | null;  // a function in code decides everything that changes
   notify?: { to?: "submitted_by" | "editors" | "owners" | null; members?: string[]; property?: string; message: string }[];
   parameters: Parameter[]; checks: CheckDef[]; edits: Edit[]; required_role: "editor" | "owner"; requires_approval: boolean;
+  folder_id?: string | null; may_change?: boolean; may_ask?: boolean;  // in the list of them: an owner changes it, and the team of its folder asks an owner
 }
 export interface ActionRun {
   id: string; action_name: string; object_id: string; object_title: string | null; parameters: Record<string, unknown>; status: "waiting" | "applied" | "rejected" | "undone" | "withdrawn";
@@ -369,7 +371,8 @@ const namesIn = (formula: string) => new Set([...formula.replace(/"[^"]*"|'[^']*
 const written = (name: string) => /^[A-Za-z_]\w*$/.test(name) && !/^(and|or|not|yes|no|true|false|empty)$/i.test(name) ? name : `[${name}]`;
 interface CheckRow { any: Cond[][]; message: string }  // it passes when one of them holds, and that is when all of its conditions do
 
-function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: string; types: TypeInfo[]; links: LinkInfo[]; interfaces: Interface[]; onDone: () => void; onClose: () => void }) {
+function DefineAction({ ws, types, links, interfaces, folders, owner, onDone, onClose }: { folders: Folders; owner: boolean; ws: string; types: TypeInfo[]; links: LinkInfo[]; interfaces: Interface[]; onDone: () => void; onClose: () => void }) {
+  const [folder, setFolder] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [typeId, setTypeId] = useState(types[0]?.id ?? "");
   const [inputs, setInputs] = useState<InputRow[]>([{ target: "", type: "text", required: true, choices: "", on: "object" }]);
@@ -545,10 +548,12 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
         return { ...own, ...(either.length ? { either } : {}), message: r.message || `Only allowed when ${r.any.map((all) => all.map((c) => condWords(c, label)).join(" and ")).join(", or ")}`.slice(0, 300) };
       }),
     };
-    run(() => put(`/workspaces/${ws}/action-types`, body), "Action saved").then((r) => { if (r) { onDone(); onClose(); } });
+    run(() => put(`/workspaces/${ws}/action-types${folder ? `?folder_id=${folder}` : ""}`, body), "Action saved").then((r) => { if (r) { onDone(); onClose(); } });
   };
   return (
-    <Modal title="New action" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || slug(title).length < 2 || !typeId || (made === "new" && newType.trim().length < 3) || !looksReady || !sharesReady || !decidesReady || notes.some((n) => n.message.trim().length < 3 || (n.to === "member" && !n.member) || (n.to === "property" && !named.includes(n.property))) || inputs.some((r) => r.type === "record" && !r.of)} onClick={save}>Save action</button></>}>
+    <Modal title="New action" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || (!owner && !folder) || slug(title).length < 2 || !typeId || (made === "new" && newType.trim().length < 3) || !looksReady || !sharesReady || !decidesReady || notes.some((n) => n.message.trim().length < 3 || (n.to === "member" && !n.member) || (n.to === "property" && !named.includes(n.property))) || inputs.some((r) => r.type === "record" && !r.of)} onClick={save}>Save action</button></>}>
+      {!owner && <p className="small muted">You are in the team of a folder, so you can ask for an action in it. An owner approves it before anybody can use it.</p>}
+      <ChooseFolder folders={folders} value={folder} loose={owner} may={owner ? undefined : asksIn} onChange={setFolder} />
       <Field label="What does it do?"><input className="input" placeholder="Raise the credit limit" value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
       <Field label="What does it start from?"><select className="input" value={alone ? "nothing" : "object"} onChange={(e) => {
         const on = e.target.value === "nothing"; setAlone(on); setDecider(""); setDeletes(false); setChecks([]); setLinked([]); setLooks([]); chooseMade("");
@@ -748,23 +753,25 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   );
 }
 
-export function ActionTypesPanel({ ws, types, links, interfaces, onChanged }: { ws: string; types: TypeInfo[]; links: LinkInfo[]; interfaces: Interface[]; onChanged: () => void }) {
+export function ActionTypesPanel({ ws, types, links, interfaces, folders, onChanged }: { folders: Folders; ws: string; types: TypeInfo[]; links: LinkInfo[]; interfaces: Interface[]; onChanged: () => void }) {
   const state = useApi<{ role: string; items: ActionType[] }>(`/workspaces/${ws}/action-types`, [ws]);
   const [defining, setDefining] = useState(false);
   const [running, setRunning] = useState<ActionType | null>(null);
   const { run, busy } = useAction();
-  const owner = state.data?.role === "owner";
+  const owner = state.data?.role === "owner", asks = !owner && !draftOf(ws) && folders.items.some(asksIn);
   const done = () => { state.reload(); onChanged(); };
   return (
     <div className="panel">
-      <div className="panel-head"><h2>Your actions</h2>{owner && <button className="btn primary" onClick={() => setDefining(true)}><Plus size={14} /> New action</button>}</div>
+      <div className="panel-head"><h2>Your actions</h2>{(owner || asks) && <button className="btn primary" onClick={() => setDefining(true)}><Plus size={14} /> New action</button>}</div>
       <Async state={state}>
-        {(d) => d.items.length === 0 ? <Empty title="No actions defined yet"><p>{owner ? "Define the changes your team makes often, such as raising a credit limit. People and AI agents then use the same checked form." : "An owner can define the changes your team makes often."}</p></Empty> : (
+        {(d) => d.items.length === 0 ? <Empty title="No actions defined yet"><p>{owner ? "Define the changes your team makes often, such as raising a credit limit. People and AI agents then use the same checked form." : asks ? "Ask for the changes your team makes often. An owner approves each one before it can be used." : "An owner can define the changes your team makes often."}</p></Empty> : (
           <div className="table-wrap"><table className="data" data-testid="action-types">
             <thead><tr><th>Action</th><th>Changes</th><th>Asks for</th><th>Checks</th><th>Approval</th><th>Version</th><th /></tr></thead>
             <tbody>{d.items.map((a) => (
               <tr key={a.id}>
-                <td style={{ fontWeight: 500 }}>{a.title}{a.required_role === "owner" && <> <Badge>owners only</Badge></>}</td>
+                <td style={{ fontWeight: 500 }}>{a.title}{a.required_role === "owner" && <> <Badge>owners only</Badge></>}
+                  {a.folder_id !== undefined && <div className="xs"><Place name={a.title} at={a.folder_id} folders={folders} canEdit={owner} fixed={!owner || !!draftOf(ws)}
+                    onMove={(to) => run(() => post(`/workspaces/${ws}/folders/actions`, { action_type_id: a.id, folder_id: to }), `${a.title} moved`).then(done)} /></div>}</td>
                 <td><TypeChip name={a.object_type} />
                   {a.object_type_id !== a.applies_to[0] && a.applies_to.length > 0 && <div className="xs muted">{a.applies_to_names.join(", ")}</div>}
                   {a.also_changes.map((x, i) => <div key={i} className="xs muted">and {human(x.property).toLowerCase()} of each {x.type} linked to {x.then ? `its ${x.then.type}` : "it"}</div>)}
@@ -779,14 +786,14 @@ export function ActionTypesPanel({ ws, types, links, interfaces, onChanged }: { 
                 <td>{a.requires_approval ? <Badge tone="info">needs approval</Badge> : <Badge>people run it directly</Badge>}{!!a.notify?.length && <div className="xs muted">then tells {a.notify.flatMap((n) => [...(n.to ? [TELLS[n.to].toLowerCase()] : []), ...(n.members ?? []), ...(n.property ? [`whoever ${n.property} names`] : [])]).join(", ")}</div>}</td>
                 <td className="num">{a.version}</td>
                 <td className="nowrap">{a.starts_from === "nothing" && !a.problem && (owner || (state.data?.role === "editor" && a.required_role === "editor")) && <button className="btn sm primary" style={{ marginRight: 6 }} onClick={() => setRunning(a)}>Run</button>}
-                  {owner && <button className="btn sm" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/action-types/${a.id}`), "Action retired. Its history stays.").then((r) => { if (r) done(); })}>Retire</button>}</td>
+                  {(owner || (a.may_ask && asks)) && <button className="btn sm" title={owner ? undefined : "An owner approves it first"} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/action-types/${a.id}`), "Action retired. Its history stays.").then((r) => { if (r) done(); })}>Retire</button>}</td>
               </tr>
             ))}</tbody>
           </table></div>
         )}
       </Async>
       {running && <RunAction ws={ws} action={running} onDone={done} onClose={() => setRunning(null)} />}
-      {defining && <DefineAction ws={ws} types={types} links={links} interfaces={interfaces} onDone={done} onClose={() => setDefining(false)} />}
+      {defining && <DefineAction ws={ws} types={types} links={links} interfaces={interfaces} folders={folders} owner={owner} onDone={done} onClose={() => setDefining(false)} />}
     </div>
   );
 }

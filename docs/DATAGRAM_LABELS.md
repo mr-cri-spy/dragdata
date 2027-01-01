@@ -77,7 +77,7 @@ the data flow or the audit log either. This closes nothing else for them.
 - The name of a hidden dashboard can still be guessed: a new one with the same name is refused. An owner also sees it where a function that it uses would be deleted.
 - A dashboard in a folder with a label cannot be changed in a [draft](DATAGRAM_DRAFTS.md), because everybody can read a draft. A change that was already in one stays readable there.
 
-Folders hold files, the tables that are pulled or combined, dashboards, object types, and metrics and rules.
+Folders hold files, the tables that are pulled or combined, dashboards, object types, metrics and rules, and actions.
 
 **Object types** go into a folder on the Ontology page. A label on the folder then covers the type as a [whole kind of records](#whole-kinds-of-records), just as if it was chosen
 there, with all that this closes for whoever does not hold the label. Links, interfaces and shared properties lie in no folder.
@@ -89,12 +89,22 @@ label, and nobody can make a metric or a tile from one that is hidden from them.
 - An owner who does not hold the label still sees such names where they gave a metric to a member who sees only some records.
 - A change to a metric that a label covers is not kept in a draft, nor for approval, because others can read those. One that was already there stays readable.
 
+**[Actions](DATAGRAM_ACTIONS.md)** go into a folder on the Actions tab of the Ontology page, by an owner. A retired one stays in its folder, as it has a history. The label hides the action
+with its name, its runs, its notes and what waits for approval. Nobody it is hidden from can use it or decide about it, agents and webhooks included. A dashboard does not offer it to them, and they cannot save that
+dashboard, since that would take the action away from the others. What the action changed on a record stays there as the record's own values.
+
+- An [automatic request](DATAGRAM_ACTIONS.md) that an owner has set up goes on. An owner from whom the action is hidden sees that there is one, but not for which action.
+- The name can be guessed as above: an action of the same name is refused. It is also named to whoever tries to delete a function, a query or a property that it uses.
+
 ### The team of a folder
 
 An owner can give a folder a team, with "Team" on the Uploads page. It counts in the folders inside it too.
 
 - **People in the team add files there, and make and change the dashboards, object types, metrics and rules there**, also if they are viewers. They may start a failed file again and move all of these between folders of their own.
   Making, renaming and deleting folders stays with editors.
+- **They can ask for a new, changed or retired action there, and an owner always decides**, also where changes are not [reviewed](DATAGRAM_REVIEWED_CHANGES.md). An action says what other people
+  may do to the records, so a team does not decide it alone. Others only see that somebody asks for a change to an action. Who asked can take it back. Under a label nobody can ask, because others could read it. Only an owner moves an action.
+- A label that comes after a request closes the request too. An owner who does not hold it cannot approve a draft with such a change in it, and is told why.
 - **With "Nobody else changes what is in it"** other editors only read. They cannot take something out of the folder, put something in, or upload a new version of a file that lies there.
 - **A team shows nobody more.** Labels and limits hold as before, and a member who sees only some records still changes nothing.
 - Moving or deleting a folder so that other people may then change what is in it is for owners.
@@ -104,8 +114,8 @@ An owner can give a folder a team, with "Team" on the Uploads page. It counts in
 - Where an owner [approves changes](DATAGRAM_REVIEWED_CHANGES.md), those of a team wait for that too. Drafts stay with editors.
 - Who leaves the workspace leaves its teams.
 
-Code: `folders.py`. `GET` and `PUT /api/dg/workspaces/{ws}/folders`, `DELETE .../folders/{id}`, `POST .../folders/files` `.../folders/dashboards`, `.../folders/types` and `.../folders/measures`,
-`PUT .../dashboards/{id}?folder_id=` to change and move a dashboard at once, `PUT .../ontology/types?folder_id=` and `PUT .../measures?folder_id=` to make something new in a folder, `PUT .../folders/{id}/team`, and `GET .../files?folder_id=` for the files in a folder and in those inside it.
+Code: `folders.py`. `GET` and `PUT /api/dg/workspaces/{ws}/folders`, `DELETE .../folders/{id}`, `POST .../folders/files` `.../folders/dashboards`, `.../folders/types`, `.../folders/measures` and `.../folders/actions`,
+`PUT .../dashboards/{id}?folder_id=` to change and move a dashboard at once, `PUT .../ontology/types?folder_id=` `PUT .../measures?folder_id=` and `PUT .../action-types?folder_id=` to make something new in a folder, `PUT .../folders/{id}/team`, and `GET .../files?folder_id=` for the files in a folder and in those inside it.
 
 ## Whole kinds of records
 

@@ -175,6 +175,8 @@ def run_changed(conn: Connection, ws: str, run_id: str, event: str) -> None:
         T.object_types, T.object_types.c.id == T.objects.c.object_type_id).where(
         T.objects.c.id == run["object_id"])).first()
     view = View.load(conn, ws)  # another system sees what a viewer sees
+    if run["action_name"] in view.actions:
+        return
     if view.closed:  # and hears nothing of a change that touches a record which a label closes with its name
         touched = {str(e[k]) for e in run["effects"] for k in ("object_id", "source_id", "target_id", "survivor", "merged") if e.get(k)}
         if conn.execute(sa.select(T.objects.c.id).where(T.objects.c.id.in_({*touched, run["object_id"]}),
@@ -204,12 +206,14 @@ def run_changed(conn: Connection, ws: str, run_id: str, event: str) -> None:
         queue(conn, ws, h.id, event, data)
 
 
-WITHHELD = "Not sent, because a security label now covers a record that it is about"
+WITHHELD = "Not sent, because a security label now covers a record or an action that it is about"
 
 
 def _as_allowed(conn: Connection, ws: str, payload: dict) -> dict | None:
     """What was queued, as another system may read it now: a label can have been put on it while it waited, or between two tries."""
     view, data = View.load(conn, ws), payload.get("data") or {}
+    if data.get("action") in view.actions:
+        return None
     if not view or "changes" not in data:
         return payload
     own = (data.get("object") or {}).get("id")

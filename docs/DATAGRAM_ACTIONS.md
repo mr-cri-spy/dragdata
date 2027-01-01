@@ -20,6 +20,7 @@ checks and history.
 
 Definitions are data. DataGram never evaluates code or expressions from them. Only owners can save
 or retire one, and each save makes a new version. They can do so in a [draft](DATAGRAM_DRAFTS.md) too.
+The [team of a folder](DATAGRAM_LABELS.md#the-team-of-a-folder) can ask for a change to an action in it, which waits until an owner approves it.
 
 ## Life of a run
 

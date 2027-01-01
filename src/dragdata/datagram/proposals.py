@@ -89,6 +89,7 @@ class By(NamedTuple):
     user: dict
     view: View
     role: str = "editor"
+    asked: bool = False  # an owner decides about it, or it is only tried
 
 
 # --------------------------------------------------------------------------- the changes
@@ -313,13 +314,37 @@ def _owner_only(by: By, what: str) -> None:
         raise ActionError(f"Only an owner can change {what}", 403)
 
 
+def _action(conn: Connection, ws: str, name: str) -> Any:
+    a = T.action_types.c
+    return conn.execute(sa.select(a.id, a.status).where(a.workspace_id == ws, a.name == name)).first()
+
+
+def _place_of_action(conn: Connection, ws: str, name: str, at: str) -> tuple[str | None, bool]:
+    """The folder where the action will lie when it is saved, and whether it has to be put there. One that is there stays where it is."""
+    have = _action(conn, ws, name)
+    if have and ((now := folders.within(conn, ws, T.folder_actions).get(have.id)) or have.status == "active"):
+        return now, False
+    return at or None, bool(at)
+
+
 def _save_action(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
-    _owner_only(by, "an action")
-    return {"id": save_action_type(conn, ws, body, by.user)}
+    """``at`` is the folder where a new one is made."""
+    if not by.asked:
+        _owner_only(by, "an action")
+    if body.name in by.view.actions:
+        raise ActionError(f"Something else already uses the name {body.name!r}", 409)
+    fid, new = _place_of_action(conn, ws, body.name, at)
+    aid = save_action_type(conn, ws, body, by.user)
+    if new and fid:
+        _into(conn, ws, T.folder_actions, aid, fid, by)
+    return {"id": aid}
 
 
 def _retire_action(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
-    _owner_only(by, "an action")
+    if not by.asked:
+        _owner_only(by, "an action")
+    if at in by.view.actions:
+        raise ActionError("Action not found", 404)
     retire_action_type(conn, ws, at)
     return {}
 
@@ -343,7 +368,7 @@ def _save_combined(conn: Connection, ws: str, at: str, body: Any, by: By) -> dic
 
 def _save_automation(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
     _owner_only(by, _ASKS)
-    return {"id": AU.create(conn, ws, body.rule, body.action, body.parameters, by.user)}
+    return {"id": AU.create(conn, ws, body.rule, body.action, body.parameters, by.user, by.view.actions)}
 
 
 def _switch_automation(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
@@ -424,9 +449,9 @@ def _dashboard_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None
 
 
 def _action_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
-    a = T.action_types.c
+    a = T.action_types.c  # ``at`` is a folder where one is saved
     return conn.execute(sa.select(a.definition).where(  # held, so that nobody saves or retires it between this look and the end
-        a.workspace_id == ws, a.id == at if at else a.name == body.name, a.status == "active").with_for_update()).scalar()
+        a.workspace_id == ws, a.name == body.name if isinstance(body, ActionDefinition) else a.id == at, a.status == "active").with_for_update()).scalar()
 
 
 def _function_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
@@ -548,7 +573,14 @@ def _allowed(conn: Connection, ws: str, op: str, at: str, body: Any, by: By) -> 
     workspace, takes the editor role."""
     if by.role == "owner" or op in ("save_dashboard", "delete_dashboard"):  # ``dashboards`` sees to those
         return
+    rights = folders.Rights(conn, ws, by.user["id"], by.role)
     places: set[str | None]
+    if op in _ASKED_FOR:
+        if (body.name if op == "save_action" else at) in by.view.actions:
+            return  # it is refused as if nobody had said that there is one
+        if not rights.in_team(_place_of_action(conn, ws, body.name, at)[0] if op == "save_action" else folders.within(conn, ws, T.folder_actions).get(at)):
+            raise ActionError("Only an owner can change an action, and the team of its folder can ask for it", 403)
+        return
     if op in ("save_measure", "delete_measure"):
         if body.name in by.view.measures:
             return  # it is refused as if nobody had said that there is one
@@ -561,7 +593,6 @@ def _allowed(conn: Connection, ws: str, op: str, at: str, body: Any, by: By) -> 
     else:
         where = folders.within(conn, ws, T.folder_types)
         places = {where.get(t) for t in found[0]} | ({None} if found[1] or not found[0] else set())
-    rights = folders.Rights(conn, ws, by.user["id"], by.role)
     for fid in sorted(places, key=str):
         if not rights.may(fid):
             raise ActionError(folders.NOT_YOURS if fid else "This needs the editor role", 403)
@@ -574,7 +605,14 @@ def may_ask(conn: Connection, ws: str, user: dict) -> str:
 
 
 def in_the_open(conn: Connection, ws: str, op: str, at: str, body: Any, view: View) -> None:
-    """Refuse to keep a change of a metric or rule where everybody can read it, when a label hides it."""
+    """Refuse to keep a change of a metric, a rule or an action where others can read it, when a label hides it."""
+    if op in _ASKED_FOR and not {at, body.name} & view.actions:
+        have = _action(conn, ws, body.name) if op == "save_action" else None
+        aid = have.id if have else None if op == "save_action" else at
+        if any(aid in ids for ids in folders.labelled_in(conn, ws, T.folder_actions).values()) if aid and not (
+                op == "save_action" and _place_of_action(conn, ws, body.name, at)[1]) else folders.labels_at(conn, ws, at or None):
+            raise ActionError("A security label covers the folder of this action, and others can read a draft or what waits for approval. "
+                              "An owner can change it outside a draft", 409)
     if op in ("save_measure", "delete_measure") and body.name not in view.measures:
         mid = _measure(conn, ws, body.name)
         if any(mid in ids for ids in folders.labelled_in(conn, ws, T.folder_measures).values()) if mid else folders.labels_at(conn, ws, at or None):
@@ -605,16 +643,16 @@ def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str =
     with answering():
         with engine.begin() as conn:
             role = may_ask(conn, ws, user)
-            if at and op in ("save_measure", "save_type") or folders.decides(conn, ws):
+            if at and op in ("save_measure", "save_type", "save_action") or folders.decides(conn, ws):
                 folders.in_turn(conn, ws)  # or it is moved to another folder between this look and the change
-            if role == "owner" or not reviewed(conn, ws):
+            if role == "owner" or op not in _ASKED_FOR and not reviewed(conn, ws):
                 done = _make(conn, ws, op, at, body, _by(conn, ws, user, role))
                 return {"ok": True, **({"updated": done["updated"]} if done.pop("renamed", False) else done)}
         with taken_back(engine) as conn:  # so that what can never be made is refused while the editor can still correct it
             in_the_open(conn, ws, op, at, body, View.load(conn, ws, role, user["id"]))
             was = OPS[op].now(conn, ws, at, body)
             title, rows = _words(conn, ws, op, at, body, was)
-            _make(conn, ws, op, at, body, _by(conn, ws, user, role))
+            _make(conn, ws, op, at, body, _by(conn, ws, user, role)._replace(asked=True))
         with engine.begin() as conn:
             r, sent = T.review_tasks, body.model_dump(mode="json", exclude_unset=True)
             mark = hashlib.sha256(json.dumps([op, at, sent], sort_keys=True).encode()).hexdigest()[:32]
@@ -628,7 +666,8 @@ def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str =
                 payload=jsonable({"op": op, "at": at, "body": sent, "was": was, "rows": rows, "mark": mark,
                                   "by": user["id"], "by_email": user["email"]})))
             conn.execute(T.audit_events.insert().values(
-                workspace_id=ws, actor_id=user["id"], action="definition.proposed", target=rid, detail={"title": title}, created_at=T.now()))
+                workspace_id=ws, actor_id=user["id"], action="definition.proposed", target=rid,
+                detail={"title": f"A change to {_private(op)}" if op in _FOR_OWNERS else title}, created_at=T.now()))
     return {"ok": True, "proposed": True, "review_id": rid}
 
 
@@ -657,27 +696,43 @@ def unfamiliar(conn: Connection, ws: str, task: Any) -> frozenset[tuple[str, str
     return frozenset(named - there)
 
 
+def _private(op: str) -> str:
+    """What a change of ``_FOR_OWNERS`` is about, for those who are told no more."""
+    return "a combined table" if op == TD.SAVE else f"an {OPS[op].what}"
+
+
 def told(step: dict, role: str, view: View | None = None, new: Collection[tuple[str, str]] = ()) -> dict:
     """A change of a draft as this reader may see it. What an action, an automatic request or a combined table does is for owners, so others who
     work in the same draft, or see it in the review queue, only learn that there is one. So it is with how a value is shown that is hidden from them, and for whom anything is hidden also with
     ``new`` properties, see ``unfamiliar``."""
     if step["op"] == "format_property" and view and (view.hides(step["at"], step["body"]["property"]) or (step["at"], step["body"]["property"]) in new):
         what = "how a property is shown"
+    elif view is not None and view.keeps_action(step):
+        what = f"an {OPS[step['op']].what}"  # not for an owner either, from whom a label keeps this action
     elif role == "owner" or step["op"] not in _FOR_OWNERS:
         return step
     else:
-        what = "a combined table" if step["op"] == TD.SAVE else f"an {OPS[step['op']].what}"
+        what = _private(step["op"])
     return {"id": step["id"], "op": step["op"], "title": f"A change to {what}", "rows": [], "by_email": step.get("by_email")}
 
 
-def told_all(conn: Connection, ws: str, task: dict, role: str, view: View) -> dict:
-    """A review task with ``told`` for each of its changes."""
+def told_all(conn: Connection, ws: str, task: dict, role: str, view: View, reader: str | None = None) -> dict:
+    """A review task with ``told`` for each of its changes. ``reader`` is who reads it: what they asked for themselves they know."""
     p = task["payload"]
+    if task["kind"] == KIND and p.get("op") in _FOR_OWNERS and role != "owner" and p["by"] != reader:
+        seen = told({"id": task["id"], **p, "title": task["title"]}, role)
+        return {**task, "title": seen["title"], "payload": {**{k: p[k] for k in ("op", "by", "by_email")}, "rows": []}}
     if task["kind"] != KIND or "steps" not in p:
         return task
     seen = {"seen": mark(task)} if role == "owner" else {}  # nobody else approves, and it is worked out from what they are not told
     new = unfamiliar(conn, ws, task) if view else ()
     return {**task, "payload": {**p, "steps": [told(s, role, view, new) for s in p["steps"]]}, **seen}
+
+
+def knows_all(task: Any, view: View) -> None:
+    """Refuse to make changes that this person is not told of. A label can have come after they were asked for."""
+    if any(view.keeps_action(s) for s in steps(task)):
+        raise ActionError("A security label keeps one of these changes from you. Somebody who holds the label has to decide", 403)
 
 
 def mark(task: Any) -> str:
@@ -686,6 +741,7 @@ def mark(task: Any) -> str:
     return hashlib.sha256(json.dumps(steps(task), sort_keys=True, default=str).encode()).hexdigest()
 
 
+_ASKED_FOR = {"save_action", "retire_action"}  # an action says what other people may do, so what the team of its folder changes waits for an owner
 _FOR_OWNERS = {"save_action", "retire_action", "save_automation", "switch_automation", "delete_automation", TD.SAVE}
 
 
@@ -722,7 +778,7 @@ def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None,
                 raise ActionError("This definition has changed since. Reject this and ask for the change again" if s is task["payload"]
                                   else "this definition has changed since", 409)
             with T.ids_from(s["id"]) if "id" in s else nullcontext(), around(op):
-                out.append(_make(conn, ws, op, at, body, _by(conn, ws, user, role), approver))
+                out.append(_make(conn, ws, op, at, body, _by(conn, ws, user, role)._replace(asked=s is task["payload"]), approver))
         except (ActionError, RenameError, LookupError) as exc:
             if "id" in s:
                 seen = told(s, reader, view, new)
@@ -764,6 +820,8 @@ def make_for(conn: Connection, ws: str, task: Any, role: str, view: View) -> Non
     for t, rows in kept:
         there = {r["id"]: dict(r) for r in conn.execute(sa.select(t).where(t.c.workspace_id == ws)).mappings()}
         if new := there.keys() - rows.keys():
+            if t is T.action_types:
+                conn.execute(T.folder_actions.delete().where(T.folder_actions.c.action_type_id.in_(new)))
             conn.execute(t.delete().where(t.c.id.in_(new)))
         for i, row in rows.items():
             if i not in there:
@@ -788,6 +846,7 @@ def decide(conn: Connection, ws: str, task: Any, approve: bool, user: dict, role
     if role != "owner" and (approve or task["payload"]["by"] != user["id"]):
         raise ActionError("An owner decides about this change", 403)
     if approve:
+        knows_all(task, View.load(conn, ws, role, user["id"]))
         make_all(conn, ws, task, approver=user)
     return {"applied": approve}
 
@@ -804,6 +863,10 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
             raise HTTPException(404, "Review task not found")
         if task["status"] not in ("open", "draft"):
             raise HTTPException(409, "This task is already resolved")
+        if not (sees := View.load(conn, ws, role, user["id"])).allows_task(conn, task) and task["payload"].get("op") in _ASKED_FOR and sees.folders:
+            raise HTTPException(404, "Review task not found")
+        if role != "owner" and task["payload"].get("op") in _ASKED_FOR and task["payload"]["by"] != user["id"]:
+            raise HTTPException(403, "An owner decides about this change")
         formulas = {(x["at"], x["body"]["name"]): FX.FormulaBody.model_validate(x["body"]) for x in steps(task) if x["op"] == "save_formula"}
 
         def tried() -> dict:

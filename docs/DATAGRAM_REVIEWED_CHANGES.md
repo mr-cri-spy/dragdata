@@ -21,6 +21,8 @@ With the setting on, an editor's change to one of these is kept as a question in
 
 An owner's own changes are made at once.
 
+One change waits for an owner also with the setting off: what the [team of a folder](DATAGRAM_LABELS.md#the-team-of-a-folder) asks for an action in it.
+
 ## What the owner sees
 
 - Each part that differs, as it is now and as it would be.
@@ -29,7 +31,7 @@ An owner's own changes are made at once.
   A reader sees only numbers they may see anyway.
   An owner also sees which [checked questions](DATAGRAM_CHECKED_QUESTIONS.md) would get a wrong answer.
 
-The owner approves or rejects. The editor who asked can take it back. After approval the history of the ontology names the
+The owner approves or rejects. Whoever asked can take it back. After approval the history of the ontology names the
 editor, and the audit log names both people.
 
 ## What it checks
