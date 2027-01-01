@@ -114,6 +114,7 @@ runs Tally too. A DataGram on a server refuses it, and so does one in Docker, wh
 
 - **It only reads.** DataGram sends requests to export, which are written in its code, and always to this computer. Nothing in Tally changes.
 - **Kinds that the company named itself**, such as "GST Invoice" made from Sales, count as what they are made from.
+- The customer of a receipt is whoever is credited in it, each with their own amount, and never the bank, also where Tally marks the bank as a party.
 - Cancelled and optional vouchers are left out. A pull says how many others had no number or amount that could be read. Credit notes are not
   read, so an invoice shows its amount before them. A balance in another currency stays empty, and is not zero.
 - Vouchers are asked for month by month, from the same first day each time, so that changes in old months come along. If Tally answers

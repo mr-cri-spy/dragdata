@@ -247,7 +247,10 @@ def read(c: S.Tally, settings: Settings) -> tuple[bytes, str]:
         raise S.SourceError(OFF)
     if not c.company:
         raise S.SourceError("Choose a company")
-    return S.as_csv(COLUMNS[c.what], _rows(c, settings)), "csv"
+    body = S.as_csv(COLUMNS[c.what], _rows(c, settings))
+    if len(body) > settings.max_file_bytes:  # it could be saved and then not be opened
+        raise S.SourceError("The rows are too large for one file. Start from a later day")
+    return body, "csv"
 
 
 def look(c: S.Tally, settings: Settings) -> dict:

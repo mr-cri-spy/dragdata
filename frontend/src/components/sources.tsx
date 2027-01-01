@@ -158,7 +158,7 @@ function Add({ ws, tally, onClose, onSaved }: { ws: string; tally: boolean; onCl
           <Field label="Port"><input className="input" inputMode="numeric" value={f.port} onChange={(e) => { set({ port: e.target.value, company: "" }); setCompanies([]); }} /></Field>
           {companies.length > 0 && <Field label="Company"><select className="input" value={f.company} onChange={(e) => set({ company: e.target.value })}><option value="">Choose one</option>{companies.map((c) => <option key={c} value={c}>{c}</option>)}</select></Field>}
           <Field label="What to read"><select className="input" value={f.what} onChange={(e) => set({ what: e.target.value })}>{TALLY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
-          {f.what !== "ledgers" && <Field label="From this day on"><input className="input" type="date" value={f.since} onChange={(e) => set({ since: e.target.value })} /></Field>}
+          {(f.what !== "ledgers" || !f.since) && <Field label="From this day on"><input className="input" type="date" value={f.since} onChange={(e) => set({ since: e.target.value })} /></Field>}
         </div>
         {!f.company && <p className="small muted">{companies.length ? "Choose the company, then check again to see some rows." : "Check finds the companies that are open."}</p>}
       </> : api ? <>

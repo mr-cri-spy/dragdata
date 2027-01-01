@@ -104,6 +104,31 @@ def _party_entries(party: str, entries: list[Element]) -> list[Element]:
     return matched
 
 
+def _who_paid(voucher: Element, party: str, entries: list[Element]) -> list[tuple[str, Decimal, list[Element]]]:
+    """Each customer of a receipt with the amount and the entries.
+
+    Tally can mark the bank or cash as a party too, and name it as the party of the voucher. The money came from whoever is credited,
+    so the debited side is left out.
+    """
+    def debited(entry: Element) -> bool:
+        said = _direct_text(entry, {"ISDEEMEDPOSITIVE"}).casefold()
+        # Without that mark the sign tells, where there are both: Tally writes a debit with a minus.
+        return said in {"yes", "true", "1"} if said else both and _decimal(_text(entry, "AMOUNT")) < 0
+
+    amounts = [_decimal(_text(entry, "AMOUNT")) for entry in entries]
+    both = min(amounts, default=Decimal(0)) < 0 < max(amounts, default=Decimal(0))
+    bank = {_text(entry, "LEDGERNAME").casefold() for entry in entries if debited(entry)}
+    paid: dict[str, list[Element]] = {}
+    for entry in _party_entries(party, entries):
+        if not debited(entry):
+            paid.setdefault(_text(entry, "LEDGERNAME") or party, []).append(entry)
+    found = [(name, abs(sum((_decimal(_text(e, "AMOUNT")) for e in its), Decimal(0))), its) for name, its in paid.items()]
+    if found := [x for x in found if x[1]]:
+        return found
+    direct = abs(_decimal(_direct_text(voucher, {"AMOUNT"})))
+    return [("" if party.casefold() in bank else party, direct, [])] if direct else []
+
+
 def _voucher_amount(voucher: Element, party_entries: list[Element]) -> Decimal:
     amounts = [_decimal(_text(entry, "AMOUNT")) for entry in party_entries]
     total = sum(amounts, Decimal("0"))
@@ -208,59 +233,42 @@ def _voucher_rows(
         # and must not be mistaken for customer collections.
         # A receipt note says that goods came in, and not money.
         if "receipt" in kind_fold and "receipt note" not in kind_fold:
-            if amount <= 0:
+            paid = _who_paid(voucher, party, entries)
+            if not paid:
                 skipped_unmapped += 1
                 continue
-            allocations: list[Element] = []
-            for entry in party_entries:
-                allocations.extend(
-                    child for child in entry.iter()
-                    if child is not entry and _tag(child) == "BILLALLOCATIONS.LIST"
-                )
-            meaningful_allocations = [
-                allocation for allocation in allocations
-                if _text(allocation, "NAME") and abs(_decimal(_text(allocation, "AMOUNT"))) > 0
-            ]
-            if meaningful_allocations:
-                allocated_total = Decimal("0")
-                for allocation_index, allocation in enumerate(meaningful_allocations, start=1):
-                    allocated_amount = abs(_decimal(_text(allocation, "AMOUNT")))
-                    if allocated_amount <= 0:
-                        continue
-                    allocated_total += allocated_amount
-                    payment_rows.append({
-                        "Payment ID": f"{identity}:{allocation_index}"[:120],
-                        "Payment Reference": number or identity,
-                        "Invoice Reference": _text(allocation, "NAME"),
-                        **customer_order,
-                        "Payment Amount": _money(allocated_amount),
-                        "Payment Date": day,
-                        "Bank Reference": _text(voucher, "UTRNUMBER", "BANKREFERENCENO"),
-                    })
-                unallocated = amount - allocated_total
-                if unallocated > Decimal("0.01"):
-                    payment_rows.append({
-                        "Payment ID": f"{identity}:unallocated"[:120],
-                        "Payment Reference": number or identity,
-                        "Invoice Reference": "",
-                        **customer_order,
-                        "Payment Amount": _money(unallocated),
-                        "Payment Date": day,
-                        "Bank Reference": _text(voucher, "UTRNUMBER", "BANKREFERENCENO"),
-                    })
-                    warnings.append(
-                        f"Receipt {number or identity} has {_money(unallocated)} not allocated to an invoice"
-                    )
-            else:
-                payment_rows.append({
-                    "Payment ID": identity,
+
+            def payment(end: str, customer: str, value: Decimal, invoice: str = "") -> dict[str, Any]:
+                return {
+                    "Payment ID": f"{identity}{end}"[:120],
                     "Payment Reference": number or identity,
-                    "Invoice Reference": "",
+                    "Invoice Reference": invoice,
                     **customer_order,
-                    "Payment Amount": _money(amount),
+                    "Customer": customer,
+                    "Payment Amount": _money(value),
                     "Payment Date": day,
                     "Bank Reference": _text(voucher, "UTRNUMBER", "BANKREFERENCENO"),
-                })
+                }
+
+            bill = 0
+            for nth, (customer, value, its) in enumerate(paid, start=1):
+                more = f":{nth}" if nth > 1 else ""  # the first customer keeps the plain ID
+                left = value
+                allocations = [
+                    child for entry in its for child in entry.iter()
+                    if child is not entry and _tag(child) == "BILLALLOCATIONS.LIST"
+                    and _text(child, "NAME") and _decimal(_text(child, "AMOUNT"))
+                ]
+                for allocation in allocations:
+                    bill += 1
+                    allocated = abs(_decimal(_text(allocation, "AMOUNT")))
+                    left -= allocated
+                    payment_rows.append(payment(f":{bill}", customer, allocated, _text(allocation, "NAME")))
+                if not allocations:
+                    payment_rows.append(payment(f":customer{more}" if more else "", customer, value))
+                elif left > Decimal("0.01"):
+                    payment_rows.append(payment(f":unallocated{more}", customer, left))
+                    warnings.append(f"Receipt {number or identity} has {_money(left)} not allocated to an invoice")
             continue
 
         skipped_unmapped += 1

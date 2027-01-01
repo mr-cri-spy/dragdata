@@ -123,6 +123,31 @@ def test_receipts_and_not_goods_that_came_in(on, books):
     assert X._voucher_rows([X.ET.fromstring(voucher("N1", TODAY, "Receipt Note")[1])[0]], 9)[2] == []
 
 
+def entry(name, amount, debit, more=""):
+    return (f"<ALLLEDGERENTRIES.LIST><LEDGERNAME>{name}</LEDGERNAME>{debit and f'<ISDEEMEDPOSITIVE>{debit}</ISDEEMEDPOSITIVE>'}"
+            f"<ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>{amount}</AMOUNT>{more}</ALLLEDGERENTRIES.LIST>")
+
+
+@pytest.mark.parametrize("no, yes", [("No", "Yes"), ("", "")])
+def test_the_bank_is_no_customer_also_where_tally_marks_it_as_a_party(no, yes):
+    def paid(*entries):
+        v = X.ET.fromstring('<VOUCHER REMOTEID="r1" VCHTYPE="Receipt"><DATE>20261212</DATE><VOUCHERNUMBER>R1</VOUCHERNUMBER>'
+                            f"<PARTYLEDGERNAME>HDFC Bank</PARTYLEDGERNAME>{''.join(entries)}</VOUCHER>")
+        return [(r["Payment ID"], r["Customer"], r["Payment Amount"], r["Invoice Reference"]) for r in X._voucher_rows([v], 9)[2]]
+    bill = "<BILLALLOCATIONS.LIST><NAME>S1</NAME><AMOUNT>600</AMOUNT></BILLALLOCATIONS.LIST>"
+    assert paid(entry("Asha", "1000", no), entry("HDFC Bank", "-1000", yes)) == [("r1", "Asha", "1000.00", "")]
+    assert paid(entry("HDFC Bank", "-1500", yes), entry("Asha", "1000", no, bill), entry("Bharat", "500", no)) == [
+        ("r1:1", "Asha", "600.00", "S1"), ("r1:unallocated", "Asha", "400.00", ""), ("r1:customer:2", "Bharat", "500.00", "")]
+
+
+def test_rows_that_are_too_large_for_a_file_are_not_kept(on, books, dg_with):
+    books.vouchers = [voucher(f"S{i}", TODAY - timedelta(days=i), party="A" * 90) for i in range(40)]
+    c = asks(books)
+    assert len(S.read(c, "", on.settings)[0]) > 3000
+    with pytest.raises(S.SourceError, match="too large for one file"):
+        S.read(c, "", dg_with(tally=True, max_file_bytes=3000).settings)
+
+
 def test_ledgers_say_the_side_of_their_balance_and_another_currency_is_not_zero(on, books):
     def one(name, balance):
         return (f'<LEDGER NAME="{name}"><PARENT>&#4; Sundry Debtors</PARENT><CLOSINGBALANCE>{balance}</CLOSINGBALANCE>'
