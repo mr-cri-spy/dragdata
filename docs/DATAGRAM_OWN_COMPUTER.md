@@ -3,6 +3,8 @@
 Use this when the files of a company must not leave it. Everything runs on one computer: the app, the database and the files. Nobody
 else has an account on it, and the address works on that computer only.
 
+On a Windows office computer, [one program without Docker](DATAGRAM_ON_WINDOWS.md) is easier.
+
 You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose 2.24 or newer (Docker Desktop has it), about 4 GB of
 free disk space, and the internet for the first start. Docker Desktop asks larger companies for a paid plan; Docker Engine on Linux does not.
 
@@ -37,7 +39,8 @@ other sites. (The list of API calls at `/docs`, for developers, fetches its look
 - email, when you name a mail server.
 
 Names of settings are in the [deployment guide](DATAGRAM_DEPLOYMENT_GUIDE.md). Put them in a file named `datagram.env` beside
-`compose.datagram.yml`, which git leaves out, and run the start command again.
+`compose.datagram.yml`, which git leaves out, and run the start command again. The database
+and the keys are always those that DataGram made, because a backup holds these.
 
 ## Back up
 
@@ -46,7 +49,8 @@ mkdir -p backups
 docker compose -f compose.datagram.yml run --rm backup
 ```
 
-This makes one file in the folder `backups`, while DataGram goes on. It holds the database, all files, and the keys that open saved
+This makes one file in the folder `backups`, while DataGram goes on. Only a file that is both added and deleted in the seconds of the backup can be
+missing in it; stop DataGram first to rule that out. It holds the database, all files, and the keys that open saved
 passwords of other systems. **It is not encrypted: whoever has the file has the data.** Keep it where you would keep the originals, and
 a copy on another disk. Nothing makes backups by itself; a daily task of the computer can run the command.
 

@@ -13,13 +13,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HERE = ROOT / "src" / "dragdata" / "datagram"
-TSC = ROOT / "frontend" / "node_modules" / ".bin" / "tsc"
+TSC = ROOT / "frontend" / "node_modules" / "typescript" / "bin" / "tsc"  # run by node, because Windows cannot start it by itself
 
 
 def compiled() -> dict[str, str]:
     """The two files as the compiler gives them now."""
     with tempfile.TemporaryDirectory() as to:
-        common = [str(TSC), str(HERE / "client_base.ts"), "--target", "es2022", "--module", "es2022", "--moduleResolution", "bundler", "--strict",
+        common = ["node", str(TSC), str(HERE / "client_base.ts"), "--target", "es2022", "--module", "es2022", "--moduleResolution", "bundler", "--strict",
                   "--lib", "es2022,dom,dom.iterable", "--outDir", to]
         subprocess.run([*common, "--removeComments"], check=True)
         subprocess.run([*common, "--declaration", "--emitDeclarationOnly"], check=True)

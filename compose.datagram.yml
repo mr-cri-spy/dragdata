@@ -45,10 +45,6 @@ services:
       DATAGRAM_LOCAL_STORAGE_DIR: /data/files
       DATAGRAM_PUBLIC_URL: "http://localhost:${DATAGRAM_PORT:-8765}"
       DATAGRAM_COOKIE_SECURE: "false" # the address is http, and what is sent stays on this computer
-      DATAGRAM_WORKSPACE_QUOTA_BYTES: "5368709120"
-      DATAGRAM_MAX_ROWS_PER_FILE: "100000"
-      DRAGDATA_RATE_LIMIT_PER_MINUTE: "600"
-      DRAGDATA_RATE_LIMIT_BURST: "120"
     ports: ["127.0.0.1:${DATAGRAM_PORT:-8765}:8000"]
     networks: [inside, outside]
     read_only: true
@@ -72,12 +68,15 @@ services:
         export PGPASSWORD="$$(cat /keys/database_password)"
         work="$$(mktemp -d)"
         name="datagram-$$(date -u +%Y-%m-%d-%H%M%S).tar"
-        # The database first: a file that comes later is then one too many, and never one too few.
-        pg_dump -h db -U datagram -Fc -f "$$work/database" datagram
         cp /keys/app.json "$$work/app.json"
         from=/data
         if [ ! -d /data/files ]; then from="$$work/none"; mkdir -p "$$from/files"; fi
-        tar -cf "/backups/$$name.part" -C "$$work" database app.json -C "$$from" files
+        # The files before and after the database: one that is deleted meanwhile is in the first part, and a new one in the second.
+        # tar says 1 when a file goes away while it reads.
+        touch "$$work/since"
+        tar -cf "/backups/$$name.part" -C "$$work" app.json -C "$$from" files || [ $$? = 1 ]
+        pg_dump -h db -U datagram -Fc -f "$$work/database" datagram
+        tar -rf "/backups/$$name.part" -C "$$work" database -C "$$from" --newer-mtime="$$work/since" files || [ $$? = 1 ]
         chown --reference=/backups "/backups/$$name.part"
         mv "/backups/$$name.part" "/backups/$$name"
         echo "Saved as backups/$$name"

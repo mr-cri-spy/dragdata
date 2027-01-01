@@ -7,6 +7,7 @@ original synthetic tax demo (`render.yaml` service `dragdata-demo`) is unaffecte
 ## On a company's own computer
 
 One command, with the data staying on that computer: [DATAGRAM_OWN_COMPUTER.md](DATAGRAM_OWN_COMPUTER.md).
+On Windows without Docker: [DATAGRAM_ON_WINDOWS.md](DATAGRAM_ON_WINDOWS.md).
 
 ## Local development
 

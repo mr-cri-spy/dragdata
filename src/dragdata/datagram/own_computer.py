@@ -23,19 +23,24 @@ from .auth import hash_password
 
 DATABASE, APP = "database_password", "app.json"  # apart: a backup holds the second, and the database it goes back to has its own
 
+# For one company and not for the many strangers of a public address. What somebody sets by hand counts more.
+ROOM = {"DATAGRAM_WORKSPACE_QUOTA_BYTES": str(5 * 1024 ** 3), "DATAGRAM_MAX_ROWS_PER_FILE": "100000",
+        "DRAGDATA_RATE_LIMIT_PER_MINUTE": "600", "DRAGDATA_RATE_LIMIT_BURST": "120"}
+
 
 def _keys() -> Path:
     return Path(os.environ.get("DATAGRAM_KEYS_DIR", "/keys"))
 
 
-def make_keys(at: Path) -> None:
+def make_keys(at: Path, wanted: tuple[str, ...] = (DATABASE, APP)) -> None:
     app = {"DATAGRAM_SESSION_SECRET": secrets.token_urlsafe(48), "DATAGRAM_SECRETS_KEY": secrets.token_urlsafe(48)}
     for name, text in ((DATABASE, secrets.token_urlsafe(32)), (APP, json.dumps(app))):
-        if (at / name).exists():
+        if name not in wanted or (at / name).exists():
             continue
         new = at / f"{name}.new"  # a computer that is switched off now leaves no half a key
         with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            os.fchmod(f.fileno(), 0o600)
+            if os.name != "nt":  # there the folder of the user is closed to others
+                os.fchmod(f.fileno(), 0o600)
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
@@ -43,9 +48,8 @@ def make_keys(at: Path) -> None:
 
 
 def environment(at: Path) -> dict[str, str]:
-    """What DataGram reads at its start. What somebody set by hand counts more."""
-    found = {**json.loads((at / APP).read_text()), "DATABASE_URL": f"postgresql://datagram:{(at / DATABASE).read_text().strip()}@db:5432/datagram"}
-    return {k: v for k, v in found.items() if not os.environ.get(k)}
+    """What DataGram reads at its start. The keys and the database are always these, because a backup holds these."""
+    return {**{k: v for k, v in ROOM.items() if not os.environ.get(k)}, **json.loads((at / APP).read_text()), "DATABASE_URL": f"postgresql://datagram:{(at / DATABASE).read_text().strip()}@db:5432/datagram"}
 
 
 def new_password(engine: sa.Engine, email: str) -> tuple[str, bool]:

@@ -25,3 +25,7 @@ src/dragdata/static/app/
 # Backups of DataGram on your own computer: they hold keys and real data
 backups/
 datagram.env
+
+# scripts/build_desktop.py
+/dist/
+/build/

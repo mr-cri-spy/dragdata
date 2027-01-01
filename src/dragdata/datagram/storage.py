@@ -19,6 +19,8 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -157,6 +159,14 @@ def _safe_header_filename(name: str) -> str:
 # Local development store
 # ---------------------------------------------------------------------------
 
+_PLAIN = re.compile(r"(?!(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$))[^<>:\"\\|?*\x00-\x1f]{1,100}(?<![. ])", re.I)
+
+
+def for_windows(key: str) -> str:
+    """The same place under a name that Windows takes. There a colon, as in ``Orders: 2026``, would put the file inside another one."""
+    return "/".join(p if _PLAIN.fullmatch(p) else f"{hashlib.sha256(p.encode()).hexdigest()[:40]}.file" for p in key.split("/"))
+
+
 class LocalObjectStore:
     backend = "local"
 
@@ -167,7 +177,7 @@ class LocalObjectStore:
         self.url_prefix = url_prefix
 
     def _path(self, key: str) -> Path:
-        path = (self.root / key).resolve()
+        path = (self.root / (for_windows(key) if os.name == "nt" else key)).resolve()
         if self.root not in path.parents:
             raise StorageError("Invalid object key")
         return path
@@ -220,4 +230,4 @@ class LocalObjectStore:
 
     def health(self) -> dict:
         return {"backend": self.backend, "durable": False,
-                "note": "Local disk: development only. Use DATAGRAM_STORAGE=s3 in deployment."}
+                "note": "On the disk of this computer, and as safe as that. On a host that forgets its disk, use DATAGRAM_STORAGE=s3."}

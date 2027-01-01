@@ -1,0 +1,42 @@
+name: desktop
+
+# DataGram as one program for Windows, built and then used on Windows. See docs/DATAGRAM_ON_WINDOWS.md.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Keep the line ends as they are in git
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Build the web app
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Install
+        run: pip install -e ".[dev]" "pyinstaller>=6.11,<7"
+      - name: Tests of what differs on Windows
+        run: pytest -q -n auto tests/datagram/test_on_desktop.py tests/datagram/test_own_computer.py tests/datagram/test_pipeline.py tests/datagram/test_extractors.py tests/datagram/test_sources.py tests/datagram/test_attached.py tests/datagram/test_cashflow.py tests/datagram/test_tally_xml.py tests/datagram/test_tds_check.py tests/datagram/test_library_files.py tests/datagram/test_own_server.py
+      - name: Build the program
+        run: python scripts/build_desktop.py
+      - name: Use the program, without Python around it
+        run: python -I scripts/desktop_check.py dist/DataGram/DataGram.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: DataGram-for-Windows
+          path: dist/DataGram/
+          if-no-files-found: error
+          retention-days: 14
