@@ -23,6 +23,10 @@ from .auth import hash_password
 
 DATABASE, APP = "database_password", "app.json"  # apart: a backup holds the second, and the database it goes back to has its own
 
+# For one company and not for the many strangers of a public address. What somebody sets by hand counts more.
+ROOM = {"DATAGRAM_WORKSPACE_QUOTA_BYTES": str(5 * 1024 ** 3), "DATAGRAM_MAX_ROWS_PER_FILE": "100000",
+        "DRAGDATA_RATE_LIMIT_PER_MINUTE": "600", "DRAGDATA_RATE_LIMIT_BURST": "120"}
+
 
 def _keys() -> Path:
     return Path(os.environ.get("DATAGRAM_KEYS_DIR", "/keys"))
@@ -44,9 +48,8 @@ def make_keys(at: Path, wanted: tuple[str, ...] = (DATABASE, APP)) -> None:
 
 
 def environment(at: Path) -> dict[str, str]:
-    """What DataGram reads at its start. What somebody set by hand counts more."""
-    found = {**json.loads((at / APP).read_text()), "DATABASE_URL": f"postgresql://datagram:{(at / DATABASE).read_text().strip()}@db:5432/datagram"}
-    return {k: v for k, v in found.items() if not os.environ.get(k)}
+    """What DataGram reads at its start. The keys and the database are always these, because a backup holds these."""
+    return {**{k: v for k, v in ROOM.items() if not os.environ.get(k)}, **json.loads((at / APP).read_text()), "DATABASE_URL": f"postgresql://datagram:{(at / DATABASE).read_text().strip()}@db:5432/datagram"}
 
 
 def new_password(engine: sa.Engine, email: str) -> tuple[str, bool]:

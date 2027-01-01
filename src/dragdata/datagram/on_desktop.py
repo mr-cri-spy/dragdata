@@ -24,13 +24,13 @@ import urllib.request
 import webbrowser
 import zipfile
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 import sqlalchemy as sa
 
 from . import db as T
-from .own_computer import APP, make_keys, new_password
+from .own_computer import APP, ROOM, make_keys, new_password
 
 DATABASE, FILES, PORT = "datagram.db", "files", 8765
 RUNNING = "DataGram is open. Close its window first"
@@ -68,14 +68,12 @@ def alone(at: Path) -> Iterator[bool]:
 
 
 def prepare(at: Path) -> None:
-    """The keys, and the settings that ``load_settings`` reads. What somebody set by hand counts more."""
+    """The keys, and the settings that ``load_settings`` reads. Where the data is and its keys are always these, because a backup holds these."""
     make_keys(at, (APP,))
-    for name, value in {
-            **json.loads((at / APP).read_text(encoding="utf-8")), "DATAGRAM_ENABLED": "true", "DATAGRAM_LOCAL_STORAGE_DIR": str(at / FILES),
-            "DATABASE_URL": f"sqlite:///{(at / DATABASE).as_posix()}", "DATAGRAM_COOKIE_SECURE": "false",  # nothing that is sent leaves this computer
-            "DATAGRAM_WORKSPACE_QUOTA_BYTES": str(5 * 1024 ** 3), "DATAGRAM_MAX_ROWS_PER_FILE": "100000",
-            "DRAGDATA_RATE_LIMIT_PER_MINUTE": "600", "DRAGDATA_RATE_LIMIT_BURST": "120"}.items():
-        os.environ.setdefault(name, value)
+    os.environ.update({
+        **{k: v for k, v in ROOM.items() if not os.environ.get(k)}, **json.loads((at / APP).read_text(encoding="utf-8")),
+        "DATAGRAM_ENABLED": "true", "DATAGRAM_STORAGE": "local", "DATAGRAM_LOCAL_STORAGE_DIR": str(at / FILES),
+        "DATABASE_URL": f"sqlite:///{(at / DATABASE).as_posix()}", "DATAGRAM_COOKIE_SECURE": "false"})  # what is sent stays on this computer
 
 
 def _engine(at: Path) -> sa.Engine:
@@ -157,16 +155,21 @@ def backup(at: Path, to: Path) -> Path:
     to.mkdir(parents=True, exist_ok=True)
     out = to / time.strftime("DataGram-%Y-%m-%d-%H%M%S.zip")
     part = out.with_suffix(".part")
-    with tempfile.TemporaryDirectory(dir=at) as tmp:
+    have: set[str] = set()
+
+    def files(z: zipfile.ZipFile) -> None:
+        for f in sorted((at / FILES).rglob("*")):
+            if (name := f.relative_to(at).as_posix()) not in have and f.is_file():
+                with suppress(FileNotFoundError):  # it is deleted just now
+                    z.write(f, name)
+                    have.add(name)
+    with tempfile.TemporaryDirectory(dir=at) as tmp, zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(at / APP, APP)
+        files(z)  # before and after the database: one that is deleted meanwhile is in the first part, and a new one in the second
         with closing(sqlite3.connect(at / DATABASE)) as live, closing(sqlite3.connect(Path(tmp) / DATABASE)) as copy:
             live.backup(copy)
-        with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
-            z.write(Path(tmp) / DATABASE, DATABASE)
-            z.write(at / APP, APP)
-            # After the database: a file that comes later is then one too many, and never one too few.
-            for f in sorted((at / FILES).rglob("*")):
-                if f.is_file():
-                    z.write(f, f.relative_to(at).as_posix())
+        z.write(Path(tmp) / DATABASE, DATABASE)
+        files(z)
     part.replace(out)
     return out
 

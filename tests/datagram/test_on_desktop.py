@@ -74,6 +74,19 @@ def test_a_backup_goes_back_with_its_keys_and_what_was_there_is_kept(at, tmp_pat
     assert "not encrypted" in capsys.readouterr().out
 
 
+def test_a_file_that_goes_or_comes_during_a_backup_is_in_it(at, tmp_path, monkeypatch):
+    filled(at)
+    real = sqlite3.connect
+
+    def meanwhile(*args, **kw):
+        (at / "files/ws/a.csv").unlink(missing_ok=True)
+        (at / "files/ws/b.csv").write_text("new")
+        return real(*args, **kw)
+    monkeypatch.setattr(D.sqlite3, "connect", meanwhile)
+    with zipfile.ZipFile(D.backup(at, tmp_path)) as z:
+        assert sorted(z.namelist()) == ["app.json", "datagram.db", "files/ws/a.csv", "files/ws/b.csv"]
+
+
 @pytest.mark.parametrize("wrong", ["text", "other zip", "cut"])
 def test_what_is_no_whole_backup_changes_nothing(at, tmp_path, capsys, wrong):
     filled(at)

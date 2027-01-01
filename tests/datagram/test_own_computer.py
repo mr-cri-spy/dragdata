@@ -32,15 +32,19 @@ def test_the_keys_are_made_once_and_only_their_owner_reads_them(tmp_path, monkey
     assert out.out + out.err == ""
 
 
-def test_what_somebody_set_by_hand_counts_more(tmp_path, monkeypatch):
-    for name in ("DATABASE_URL", "DATAGRAM_SESSION_SECRET", "DATAGRAM_SECRETS_KEY"):
+def test_settings_can_be_changed_but_not_the_keys_that_a_backup_holds(tmp_path, monkeypatch):
+    for name in own_computer.ROOM:
         monkeypatch.delenv(name, raising=False)
     own_computer.make_keys(tmp_path)
     found = own_computer.environment(tmp_path)
-    assert set(found) == {"DATABASE_URL", "DATAGRAM_SESSION_SECRET", "DATAGRAM_SECRETS_KEY"}
     assert found["DATABASE_URL"] == f"postgresql://datagram:{(tmp_path / 'database_password').read_text()}@db:5432/datagram"
+    assert found["DATAGRAM_MAX_ROWS_PER_FILE"] == "100000"
     monkeypatch.setenv("DATAGRAM_SECRETS_KEY", "one of their own")
-    assert "DATAGRAM_SECRETS_KEY" not in own_computer.environment(tmp_path)
+    monkeypatch.setenv("DATAGRAM_MAX_ROWS_PER_FILE", "50000")
+    again = own_computer.environment(tmp_path)
+    assert again["DATAGRAM_SECRETS_KEY"] == found["DATAGRAM_SECRETS_KEY"] and "DATAGRAM_MAX_ROWS_PER_FILE" not in again
+    # Compose puts its own values before those of datagram.env, so none of these may be there.
+    assert not {*own_computer.ROOM, *again} & set(COMPOSE["services"]["app"]["environment"])
 
 
 def test_the_first_administrator_and_a_forgotten_password(dg):
