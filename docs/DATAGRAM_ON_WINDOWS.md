@@ -40,7 +40,8 @@ DataGram.exe restore D:\Backups\DataGram-2027-01-31-180000.zip
 DataGram.exe password you@example.com
 ```
 
-A backup can be made while DataGram is open. **Whoever has the file has the data**, because it is not encrypted. Close DataGram before a
+A backup can be made while DataGram is open. Only a file that is both added and deleted in the seconds of the backup can be
+missing in it; close DataGram first to rule that out. **Whoever has the file has the data**, because it is not encrypted. Close DataGram before a
 restore. What was there before is set aside in a folder named `before-...` beside the new data, until you delete it. A backup of this
 program does not go into the Docker version, nor the other way round.
 
