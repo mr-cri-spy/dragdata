@@ -28,14 +28,15 @@ def _keys() -> Path:
     return Path(os.environ.get("DATAGRAM_KEYS_DIR", "/keys"))
 
 
-def make_keys(at: Path) -> None:
+def make_keys(at: Path, wanted: tuple[str, ...] = (DATABASE, APP)) -> None:
     app = {"DATAGRAM_SESSION_SECRET": secrets.token_urlsafe(48), "DATAGRAM_SECRETS_KEY": secrets.token_urlsafe(48)}
     for name, text in ((DATABASE, secrets.token_urlsafe(32)), (APP, json.dumps(app))):
-        if (at / name).exists():
+        if name not in wanted or (at / name).exists():
             continue
         new = at / f"{name}.new"  # a computer that is switched off now leaves no half a key
         with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            os.fchmod(f.fileno(), 0o600)
+            if os.name != "nt":  # there the folder of the user is closed to others
+                os.fchmod(f.fileno(), 0o600)
             f.write(text)
             f.flush()
             os.fsync(f.fileno())

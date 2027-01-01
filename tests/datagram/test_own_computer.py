@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 from dragdata.datagram import db as T
 from dragdata.datagram import own_computer
 
-COMPOSE = yaml.safe_load((Path(__file__).parents[2] / "compose.datagram.yml").read_text())
+COMPOSE = yaml.safe_load((Path(__file__).parents[2] / "compose.datagram.yml").read_text(encoding="utf-8"))
 
 
 def test_the_keys_are_made_once_and_only_their_owner_reads_them(tmp_path, monkeypatch, capsys):
@@ -22,7 +23,7 @@ def test_the_keys_are_made_once_and_only_their_owner_reads_them(tmp_path, monkey
     assert own_computer.main(["keys"]) == 0
     first = {p.name: p.read_text() for p in tmp_path.iterdir()}
     assert set(first) == {"database_password", "app.json"}
-    assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in tmp_path.iterdir())
+    assert os.name == "nt" or all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in tmp_path.iterdir())
     keys = json.loads(first["app.json"])
     assert len({*keys.values(), first["database_password"]}) == 3 and all(len(k) >= 40 for k in keys.values())
     own_computer.main(["keys"])

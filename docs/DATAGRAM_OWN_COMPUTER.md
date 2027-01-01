@@ -3,6 +3,8 @@
 Use this when the files of a company must not leave it. Everything runs on one computer: the app, the database and the files. Nobody
 else has an account on it, and the address works on that computer only.
 
+On a Windows office computer, [one program without Docker](DATAGRAM_ON_WINDOWS.md) is easier.
+
 You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose 2.24 or newer (Docker Desktop has it), about 4 GB of
 free disk space, and the internet for the first start. Docker Desktop asks larger companies for a paid plan; Docker Engine on Linux does not.
 
