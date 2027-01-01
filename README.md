@@ -83,6 +83,8 @@ Or use Docker:
 
     docker compose up --build
 
+That is the synthetic tax demo. To run DataGram with your own files on your own computer, see [docs/DATAGRAM_OWN_COMPUTER.md](docs/DATAGRAM_OWN_COMPUTER.md).
+
 ## Private PDF inventory and reconciliation
 
 The local CLI can inspect the two folders without copying extracted text or tax values into a manifest:

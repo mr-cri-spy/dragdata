@@ -21,3 +21,7 @@ frontend/node_modules/
 frontend/dist/
 examples/datagram/
 src/dragdata/static/app/
+
+# Backups of DataGram on your own computer: they hold keys and real data
+backups/
+datagram.env
