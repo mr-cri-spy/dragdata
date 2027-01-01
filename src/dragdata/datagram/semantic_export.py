@@ -37,7 +37,7 @@ from .interfaces import list_interfaces
 from .link_limits import limits
 from .lists import each, element
 from .together import of as groups_of
-from .visibility import View
+from .visibility import EVERYTHING, View
 
 DG = Namespace("https://dragdata.mashnu.ai/ontology/datagram#")
 SH = Namespace("http://www.w3.org/ns/shacl#")
@@ -433,7 +433,7 @@ def _dataset_slug(ds: dict) -> str:
     return f"{_local(ds['name'])}-{ds['id'][-6:]}"
 
 
-def okf_bundle(conn: Connection, ws: str) -> dict[str, str]:
+def okf_bundle(conn: Connection, ws: str, view: View = EVERYTHING) -> dict[str, str]:
     """Return {bundle-relative path: file text} for an OKF v0.3 bundle of the workspace."""
     d = _load(conn, ws)
     types = {t["id"]: t for t in d["types"]}
@@ -475,7 +475,7 @@ def okf_bundle(conn: Connection, ws: str) -> dict[str, str]:
         else:
             body.append("No identifier column was found, so each row is its own object.")
         body += ["", "# Schema", "", "| Property | Type | Source columns |", "|---|---|---|"]
-        for p in t["properties"]:
+        for p in view.sourced(t["properties"]):
             name = f"**{p['name']}** (key)" if p["name"] == t.get("key_property") else p["name"]
             body.append(f"| {_cell(name)} | {_cell(p.get('type', 'text'))} | {_cell(', '.join(p.get('sources', [])))} |")
         if out_links[tid] or in_links[tid]:

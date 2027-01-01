@@ -37,7 +37,7 @@ class View:
 
     def __init__(self, hidden: dict[str, set[str]] | None = None, columns: dict[str, set[str]] | None = None,
                  shared: dict[str, dict[str, dict[str, str]]] | None = None, files: Iterable[str] = (), tables: Iterable[str] = (),
-                 closed: Iterable[str] = (), boards: Iterable[str] = (), measures: Iterable[str] = (), actions: Iterable[str] = ()):
+                 closed: Iterable[str] = (), boards: Iterable[str] = (), measures: Iterable[str] = (), actions: Iterable[str] = (), folders: Iterable[str] = ()):
         self.hidden = hidden or {}  # object type id -> property names
         self.columns = columns or {}  # dataset id -> source columns that feed them
         self.files, self.tables = frozenset(files), frozenset(tables)  # files that a label closes as a whole, and their datasets
@@ -45,6 +45,7 @@ class View:
         self.boards = frozenset(boards)  # dashboards in a folder that a label closes. Their values are hidden by the rest, so this alone hides no page
         self.measures = frozenset(measures)  # the names of the metrics and rules in such a folder, likewise
         self.actions = frozenset(actions)  # the names and the ids of the actions there, likewise
+        self.folders = frozenset(folders)  # those folders, for an action that is asked for and not there yet
         self.shared = shared or {}  # interface id -> object type id -> shared name -> the type's own
 
     def __bool__(self) -> bool:
@@ -84,7 +85,7 @@ class View:
             from .interfaces import list_interfaces  # it builds on this module
             shared = {i["id"]: {t["object_type_id"]: t["properties"] for t in i["implementations"]} for i in list_interfaces(conn, ws)}
         return cls(dict(hidden), dict(columns), shared, files, tables, closed, labels.closed_boards(conn, ws, user_id, role), labels.closed_measures(conn, ws, user_id, role),
-                   labels.closed_actions(conn, ws, user_id, role))
+                   labels.closed_actions(conn, ws, user_id, role), labels.closed_folders(conn, ws, user_id, role))
 
     def with_every_action(self) -> View:
         """For what an owner has set up to run by itself. Who hears of it is decided by what each of them may see."""
@@ -199,9 +200,14 @@ class View:
             touched |= names
         return not touched & gone
 
+    def keeps_action(self, step: dict) -> bool:
+        """Whether a change to a definition is about an action that a label hides, or asks for one in a folder that it closes."""
+        asks = step["op"] in ("save_action", "retire_action")
+        return bool(self.actions & {step["at"], step["body"].get("name") if asks else None, step["body"].get("action")}) or asks and step["at"] in self.folders
+
     def allows_task(self, conn: Connection, task: Any) -> bool:
         p = task["payload"] or {}
-        if p.get("action") in self.actions or p.get("op") in ("save_action", "retire_action") and self.actions & {p["at"], p["body"]["name"]}:
+        if p.get("action") in self.actions or task.get("kind") == "definition" and "op" in p and self.keeps_action(p):
             return False
         if not self:
             return True
@@ -229,7 +235,7 @@ class View:
 
     def tasks(self, conn: Connection, rows: Any) -> list[dict]:
         """Review tasks this reader may see, each without what is hidden from them."""
-        if not self and not self.actions:
+        if not self and not self.folders:
             return [dict(r) for r in rows]
         out = []
         for r in rows:
@@ -245,7 +251,7 @@ class View:
     def page(self, conn: Connection, ws: str, q: sa.Select, skip: int, size: int) -> tuple[list[dict], bool]:
         """So many of the review tasks of ``q`` that this reader may see, after the first ``skip`` of those, and whether there are more.
         The others are left out before anything is counted: where a page ends would tell how certain a hidden pair is."""
-        if not self and not self.actions:
+        if not self and not self.folders:
             rows = conn.execute(q.offset(skip).limit(size + 1)).mappings().all()
             return [dict(r) for r in rows[:size]], len(rows) > size
         q = q.where(*self._judged(conn, ws))  # there can be a hundred thousand of these, so the database leaves them out

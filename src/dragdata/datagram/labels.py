@@ -300,6 +300,13 @@ def closed_actions(conn: Connection, ws: str, user_id: str | None, role: str = "
     return ids | set(conn.execute(sa.select(a.name).where(a.workspace_id == ws, a.id.in_(ids))).scalars()) if ids else set()
 
 
+def closed_folders(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str]:
+    """The folders that a label closes to someone, with those below them. What is asked for in one is not in it yet."""
+    if not (shut := _shut(conn, ws, user_id, role)):
+        return set()
+    return {f for f in folders.inside(conn, ws) if folders.labels_at(conn, ws, f) & shut}
+
+
 def _closed_in(conn: Connection, ws: str, user_id: str | None, role: str, table: sa.Table) -> set[str]:
     if not (shut := _shut(conn, ws, user_id, role)):
         return set()

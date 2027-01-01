@@ -224,3 +224,79 @@ def test_a_draft_makes_an_action_in_a_folder_and_the_folder_goes_without_it(a):
     assert a.actions()["held"]["folder_id"] is None
     with a.dg.rt.engine.connect() as conn:
         assert conn.execute(sa.select(sa.func.count()).select_from(T.folder_actions)).scalar() == 0
+
+
+def test_what_waits_for_an_owner_is_closed_by_a_label_that_comes_later(a):
+    """A new action lies in no folder before it is made, so the request says where it is going."""
+    top = _folder(a, "Board")
+    low = _folder(a, "Plans", top)
+    a.team(top, "viewer")
+    second = a.member("second@example.com", "owner")
+    asked = a.action("zebra_plan", low, a.viewer)
+    assert "zebra" in str(a.get("reviews", second))
+    a.label((), folders=[top], people=[a.me, a.person("viewer@example.com")], keepers=[a.me])
+    assert "zebra" not in str(a.get("reviews", second)) and "zebra" in str(a.get("reviews"))
+    a.decide(asked, status=403, client=second)
+    a.call("GET", f"reviews/{asked['review_id']}/effect", status=404, client=second)
+    a.decide(asked)
+    assert a.actions()["zebra_plan"]["folder_id"] == low
+
+
+def test_nobody_approves_a_draft_with_a_change_that_a_label_keeps_from_them(a):
+    top = _folder(a, "Board")
+    a.action("zebra_plan", top)
+    second = a.member("second@example.com", "owner")
+    rids = {}
+    for who, client in (("sent", a.editor), ("mine", second)):
+        rids[who] = a.call("POST", "drafts", {"name": who}, client=client)["id"]
+        a.call("POST", f"drafts/{rids[who]}/share", {"shared": True}, client=client)
+        r = a.c.put(f"/api/dg/workspaces/{a.ws}/action-types", headers={**H, "X-DataGram-Draft": rids[who]}, json={
+            "name": "zebra_plan", "title": "Zebra again", "object_type_id": a.kind["Customer"], "parameters": [{"name": "note", "type": "text"}],
+            "edits": [{"op": "set_property", "property": "zone", "parameter": "note"}]})
+        assert r.status_code == 200, r.text
+    steps = lambda rid, client: [x["id"] for x in a.get(f"drafts/{rid}", client)["changes"]]  # noqa: E731
+    a.call("POST", f"drafts/{rids['sent']}/finish", {"seen": steps(rids["sent"], a.editor)}, client=a.editor)
+    a.label((), folders=[top], people=[a.me], keepers=[a.me])
+    card = lambda client: next(x for x in a.get("reviews", client)["items"] if x["id"] == rids["sent"])  # noqa: E731
+    assert "zebra" not in str(card(second)).lower()
+    approve = {"decision": "approve", "seen": card(second)["seen"]}
+    assert "security label" in a.call("POST", f"reviews/{rids['sent']}/resolve", approve, 403, second)["detail"]
+    assert "security label" in a.call("POST", f"drafts/{rids['mine']}/finish", {"seen": steps(rids["mine"], second)}, 403, second)["detail"]
+    assert a.actions()["zebra_plan"]["title"] == "zebra_plan"
+    a.call("POST", f"reviews/{rids['sent']}/resolve", {**approve, "seen": card(a.c)["seen"]})
+    assert a.actions()["zebra_plan"]["title"] == "Zebra again"
+
+
+def test_a_viewer_who_asked_can_take_it_back_and_decides_nothing_else(a):
+    top = _folder(a, "Sales")
+    a.team(top, "viewer", "editor")
+    mine, other = a.action("mine", top, a.viewer), a.action("other", top, a.editor)
+    a.decide(mine, status=403, client=a.viewer)
+    a.decide(other, "reject", 403, a.viewer)
+    a.call("POST", "reviews/rv_none/resolve", {"decision": "reject"}, 403, a.viewer)
+    a.decide(mine, "reject", client=a.viewer)
+    assert [x["title"] for x in a.get("reviews")["items"] if x["kind"] == "definition"] and "mine" not in a.actions()
+    a.decide(mine, status=409)
+
+
+def test_the_audit_log_and_other_lists_do_not_name_what_is_kept(a):
+    top = _folder(a, "Board")
+    a.team(top, "viewer")
+    a.action("zebra_plan", top, a.viewer, title="Zebra Ltd")
+    line = next(x for x in a.get("audit", a.editor)["items"] if x["action"] == "definition.proposed")
+    assert line["detail"] == {"title": "A change to an action"}
+    a.action("zebra_rule", top, title="Zebra Ltd", edits=[{"op": "set_property", "property": "zebra_zone", "parameter": "note"}])
+    a.call("PUT", "measures", {"kind": "rule", "name": "limits", "title": "Limits", "object_type_id": a.kind["Customer"],
+                               "conditions": [{"property": "city", "op": "is_set"}], "aggregate": "count"})
+    a.call("POST", "automations", {"rule": "limits", "action": "zebra_rule", "parameters": {"note": "x"}})
+    with a.dg.rt.engine.begin() as conn:
+        conn.execute(T.automations.update().values(result={"asked": 0, "refused": [{"reason": "Zebra says no"}], "problem": "Zebra Ltd was retired"}))
+    second = a.member("second@example.com", "owner")
+    use = f"ontology/types/{a.kind['Customer']}/usage"
+    okf = lambda: str(DataGramMCP(a.dg.rt.engine, a.ws, a.dg.settings, actor="x").export({"format": "okf"})["files"])  # noqa: E731
+    assert "Zebra Ltd" in str(a.get(use, second)["used_by"]) and "Zebra says no" in str(a.get("automations", second)) and "action zebra_rule" in okf()
+    a.label((), folders=[top], people=[a.me], keepers=[a.me])
+    assert "Zebra" not in str(a.get(use, second)["used_by"]) and "action zebra_rule" not in okf()
+    seen = a.get("automations", second)["items"][0]
+    assert "Zebra" not in str(seen) and seen["result"] == {"asked": 0}
+    assert "Zebra says no" in str(a.get("automations")) and "of" not in str([list(x) for x in a.get(use)["used_by"]])

@@ -200,7 +200,11 @@ def overview(conn: Connection, ws: str, kept: Container[str] = (), closed: Conta
         A.outerjoin(T.measures, T.measures.c.id == A.c.measure_id)
         .outerjoin(T.action_types, T.action_types.c.id == A.c.action_type_id)).where(
         A.c.workspace_id == ws).order_by(A.c.created_at)).mappings()
-    return [{**{k: r[k] for k in ("id", "rule", "action", "parameters", "active", "checked_at", "result")},
+
+    def result(r: Any) -> dict | None:
+        """How the last check went. Why something was refused is in the words of the rule or the action, so without those only the numbers are left."""
+        return {k: v for k, v in r["result"].items() if k not in ("refused", "problem")} if r["result"] and (r["named"] in kept or r["does"] in closed) else r["result"]
+    return [{**{k: r[k] for k in ("id", "rule", "action", "parameters", "active", "checked_at")}, "result": result(r),
              **({"rule": "A rule that a security label keeps from you"} if r["named"] in kept else {}),
              **({"action": "An action that a security label keeps from you", "parameters": {}} if r["does"] in closed else {}), "waiting": waiting.get(r["id"], 0)} for r in rows]
 

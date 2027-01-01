@@ -31,7 +31,7 @@ One change waits for an owner also with the setting off: what the [team of a fol
   A reader sees only numbers they may see anyway.
   An owner also sees which [checked questions](DATAGRAM_CHECKED_QUESTIONS.md) would get a wrong answer.
 
-The owner approves or rejects. The editor who asked can take it back. After approval the history of the ontology names the
+The owner approves or rejects. Whoever asked can take it back. After approval the history of the ontology names the
 editor, and the audit log names both people.
 
 ## What it checks

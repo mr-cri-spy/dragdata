@@ -103,7 +103,8 @@ An owner can give a folder a team, with "Team" on the Uploads page. It counts in
 - **People in the team add files there, and make and change the dashboards, object types, metrics and rules there**, also if they are viewers. They may start a failed file again and move all of these between folders of their own.
   Making, renaming and deleting folders stays with editors.
 - **They can ask for a new, changed or retired action there, and an owner always decides**, also where changes are not [reviewed](DATAGRAM_REVIEWED_CHANGES.md). An action says what other people
-  may do to the records, so a team does not decide it alone. Others only see that somebody asks for a change to an action. Under a label nobody can ask, because others could read it. Only an owner moves an action.
+  may do to the records, so a team does not decide it alone. Others only see that somebody asks for a change to an action. Who asked can take it back. Under a label nobody can ask, because others could read it. Only an owner moves an action.
+- A label that comes after a request closes the request too. An owner who does not hold it cannot approve a draft with such a change in it, and is told why.
 - **With "Nobody else changes what is in it"** other editors only read. They cannot take something out of the folder, put something in, or upload a new version of a file that lies there.
 - **A team shows nobody more.** Labels and limits hold as before, and a member who sees only some records still changes nothing.
 - Moving or deleting a folder so that other people may then change what is in it is for owners.

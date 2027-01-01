@@ -248,6 +248,7 @@ def finish(engine: Engine, ws: str, user: dict, rid: str, seen: list[str] | None
             conn.execute(R.update().where(R.c.id == rid).values(status="open"))
             _log(conn, ws, user, "submitted", rid, {"name": task["payload"]["name"]})
             return {"proposed": True}
+        P.knows_all(task, View.load(conn, ws, role, user["id"]))
         P.make_all(conn, ws, task)
         _done(conn, task, user, "approved", {"decision": "approve", "applied": True})
         _log(conn, ws, user, "made", rid, {"name": task["payload"]["name"], "changes": len(task["payload"]["steps"])})

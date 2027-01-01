@@ -355,7 +355,7 @@ class DataGramMCP:
     def export(self, a: dict) -> dict:
         with self.engine.connect() as conn:
             if (a.get("format") or "turtle") == "okf":
-                files = SX.okf_bundle(conn, self.ws)
+                files = SX.okf_bundle(conn, self.ws, View.load(conn, self.ws))
                 keep = {p: t for p, t in files.items() if p == "index.md" or p.startswith("object-types/")}
                 return {"format": "okf", "okf_version": SX.OKF_VERSION, "files": keep}
             return {"format": "turtle", "turtle": SX.ontology_turtle(conn, self.ws, view=View.load(conn, self.ws))}

@@ -666,7 +666,8 @@ def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str =
                 payload=jsonable({"op": op, "at": at, "body": sent, "was": was, "rows": rows, "mark": mark,
                                   "by": user["id"], "by_email": user["email"]})))
             conn.execute(T.audit_events.insert().values(
-                workspace_id=ws, actor_id=user["id"], action="definition.proposed", target=rid, detail={"title": title}, created_at=T.now()))
+                workspace_id=ws, actor_id=user["id"], action="definition.proposed", target=rid,
+                detail={"title": f"A change to {_private(op)}" if op in _FOR_OWNERS else title}, created_at=T.now()))
     return {"ok": True, "proposed": True, "review_id": rid}
 
 
@@ -695,18 +696,23 @@ def unfamiliar(conn: Connection, ws: str, task: Any) -> frozenset[tuple[str, str
     return frozenset(named - there)
 
 
+def _private(op: str) -> str:
+    """What a change of ``_FOR_OWNERS`` is about, for those who are told no more."""
+    return "a combined table" if op == TD.SAVE else f"an {OPS[op].what}"
+
+
 def told(step: dict, role: str, view: View | None = None, new: Collection[tuple[str, str]] = ()) -> dict:
     """A change of a draft as this reader may see it. What an action, an automatic request or a combined table does is for owners, so others who
     work in the same draft, or see it in the review queue, only learn that there is one. So it is with how a value is shown that is hidden from them, and for whom anything is hidden also with
     ``new`` properties, see ``unfamiliar``."""
     if step["op"] == "format_property" and view and (view.hides(step["at"], step["body"]["property"]) or (step["at"], step["body"]["property"]) in new):
         what = "how a property is shown"
-    elif view is not None and view.actions & {step["at"], step["body"].get("name") if step["op"] in _ASKED_FOR else None, step["body"].get("action")}:
+    elif view is not None and view.keeps_action(step):
         what = f"an {OPS[step['op']].what}"  # not for an owner either, from whom a label keeps this action
     elif role == "owner" or step["op"] not in _FOR_OWNERS:
         return step
     else:
-        what = "a combined table" if step["op"] == TD.SAVE else f"an {OPS[step['op']].what}"
+        what = _private(step["op"])
     return {"id": step["id"], "op": step["op"], "title": f"A change to {what}", "rows": [], "by_email": step.get("by_email")}
 
 
@@ -721,6 +727,12 @@ def told_all(conn: Connection, ws: str, task: dict, role: str, view: View, reade
     seen = {"seen": mark(task)} if role == "owner" else {}  # nobody else approves, and it is worked out from what they are not told
     new = unfamiliar(conn, ws, task) if view else ()
     return {**task, "payload": {**p, "steps": [told(s, role, view, new) for s in p["steps"]]}, **seen}
+
+
+def knows_all(task: Any, view: View) -> None:
+    """Refuse to make changes that this person is not told of. A label can have come after they were asked for."""
+    if any(view.keeps_action(s) for s in steps(task)):
+        raise ActionError("A security label keeps one of these changes from you. Somebody who holds the label has to decide", 403)
 
 
 def mark(task: Any) -> str:
@@ -834,6 +846,7 @@ def decide(conn: Connection, ws: str, task: Any, approve: bool, user: dict, role
     if role != "owner" and (approve or task["payload"]["by"] != user["id"]):
         raise ActionError("An owner decides about this change", 403)
     if approve:
+        knows_all(task, View.load(conn, ws, role, user["id"]))
         make_all(conn, ws, task, approver=user)
     return {"applied": approve}
 
@@ -850,7 +863,7 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
             raise HTTPException(404, "Review task not found")
         if task["status"] not in ("open", "draft"):
             raise HTTPException(409, "This task is already resolved")
-        if not (sees := View.load(conn, ws, role, user["id"])).allows_task(conn, task) and task["payload"].get("op") in _ASKED_FOR and sees.actions:
+        if not (sees := View.load(conn, ws, role, user["id"])).allows_task(conn, task) and task["payload"].get("op") in _ASKED_FOR and sees.folders:
             raise HTTPException(404, "Review task not found")
         if role != "owner" and task["payload"].get("op") in _ASKED_FOR and task["payload"]["by"] != user["id"]:
             raise HTTPException(403, "An owner decides about this change")

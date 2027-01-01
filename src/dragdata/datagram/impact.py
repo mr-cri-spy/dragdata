@@ -67,7 +67,10 @@ def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer", view: V
     found = [{**u, "reads": _joined(u["reads"])} for u in _uses(conn, ws, type_id)
              if u["reads"] and (role == "owner" or u["kind"] not in ("automation", "member")) and (u["kind"] not in ("exploration", "query") or u["name"] in may)
              and not (view is not None and (u["kind"] == "dashboard" and u["name"] in view.boards or u["kind"] in ("metric", "rule") and u["name"] in view.measures
-                                           or u["kind"] == "action" and u["name"] in view.actions))]
+                                           or u["kind"] == "action" and u["name"] in view.actions
+                                           or u["kind"] == "automation" and (u["of"][0] in view.measures or u["of"][1] in view.actions)))]
+    for x in found:
+        x.pop("of", None)
     return {"type": {"id": t["id"], "name": t["name"]}, "properties": list(dict.fromkeys([p["name"] for p in t["properties"]] + [x["name"] for x in F.listed(conn, ws).get(type_id, [])])),
             "fed_by": [{k: r[k] for k in ("property", "column", "table", "file_id", "filename")} for r in fed], "used_by": found}
 
@@ -131,6 +134,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
     rows = conn.execute(sa.select(x.id, x.name, x.definition).where(x.workspace_id == ws).order_by(x.kind.desc(), x.title)).all()
     by_measure: dict[str, list[dict]] = {}
     titles: dict[str, str] = {}
+    named_as: dict[str, str] = {}
     saved = {r.name: M.MeasureDefinition.model_validate(r.definition) for r in rows}
 
     def _asked(ids: set[str | None]) -> list[dict]:
@@ -169,7 +173,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         got = of(d)
         for part in M.parts_of(d, saved):
             got += [{"property": g["property"], "how": f"through {part.title}"} for g in of(part)]
-        by_measure[r.id], titles[r.id] = got, d.title
+        by_measure[r.id], titles[r.id], named_as[r.id] = got, d.title, d.name
         yield {"kind": d.kind, "name": d.name, "title": d.title, "reads": got}
 
     for board in DB.uses(conn, ws):
@@ -240,7 +244,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
     for auto in conn.execute(sa.select(u.id, u.measure_id, u.action_type_id).where(u.workspace_id == ws).order_by(u.id)):
         both = {g["property"]: g for g in [*by_measure.get(auto.measure_id, []), *by_action.get(auto.action_type_id, [])]}
         if both and auto.measure_id in titles and auto.action_type_id in titles:
-            yield {"kind": "automation", "name": auto.id, "title": f"{titles[auto.measure_id]}, then {titles[auto.action_type_id]}",
+            yield {"kind": "automation", "name": auto.id, "of": (named_as[auto.measure_id], auto.action_type_id), "title": f"{titles[auto.measure_id]}, then {titles[auto.action_type_id]}",
                    "reads": [{"property": p, "how": "through its rule or action"} for p in both]}
 
 

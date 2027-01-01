@@ -2217,7 +2217,7 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.begin() as conn:
             view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
             if format == "okf":
-                body: str | bytes = SX.okf_zip(SX.okf_bundle(conn, ws))
+                body: str | bytes = SX.okf_zip(SX.okf_bundle(conn, ws, view))
                 media, ext = "application/zip", "okf.zip"
             else:
                 body = SX.ontology_turtle(conn, ws, instances=instances, view=view)
@@ -2237,7 +2237,7 @@ def build_router(rt: Runtime) -> APIRouter:
             t = T.review_tasks.c
             these = [t.workspace_id == ws, t.status.notin_(T.UNSUBMITTED), *([t.status == status] if status != "all" else [])]
             q = sa.select(T.review_tasks).where(*these)
-            counts = {} if view or view.actions else dict(conn.execute(sa.select(t.kind, sa.func.count()).where(*these).group_by(t.kind)).all())
+            counts = {} if view or view.folders else dict(conn.execute(sa.select(t.kind, sa.func.count()).where(*these).group_by(t.kind)).all())
             if kind:
                 q = q.where(t.kind.in_(("agent_proposal", "action_run")) if kind == "approval" else t.kind == kind)
             # A long list can bring a hundred thousand possible duplicates, and they must not keep the rest from being seen.
@@ -2270,9 +2270,11 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/reviews/{rid}/resolve")
     def resolve(ws: str, rid: str, body: ResolveBody, user: dict = Depends(current_user)) -> dict:
         with ask_model.noted(engine, user["id"]), engine.begin() as conn:
-            role = ws_guard(conn, ws, user, "editor")
+            role = ws_guard(conn, ws, user)
             merging.one_at_a_time(conn, ws, rid)
             r = conn.execute(sa.select(T.review_tasks).where(T.review_tasks.c.id == rid, T.review_tasks.c.workspace_id == ws)).mappings().first()
+            if r is None or body.decision == "approve" or r["kind"] != P.KIND or r["payload"]["by"] != user["id"]:
+                ws_guard(conn, ws, user, "editor")  # whoever is in the team of a folder can ask without that role, and take it back
             if r is None:
                 raise HTTPException(404, "Review task not found")
             if not View.load(conn, ws, role, user["id"]).allows_task(conn, r):
