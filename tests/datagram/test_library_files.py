@@ -147,7 +147,7 @@ def test_the_typescript_library_reads_a_file(w, tmp_path, address):
     version = subprocess.run([node, "-p", "process.versions.node"], capture_output=True, text=True).stdout.split(".") if node else ["0", "0"]
     _needs((int(version[0]), int(version[1])) >= (22, 6), "Node 22.6 or later")
     r = subprocess.run([node, "--experimental-strip-types", "--no-warnings", "app.ts"], cwd=tmp_path, capture_output=True, text=True, timeout=120,
-                       env={"PATH": os.environ["PATH"], "TOKEN": _token(w)["token"], "ADDRESS": address})
+                       env={**os.environ, "TOKEN": _token(w)["token"], "ADDRESS": address})
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert (out["name"], out["size"], bytes(out["bytes"]), out["none"]) == ("contract.pdf", len(PDF), PDF, None) and "no such file" in out["wrong"]

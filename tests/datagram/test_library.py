@@ -32,7 +32,7 @@ from .test_by_function import OWES, _code
 
 w = base.w  # the workspace with customers, invoices and bookings
 ROOT = Path(__file__).resolve().parents[2]
-TSC = ROOT / "frontend" / "node_modules" / ".bin" / "tsc"
+TSC = ROOT / "frontend" / "node_modules" / "typescript" / "bin" / "tsc"  # run by node, because Windows cannot start it by itself
 
 
 @pytest.fixture
@@ -473,7 +473,7 @@ def _compiles(tmp_path):
     _needs(TSC.exists(), "the TypeScript compiler")
     (tmp_path / "globals.d.ts").write_text("declare const process: { env: { [name: string]: string | undefined } };\n")
     (tmp_path / "tsconfig.json").write_text(json.dumps(SETTINGS))
-    r = subprocess.run([str(TSC), "-p", str(tmp_path)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run(["node", str(TSC), "-p", str(tmp_path)], capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stdout
 
 
