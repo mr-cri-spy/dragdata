@@ -110,7 +110,7 @@ An owner can give a folder a team, with "Team" on the Uploads page. It counts in
 - Moving or deleting a folder so that other people may then change what is in it is for owners.
 - A file that is uploaded fills the types of the whole workspace. So a team member's file can add records and new values outside the folder, as an editor's can.
 - A link is changed by whoever may change the types at both its ends. Interfaces and shared properties belong to the whole workspace, so they take an editor, who may also change each type that takes part.
-- Renaming a property still corrects the metrics, actions and dashboards that use it, wherever they lie.
+- Renaming a property still corrects the metrics, actions and dashboards that use it, wherever they lie. Whoever renames it is not told of those that a label hides from them, and neither is who reads the history of the ontology.
 - Where an owner [approves changes](DATAGRAM_REVIEWED_CHANGES.md), those of a team wait for that too. Drafts stay with editors.
 - Who leaves the workspace leaves its teams.
 

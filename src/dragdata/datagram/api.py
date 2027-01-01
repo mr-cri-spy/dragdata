@@ -1607,8 +1607,9 @@ def build_router(rt: Runtime) -> APIRouter:
             for_a_record = code_functions.for_a_record(conn, ws)
             sizes, detailed = link_limits.summary(conn, ws), detailed_links.listed(conn, ws)
             by_id = {t["id"]: dict(t) for t in types}
-            versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
+            changes = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
                                     .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
+            versions = [{**v, "change": {**c, "updated": P.unnamed(conn, ws, view, c["updated"])} if (c := v["change"] or {}).get("updated") else c} for v in changes]
         return {"object_types": [{**t, "object_count": counts.get(t["id"], 0), "folder_id": at.get(t["id"]), "may_change": rights.may(at.get(t["id"])), "properties": [
                     {**p, "visible_to": limits.get(t["id"], {}).get(p["name"], "viewer"),
                      "labels": labelled.get((t["id"], p["name"]), [])} for p in view.described(t["id"], t["properties"])],
@@ -1620,8 +1621,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 "detailed_links": detailed,
                 "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
                                 "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],
-                "mappings": [view.mapping(m) for m in maps], "versions": [{**v, "change": P.FM.history(v["change"] or {}, types, view)} for v in versions
-                                                                                    if P.M.told(v["change"] or {}, metrics, view, sees_all)]}
+                "mappings": [view.mapping(m) for m in maps], "versions": [{**v, "change": P.FM.history(v["change"], types, view)} for v in versions
+                                                                                    if P.M.told(v["change"], metrics, view, sees_all)]}
 
     @router.put("/workspaces/{ws}/ontology/types")
     def add_type(ws: str, body: P.MD.NewType, folder_id: str | None = Query(None, max_length=40), user: dict = Depends(current_user), draft: P.Draft = None) -> dict:

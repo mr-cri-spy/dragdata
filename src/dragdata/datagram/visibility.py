@@ -45,7 +45,7 @@ class View:
         self.boards = frozenset(boards)  # dashboards in a folder that a label closes. Their values are hidden by the rest, so this alone hides no page
         self.measures = frozenset(measures)  # the names of the metrics and rules in such a folder, likewise
         self.actions = frozenset(actions)  # the names and the ids of the actions there, likewise
-        self.folders = frozenset(folders)  # those folders, for an action that is asked for and not there yet
+        self.folders = frozenset(folders)  # those folders, for what is asked for and not there yet
         self.shared = shared or {}  # interface id -> object type id -> shared name -> the type's own
 
     def __bool__(self) -> bool:
@@ -200,14 +200,16 @@ class View:
             touched |= names
         return not touched & gone
 
-    def keeps_action(self, step: dict) -> bool:
-        """Whether a change to a definition is about an action that a label hides, or asks for one in a folder that it closes."""
-        asks = step["op"] in ("save_action", "retire_action")
-        return bool(self.actions & {step["at"], step["body"].get("name") if asks else None, step["body"].get("action")}) or asks and step["at"] in self.folders
+    def keeps(self, step: dict) -> bool:
+        """Whether a change to a definition is about an action, a metric or a rule that a label hides, or asks for something in a folder that it closes."""
+        op, at, body = step["op"], step["at"], step["body"]
+        return bool(self.actions & {at, body.get("name") if op in ("save_action", "retire_action") else None, body.get("action")}
+                    or self.measures & {at, body.get("name") if op in ("save_measure", "delete_measure") else None, body.get("rule")}
+                    or op in ("save_action", "save_measure", "save_type") and at in self.folders)
 
     def allows_task(self, conn: Connection, task: Any) -> bool:
         p = task["payload"] or {}
-        if p.get("action") in self.actions or task.get("kind") == "definition" and "op" in p and self.keeps_action(p):
+        if p.get("action") in self.actions or task.get("kind") == "definition" and "op" in p and self.keeps(p):
             return False
         if not self:
             return True

@@ -289,15 +289,18 @@ def closed_boards(conn: Connection, ws: str, user_id: str | None, role: str = "v
 
 
 def closed_measures(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str]:
-    """The names of the metrics and rules that someone does not see, for the same reason."""
-    ids, m = _closed_in(conn, ws, user_id, role, T.folder_measures), T.measures.c
-    return set(conn.execute(sa.select(m.name).where(m.workspace_id == ws, m.id.in_(ids))).scalars()) if ids else set()
+    """The names of the metrics and rules that someone does not see, for the same reason, and the ids of what asks for actions by itself with one."""
+    ids, m, u = _closed_in(conn, ws, user_id, role, T.folder_measures), T.measures.c, T.automations.c
+    return {x for q in (sa.select(m.name).where(m.workspace_id == ws, m.id.in_(ids)), sa.select(u.id).where(u.workspace_id == ws, u.measure_id.in_(ids)))
+            for x in conn.execute(q).scalars()} if ids else set()
 
 
 def closed_actions(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str]:
-    """The names and the ids of the actions that someone does not see, for the same reason. Also of retired ones, which have a history."""
-    ids, a = _closed_in(conn, ws, user_id, role, T.folder_actions), T.action_types.c
-    return ids | set(conn.execute(sa.select(a.name).where(a.workspace_id == ws, a.id.in_(ids))).scalars()) if ids else set()
+    """The names and the ids of the actions that someone does not see, for the same reason. Also of retired ones, which have a history,
+    and the ids of what asks for one by itself."""
+    ids, a, u = _closed_in(conn, ws, user_id, role, T.folder_actions), T.action_types.c, T.automations.c
+    return ids | {x for q in (sa.select(a.name).where(a.workspace_id == ws, a.id.in_(ids)), sa.select(u.id).where(u.workspace_id == ws, u.action_type_id.in_(ids)))
+                  for x in conn.execute(q).scalars()} if ids else set()
 
 
 def closed_folders(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str]:
