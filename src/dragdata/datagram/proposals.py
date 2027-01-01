@@ -646,7 +646,10 @@ def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str =
             if at and op in ("save_measure", "save_type", "save_action") or folders.decides(conn, ws):
                 folders.in_turn(conn, ws)  # or it is moved to another folder between this look and the change
             if role == "owner" or op not in _ASKED_FOR and not reviewed(conn, ws):
-                done = _make(conn, ws, op, at, body, _by(conn, ws, user, role))
+                by = _by(conn, ws, user, role)
+                done = _make(conn, ws, op, at, body, by)
+                if "updated" in done:
+                    done["updated"] = unnamed(conn, ws, by.view, done["updated"])
                 return {"ok": True, **({"updated": done["updated"]} if done.pop("renamed", False) else done)}
         with taken_back(engine) as conn:  # so that what can never be made is refused while the editor can still correct it
             in_the_open(conn, ws, op, at, body, View.load(conn, ws, role, user["id"]))
@@ -697,8 +700,18 @@ def unfamiliar(conn: Connection, ws: str, task: Any) -> frozenset[tuple[str, str
 
 
 def _private(op: str) -> str:
-    """What a change of ``_FOR_OWNERS`` is about, for those who are told no more."""
-    return "a combined table" if op == TD.SAVE else f"an {OPS[op].what}"
+    """What a change is about, for those who are told no more."""
+    return "a combined table" if op == TD.SAVE else "a metric or rule" if op in ("save_measure", "delete_measure") else f"an {OPS[op].what}"
+
+
+def unnamed(conn: Connection, ws: str, view: View, titles: list[str]) -> list[str]:
+    """What a change has also updated, without what a label on a folder hides from this reader."""
+    if not (view.boards or view.measures or view.actions):
+        return titles
+    d, m, a = T.dashboards.c, T.measures.c, T.action_types.c
+    gone = {x for q in (sa.select(d.name).where(d.workspace_id == ws, d.id.in_(view.boards)), sa.select(m.title).where(m.workspace_id == ws, m.name.in_(view.measures)),
+                        sa.select(a.title).where(a.workspace_id == ws, a.id.in_(view.actions))) for x in conn.execute(q).scalars()}
+    return [x for x in titles if x not in gone]
 
 
 def told(step: dict, role: str, view: View | None = None, new: Collection[tuple[str, str]] = ()) -> dict:
@@ -707,8 +720,8 @@ def told(step: dict, role: str, view: View | None = None, new: Collection[tuple[
     ``new`` properties, see ``unfamiliar``."""
     if step["op"] == "format_property" and view and (view.hides(step["at"], step["body"]["property"]) or (step["at"], step["body"]["property"]) in new):
         what = "how a property is shown"
-    elif view is not None and view.keeps_action(step):
-        what = f"an {OPS[step['op']].what}"  # not for an owner either, from whom a label keeps this action
+    elif view is not None and view.keeps(step):
+        what = _private(step["op"])  # not for an owner either, from whom a label keeps it
     elif role == "owner" or step["op"] not in _FOR_OWNERS:
         return step
     else:
@@ -731,7 +744,7 @@ def told_all(conn: Connection, ws: str, task: dict, role: str, view: View, reade
 
 def knows_all(task: Any, view: View) -> None:
     """Refuse to make changes that this person is not told of. A label can have come after they were asked for."""
-    if any(view.keeps_action(s) for s in steps(task)):
+    if any(view.keeps(s) for s in steps(task)):
         raise ActionError("A security label keeps one of these changes from you. Somebody who holds the label has to decide", 403)
 
 
@@ -863,7 +876,7 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
             raise HTTPException(404, "Review task not found")
         if task["status"] not in ("open", "draft"):
             raise HTTPException(409, "This task is already resolved")
-        if not (sees := View.load(conn, ws, role, user["id"])).allows_task(conn, task) and task["payload"].get("op") in _ASKED_FOR and sees.folders:
+        if not (sees := View.load(conn, ws, role, user["id"])).allows_task(conn, task) and "op" in task["payload"] and sees.keeps(task["payload"]):
             raise HTTPException(404, "Review task not found")
         if role != "owner" and task["payload"].get("op") in _ASKED_FOR and task["payload"]["by"] != user["id"]:
             raise HTTPException(403, "An owner decides about this change")
@@ -891,7 +904,7 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         for x, did in zip(steps(task), done, strict=True):
             if did.get("objects"):
                 notes.append(f"{did['objects']:,} {'object has' if did['objects'] == 1 else 'objects have'} this property.")
-            if also := [n for n in did.get("updated") or [] if n not in _unsaid(task, role)]:
+            if also := [n for n in unnamed(conn, ws, view, did.get("updated") or []) if n not in _unsaid(task, role)]:
                 notes.append(f"Also updated: {', '.join(also)}.")
             if x["op"] == "limit_link" and (n := link_limits.summary(conn, ws).get(x["at"], {}).get("over_limit")):
                 notes.append(f"{n:,} {'record already has' if n == 1 else 'records already have'} more links than that.")

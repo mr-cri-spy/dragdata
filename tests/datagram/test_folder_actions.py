@@ -300,3 +300,38 @@ def test_the_audit_log_and_other_lists_do_not_name_what_is_kept(a):
     seen = a.get("automations", second)["items"][0]
     assert "Zebra" not in str(seen) and seen["result"] == {"asked": 0}
     assert "Zebra says no" in str(a.get("automations")) and "of" not in str([list(x) for x in a.get(use)["used_by"]])
+
+
+def test_a_rename_does_not_name_what_a_label_hides(a):
+    top = _folder(a, "Board")
+    a.action("zebra_plan", top, title="Zebra plan")
+    a.action("open", title="Open one")
+    rule = {"kind": "rule", "name": "zebra_rule", "title": "Zebra rule", "object_type_id": a.kind["Customer"], "conditions": [{"property": "zone", "op": "is_set"}], "aggregate": "count"}
+    a.call("PUT", "measures", rule)
+    a.call("POST", "folders/measures", {"name": "zebra_rule", "folder_id": top})
+    a.run("open")  # makes the property
+    a.label((), folders=[top], people=[a.me])
+    got = a.call("POST", f"ontology/types/{a.kind['Customer']}/rename-property", {"property": "zone", "to": "area"}, client=a.editor)
+    assert got["updated"] == ["Open one"]
+    assert "Zebra" not in str(a.get("ontology", a.editor)) and "Zebra plan" in str(a.get("ontology")["versions"])
+
+
+def test_a_metric_and_an_automatic_request_that_wait_follow_a_later_label(a):
+    top = _folder(a, "Board")
+    second = a.member("second@example.com", "owner")
+    a.action("zebra_plan", top, title="Zebra plan")
+    rule = {"kind": "rule", "name": "zebra_rule", "title": "Zebra rule", "object_type_id": a.kind["Customer"], "conditions": [{"property": "city", "op": "is_set"}], "aggregate": "count"}
+    a.call("PUT", "measures", {**rule, "name": "limits", "title": "Limits"})
+    aid = a.call("POST", "automations", {"rule": "limits", "action": "zebra_plan", "parameters": {"note": "x"}})["id"]
+    a.c.patch(f"/api/dg/workspaces/{a.ws}", json={"settings": {"review_definitions": True}}, headers=H)
+    asked = a.call("PUT", f"measures?folder_id={top}", rule, client=a.editor)
+    rid = a.call("POST", "drafts", {"name": "pause"}, client=second)["id"]
+    r = second.patch(f"/api/dg/workspaces/{a.ws}/automations/{aid}", json={"active": False}, headers={**H, "X-DataGram-Draft": rid})
+    assert r.status_code == 200, r.text
+    assert "Zebra rule" in str(a.get("reviews", second)) and "Zebra plan" in str(a.get(f"drafts/{rid}", second))
+    a.label((), folders=[top], people=[a.me, a.person("editor@example.com")], keepers=[a.me])
+    assert "Zebra" not in str(a.get("reviews", second)) and "Zebra" not in str(a.get(f"drafts/{rid}", second))
+    a.call("GET", f"reviews/{asked['review_id']}/effect", status=404, client=second)
+    a.decide(asked, status=403, client=second)
+    a.call("POST", f"drafts/{rid}/finish", status=403, client=second)
+    a.decide(asked)
