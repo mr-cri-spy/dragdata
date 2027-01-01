@@ -11,6 +11,7 @@ Integrations, "Scheduled pulls". It uses no paid service.
 | A storage bucket | The [newest file that fits a path](#the-newest-file-of-a-bucket), in Amazon S3, Cloudflare R2, Backblaze B2, MinIO or another store with the same protocol |
 | A web API | The rows that another system answers with as JSON, [page by page](#rows-from-a-web-api) |
 | Google Sheet | One tab, through its share link. The sheet must be open to anyone with the link |
+| Tally | Sales, orders, receipts or ledgers of a company that is [open in TallyPrime](#tally-on-the-same-computer), on the same computer only |
 | Another system | The rows that it [sends itself](#rows-that-another-system-sends), loaded within seconds or a minute |
 
 ## How a pull works
@@ -93,6 +94,34 @@ real shop or CRM was tried.
 Where no column is an ID, a column of names such as `csv-import` tells the rows apart, if there are at least 20, all different, and none
 holds a space. It goes on doing so when a later pull has fewer rows. A column that is hidden from some people is never used. Without one, the file says that a row which changes becomes a new record. If a column does identify the rows, choose it as the
 identity key of the type on the [Ontology page](DATAGRAM_MODELLING.md#choosing-the-key-later).
+
+## Tally on the same computer
+
+Only in the [program for a Windows office computer](DATAGRAM_ON_WINDOWS.md), or where `DATAGRAM_TALLY=true` is set on a computer that
+runs Tally too. A DataGram on a server refuses it, and so does one in Docker, which cannot reach the Tally outside its container.
+
+1. In TallyPrime, open the company. Under F1 (Help), *Settings*, *Advanced Configuration*, let it act as a *Server* or *Both*. The port is
+   usually 9000. Tally's own pages [describe it](https://help.tallysolutions.com/xml-integration/).
+2. In DataGram, add a source, choose *Tally on this computer* and press *Check*. It lists the companies that are open.
+3. Choose the company, what to read and the first day, and check again to see some rows of the newest month that has any.
+
+| What | One row is |
+|---|---|
+| Sales invoices | A sales voucher with its customer, amount, dates and references |
+| Sales orders | A sales order, in the same way |
+| Money received | A part of a receipt: one for each invoice that it pays, and one for what is left over |
+| Ledgers | A ledger with its group, GSTIN, PAN, email, mobile and closing balance, and whether that is debit or credit |
+
+- **It only reads.** DataGram sends requests to export, which are written in its code, and always to this computer. Nothing in Tally changes.
+- **Kinds that the company named itself**, such as "GST Invoice" made from Sales, count as what they are made from.
+- Cancelled and optional vouchers are left out. A pull says how many others had no number or amount that could be read. Credit notes are not
+  read, so an invoice shows its amount before them. A balance in another currency stays empty, and is not zero.
+- Vouchers are asked for month by month, from the same first day each time, so that changes in old months come along. If Tally answers
+  about other days than it was asked for, or the company is not open, the pull fails and the earlier data stays in use.
+- Tally can be closed when a pull is due. The pull then fails, and the next one tries again. Other sources stop after 5 failures in a row, this one does not.
+
+It follows what Tally's makers document and was tried with a stand-in that answers in those shapes, **not yet with a real TallyPrime**.
+Compare the first pull with Tally's own sales register before you rely on it.
 
 ## Rows that another system sends
 

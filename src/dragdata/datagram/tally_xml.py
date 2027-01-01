@@ -206,7 +206,8 @@ def _voucher_rows(
 
         # Only receipt vouchers are cash inflows. Payment vouchers are disbursements
         # and must not be mistaken for customer collections.
-        if "receipt" in kind_fold:
+        # A receipt note says that goods came in, and not money.
+        if "receipt" in kind_fold and "receipt note" not in kind_fold:
             if amount <= 0:
                 skipped_unmapped += 1
                 continue

@@ -72,7 +72,7 @@ def prepare(at: Path) -> None:
     make_keys(at, (APP,))
     os.environ.update({
         **{k: v for k, v in ROOM.items() if not os.environ.get(k)}, **json.loads((at / APP).read_text(encoding="utf-8")),
-        "DATAGRAM_ENABLED": "true", "DATAGRAM_STORAGE": "local", "DATAGRAM_LOCAL_STORAGE_DIR": str(at / FILES),
+        "DATAGRAM_ENABLED": "true", "DATAGRAM_TALLY": "true", "DATAGRAM_STORAGE": "local", "DATAGRAM_LOCAL_STORAGE_DIR": str(at / FILES),
         "DATABASE_URL": f"sqlite:///{(at / DATABASE).as_posix()}", "DATAGRAM_COOKIE_SECURE": "false"})  # what is sent stays on this computer
 
 

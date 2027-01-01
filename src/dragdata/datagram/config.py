@@ -56,6 +56,7 @@ class Settings:
     secrets_key: str = field(repr=False, default="")
     metrics_token: str = field(repr=False, default="")
     ai_base_url: str = ""
+    tally: bool = False  # may ask Tally on this same computer. Only on an office computer, see tally.py
     public_url: str = ""
     # Signing in with a company account. See directory.py.
     oidc_issuer: str = ""
@@ -176,6 +177,7 @@ def load_settings() -> Settings:
         secrets_key=os.environ.get("DATAGRAM_SECRETS_KEY", "").strip(),
         metrics_token=os.environ.get("DATAGRAM_METRICS_TOKEN", "").strip(),
         ai_base_url=os.environ.get("DATAGRAM_AI_BASE_URL", "").strip(),
+        tally=_bool("DATAGRAM_TALLY"),
         public_url=address,
         **_directory(address),
         **_mail(address),

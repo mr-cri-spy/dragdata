@@ -23,6 +23,11 @@ To build it yourself, on Windows with Python 3.11 and Node 22: `npm ci` and `npm
 
 Leave the window open while you use DataGram, and close it to stop. To go on another day, open `DataGram.exe` again.
 
+## Read Tally directly
+
+If TallyPrime runs on the same computer, DataGram can read its sales, orders, receipts and ledgers every hour or day, without an export:
+see [Tally on the same computer](DATAGRAM_SOURCES.md#tally-on-the-same-computer). Not yet tried with a real TallyPrime.
+
 ## Where the data is
 
 In `%LOCALAPPDATA%\DataGram` of the person who is signed in to Windows: the database, the files and the keys. Another ordinary account

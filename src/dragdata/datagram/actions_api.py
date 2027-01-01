@@ -936,7 +936,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def sources(ws: str, user: dict = Depends(current_user)) -> dict:
         with rt.engine.connect() as conn:
             require_role(conn, ws, user, "owner")
-            return {"items": S.overview(conn, ws)}
+            return {"items": S.overview(conn, ws), "tally": rt.settings.tally}
 
     @router.post("/workspaces/{ws}/sources/look")
     def look(ws: str, body: LookBody, user: dict = Depends(current_user)) -> dict:

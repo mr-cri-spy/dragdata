@@ -50,6 +50,7 @@ def test_it_keeps_everything_in_one_folder_and_the_keys_stay(at):
     filled(at)
     s = load_settings()
     assert s.enabled and not s.cookie_secure and s.local_storage_dir == at / "files" and s.database_url.endswith("/home/datagram.db")
+    assert s.tally  # it may be on the same computer
     assert s.secrets_key and s.session_secret == json.loads((at / "app.json").read_text())["DATAGRAM_SESSION_SECRET"]
     assert not (at / "database_password").exists()
     before = (at / "app.json").read_text()
