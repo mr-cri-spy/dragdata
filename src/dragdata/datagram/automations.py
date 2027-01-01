@@ -72,7 +72,7 @@ def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, param
     if action is None:
         raise AX.ActionError("The action was retired", 404)
     d = M.MeasureDefinition.model_validate(rule.definition)
-    view = View.load(conn, ws)
+    view = View.load(conn, ws).with_every_action()
     try:
         about = M._check_references(conn, ws, d, view)
     except AX.ActionError as exc:
@@ -131,26 +131,27 @@ def _reads(conn: Connection, ws: str, d: M.MeasureDefinition, about: Target) -> 
     return sorted([tid, p] for tid, p in pairs if p)
 
 
-def preview(conn: Connection, ws: str, rule: str, action: str, parameters: dict) -> dict:
+def preview(conn: Connection, ws: str, rule: str, action: str, parameters: dict, closed: Container[str] = ()) -> dict:
     """How many objects match today. Raises ``ActionError`` when the pair cannot work."""
-    mid, aid = _ids(conn, ws, rule, action)
+    mid, aid = _ids(conn, ws, rule, action, closed)
     d, _, _, types, about = _load(conn, ws, mid, aid, parameters)
     n = len(_matching(conn, ws, d, about, types))
     return {"matching": n, "first": min(n, MAX_WAITING)}
 
 
-def _ids(conn: Connection, ws: str, rule: str, action: str) -> tuple[str, str]:
+def _ids(conn: Connection, ws: str, rule: str, action: str, closed: Container[str]) -> tuple[str, str]:
     mid = conn.execute(sa.select(T.measures.c.id).where(T.measures.c.workspace_id == ws, T.measures.c.name == rule,
                                                         T.measures.c.kind == "rule")).scalar()
     aid = conn.execute(sa.select(T.action_types.c.id).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == action, T.action_types.c.status == "active")).scalar()
-    if mid is None or aid is None:
+    if mid is None or aid is None or aid in closed:
         raise AX.ActionError("Rule not found" if mid is None else "Action not found", 404)
     return mid, aid
 
 
-def create(conn: Connection, ws: str, rule: str, action: str, parameters: dict, user: dict) -> str:
-    mid, aid = _ids(conn, ws, rule, action)
+def create(conn: Connection, ws: str, rule: str, action: str, parameters: dict, user: dict, closed: Container[str] = ()) -> str:
+    """``closed`` are the actions that a label keeps from this owner."""
+    mid, aid = _ids(conn, ws, rule, action, closed)
     _, _, clean, _, _ = _load(conn, ws, mid, aid, parameters)
     have = conn.execute(sa.select(A.c.measure_id, A.c.action_type_id).where(A.c.workspace_id == ws)).all()
     if (mid, aid) in {tuple(h) for h in have}:
@@ -189,18 +190,19 @@ def wake(conn: Connection, ws: str, automation_id: str | None = None) -> int:
     return conn.execute(q.values(next_check_at=T.now())).rowcount
 
 
-def overview(conn: Connection, ws: str, kept: Container[str] = ()) -> list[dict]:
-    """``kept`` are the names of the rules that a label keeps from the reader."""
+def overview(conn: Connection, ws: str, kept: Container[str] = (), closed: Container[str] = ()) -> list[dict]:
+    """``kept`` are the names of the rules that a label keeps from the reader, and ``closed`` those of the actions."""
     waiting = dict(conn.execute(sa.select(H.c.automation_id, sa.func.count()).select_from(
         H.join(T.action_runs, T.action_runs.c.id == H.c.run_id)).where(
         T.action_runs.c.workspace_id == ws, T.action_runs.c.status == "waiting").group_by(H.c.automation_id)).all())
     rows = conn.execute(sa.select(
-        A, T.measures.c.title.label("rule"), T.measures.c.name.label("named"), T.action_types.c.title.label("action")).select_from(
+        A, T.measures.c.title.label("rule"), T.measures.c.name.label("named"), T.action_types.c.title.label("action"), T.action_types.c.name.label("does")).select_from(
         A.outerjoin(T.measures, T.measures.c.id == A.c.measure_id)
         .outerjoin(T.action_types, T.action_types.c.id == A.c.action_type_id)).where(
         A.c.workspace_id == ws).order_by(A.c.created_at)).mappings()
     return [{**{k: r[k] for k in ("id", "rule", "action", "parameters", "active", "checked_at", "result")},
-             **({"rule": "A rule that a security label keeps from you"} if r["named"] in kept else {}), "waiting": waiting.get(r["id"], 0)} for r in rows]
+             **({"rule": "A rule that a security label keeps from you"} if r["named"] in kept else {}),
+             **({"action": "An action that a security label keeps from you", "parameters": {}} if r["does"] in closed else {}), "waiting": waiting.get(r["id"], 0)} for r in rows]
 
 
 # --------------------------------------------------------------------------- checking
@@ -267,7 +269,7 @@ def _check(engine: Engine, a, lease: _Lease) -> dict:
     with T.one_moment(engine) as conn:
         d, action, _, types, about = _load(conn, ws, a["measure_id"], a["action_type_id"], None)
         found = _matching(conn, ws, d, about, types)
-        view = View.load(conn, ws)
+        view = View.load(conn, ws).with_every_action()
         origin = {"rule_id": a["measure_id"], "reads": _reads(conn, ws, d, about)}
     with engine.begin() as conn:
         seen = {r.object_id: r for r in conn.execute(sa.select(H).where(H.c.automation_id == a["id"]))}

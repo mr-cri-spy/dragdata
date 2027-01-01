@@ -7,12 +7,13 @@ A label on a folder covers the files in it and in the folders inside it. So putt
 show or close values, and where a label comes or goes only those may do it who can change that label. There is one exception:
 anybody who may upload can add a file with a new name to a folder that has a label, because that shows nothing.
 
-A dashboard, a kind of record, and a metric or rule lie in a folder by their id. A label then covers the kind with all its records, and hides
-the dashboard or metric altogether.
+A dashboard, a kind of record, a metric or rule, and an action lie in a folder by their id. A label then covers the kind with all its records,
+and hides the dashboard, metric or action altogether.
 
 A folder can have a **team**, which owners choose. Its people may change all of these and upload the files in the folder and in those
 inside it, also when they can only read the rest of the workspace. With ``only_team`` nobody else but an owner may. A team gives no
-right to see anything: labels, hidden properties and limits are decided elsewhere, as for everybody.
+right to see anything: labels, hidden properties and limits are decided elsewhere, as for everybody. An action says what other people
+may do to the records, so there the team only asks, and an owner decides. See ``proposals``.
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from . import db as T
 
 F, IN, ON = T.folders.c, T.folder_names.c, T.label_folders.c
 WHO, CLOSED = T.folder_people.c, T.folders_closed.c
-BY_ID = (T.folder_boards, T.folder_types, T.folder_measures)  # what lies in a folder by its id, which is the first column of each
+BY_ID = (T.folder_boards, T.folder_types, T.folder_measures, T.folder_actions)  # what lies in a folder by its id, which is the first column of each
 NOT_YOURS = "Only the team of that folder and the owners can change what is in it"
 MOST, DEEPEST = 500, 8
 
@@ -100,6 +101,10 @@ class Rights:
             return True
         path = set(_path(self.parents, fid))
         return bool(path & self.team) or self.role == "editor" and not path & self.closed
+
+    def in_team(self, fid: str | None) -> bool:
+        """Whether they are in the team of this folder, or of one around it."""
+        return bool(set(_path(self.parents, fid)) & self.team)
 
 
 def may(conn: Connection, ws: str, fid: str | None, by: str, role: str) -> bool:
@@ -350,5 +355,5 @@ def listed(conn: Connection, ws: str, by: str, role: str) -> list[dict]:
         for fid, uid in conn.execute(sa.select(WHO.folder_id, WHO.user_id).join(T.folders, F.id == WHO.folder_id).where(F.workspace_id == ws).order_by(WHO.user_id)):
             team[fid].append(uid)
     return [{"id": r.id, "name": r.name, "parent_id": r.parent_id, "labels": on[r.id], "files": many[r.id], "may_change": rights.may(r.id),
-             "only_team": r.id in rights.closed, **({"people": team[r.id]} if role == "owner" else {})} for r in conn.execute(
+             "in_team": rights.in_team(r.id), "only_team": r.id in rights.closed, **({"people": team[r.id]} if role == "owner" else {})} for r in conn.execute(
         sa.select(F.id, F.name, F.parent_id).where(F.workspace_id == ws).order_by(F.name))]

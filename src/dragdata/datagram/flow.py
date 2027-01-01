@@ -122,7 +122,7 @@ def flow(conn: Connection, ws: str, role: str, view: View = EVERYTHING) -> dict:
         g.node(mid, md.kind, md.title, link=f"measure:{md.name}")
     a = T.action_types.c
     actions = {x.name: x.id for x in conn.execute(sa.select(a.id, a.name, a.title).where(a.workspace_id == ws, a.status == "active"))
-               if g.node(x.id, "action", x.title, link="actions")}
+               if x.name not in view.actions and g.node(x.id, "action", x.title, link="actions")}
     for mid, md in saved.values():
         for _, part in md.uses():
             if part in saved:

@@ -37,13 +37,14 @@ class View:
 
     def __init__(self, hidden: dict[str, set[str]] | None = None, columns: dict[str, set[str]] | None = None,
                  shared: dict[str, dict[str, dict[str, str]]] | None = None, files: Iterable[str] = (), tables: Iterable[str] = (),
-                 closed: Iterable[str] = (), boards: Iterable[str] = (), measures: Iterable[str] = ()):
+                 closed: Iterable[str] = (), boards: Iterable[str] = (), measures: Iterable[str] = (), actions: Iterable[str] = ()):
         self.hidden = hidden or {}  # object type id -> property names
         self.columns = columns or {}  # dataset id -> source columns that feed them
         self.files, self.tables = frozenset(files), frozenset(tables)  # files that a label closes as a whole, and their datasets
         self.closed = frozenset(closed)  # types that a label closes with their names. ``Rows`` leaves out their records
         self.boards = frozenset(boards)  # dashboards in a folder that a label closes. Their values are hidden by the rest, so this alone hides no page
         self.measures = frozenset(measures)  # the names of the metrics and rules in such a folder, likewise
+        self.actions = frozenset(actions)  # the names and the ids of the actions there, likewise
         self.shared = shared or {}  # interface id -> object type id -> shared name -> the type's own
 
     def __bool__(self) -> bool:
@@ -82,7 +83,12 @@ class View:
         if hidden or files:
             from .interfaces import list_interfaces  # it builds on this module
             shared = {i["id"]: {t["object_type_id"]: t["properties"] for t in i["implementations"]} for i in list_interfaces(conn, ws)}
-        return cls(dict(hidden), dict(columns), shared, files, tables, closed, labels.closed_boards(conn, ws, user_id, role), labels.closed_measures(conn, ws, user_id, role))
+        return cls(dict(hidden), dict(columns), shared, files, tables, closed, labels.closed_boards(conn, ws, user_id, role), labels.closed_measures(conn, ws, user_id, role),
+                   labels.closed_actions(conn, ws, user_id, role))
+
+    def with_every_action(self) -> View:
+        """For what an owner has set up to run by itself. Who hears of it is decided by what each of them may see."""
+        return View(self.hidden, self.columns, self.shared, self.files, self.tables, self.closed, self.boards, self.measures)
 
     # ------------------------------------------------------------------ objects
     def hides(self, type_id: str | None, prop: str | None) -> bool:
@@ -98,7 +104,12 @@ class View:
 
     def described(self, type_id: str | None, properties: list[dict]) -> list[dict]:
         """How properties are defined. A colour can name a value, so what is hidden comes without how it is shown."""
-        return [{k: v for k, v in p.items() if k != "format"} if self.hides(type_id, p["name"]) else p for p in properties]
+        return [{k: v for k, v in p.items() if k != "format"} if self.hides(type_id, p["name"]) else p for p in self.sourced(properties)]
+
+    def sourced(self, properties: list[dict]) -> list[dict]:
+        """Properties as they are kept. One that an action has added says which, so that is left out of it for a hidden action."""
+        made = {f"action {a}" for a in self.actions}
+        return [{**p, "sources": [s for s in p["sources"] if s not in made]} if made & {*(p.get("sources") or [])} else p for p in properties]
 
     def props(self, type_id: str, values: dict | None) -> dict:
         gone = self.hidden.get(type_id)
@@ -146,6 +157,8 @@ class View:
         """``run`` is an action run, or the payload of a review task about one object.
 
         ``about`` is the interface the definition is written for, if any. It says what the type calls each property."""
+        if self.actions & {run.get("action_name"), run.get("action"), (definition or {}).get("name")}:
+            return False
         # What the run read when it was made. A rule's request also says that the rule's conditions held.
         seen = [*(run.get("reads") or []), *(p for e in run.get("effects") or [] for p in e.get("reads") or [])]
         if any(self.hides(tid, prop) for tid, prop in seen):
@@ -187,9 +200,11 @@ class View:
         return not touched & gone
 
     def allows_task(self, conn: Connection, task: Any) -> bool:
+        p = task["payload"] or {}
+        if p.get("action") in self.actions or p.get("op") in ("save_action", "retire_action") and self.actions & {p["at"], p["body"]["name"]}:
+            return False
         if not self:
             return True
-        p = task["payload"] or {}
         if task.get("kind") == "definition":  # open to every member, but how a value is coloured can name the value
             return not any(s["op"] == "format_property" and self.hides(s["at"], s["body"]["property"]) for s in p.get("steps") or [p])
         o = T.objects.c
@@ -209,12 +224,12 @@ class View:
 
     def allows_effects(self, conn: Connection, run: dict) -> bool:
         return self.allows_task(conn, {"workspace_id": None, "payload": {
-            "object_id": run["object_id"], "effects": run["effects"], "parameters": run["parameters"],
+            "action": run["action_name"], "object_id": run["object_id"], "effects": run["effects"], "parameters": run["parameters"],
             "reads": reads(conn, run)}})
 
     def tasks(self, conn: Connection, rows: Any) -> list[dict]:
         """Review tasks this reader may see, each without what is hidden from them."""
-        if not self:
+        if not self and not self.actions:
             return [dict(r) for r in rows]
         out = []
         for r in rows:
@@ -230,7 +245,7 @@ class View:
     def page(self, conn: Connection, ws: str, q: sa.Select, skip: int, size: int) -> tuple[list[dict], bool]:
         """So many of the review tasks of ``q`` that this reader may see, after the first ``skip`` of those, and whether there are more.
         The others are left out before anything is counted: where a page ends would tell how certain a hidden pair is."""
-        if not self:
+        if not self and not self.actions:
             rows = conn.execute(q.offset(skip).limit(size + 1)).mappings().all()
             return [dict(r) for r in rows[:size]], len(rows) > size
         q = q.where(*self._judged(conn, ws))  # there can be a hundred thousand of these, so the database leaves them out
@@ -375,7 +390,7 @@ CLEARED = {
                                  "/events/stream", "/merges", "/graph", "/graph/neighbors/{oid}", "/graph/path",
                                  "/graph/stats", "/actions", "/ontology", "/functions",
                                  "/ontology/interfaces/suggestion", "/ontology/types/{tid}/usage", "/ontology/links/{lid}/over")),
-    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/work/choose", "/batches", "/uploads", "/folders/files", "/folders/dashboards", "/folders/types", "/folders/measures", "/files/{fid}/finalize", "/files/{fid}/cancel",
+    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/work/choose", "/batches", "/uploads", "/folders/files", "/folders/dashboards", "/folders/types", "/folders/measures", "/folders/actions", "/files/{fid}/finalize", "/files/{fid}/cancel",
                                   "/files/{fid}/retry", "/files/{fid}/reprocess", "/links", "/links/{lid}/remove", "/objects/{oid}/delete", "/objects/{oid}/merge",
                                   "/merges/{mid}/undo", "/notices/read", "/domain-packs/{pack}/import")),
     ("DELETE", _WS + "/measures/{name}"),

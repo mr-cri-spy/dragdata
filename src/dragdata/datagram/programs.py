@@ -415,11 +415,12 @@ def takes_files(conn: Connection, g: dict, name: str) -> None:
     if "propose" not in g["scopes"]:
         raise ActionError(ONLY_READS, 403)
     _allow(g["only"], "actions", name)
+    view, rows = _eyes(conn, g)
     if "user" in g:
-        _may_act(g, _eyes(conn, g)[1])
+        _may_act(g, rows)
     a = T.action_types.c
     d = conn.execute(sa.select(a.definition).where(a.workspace_id == g["workspace_id"], a.name == name, a.status == "active")).scalar()
-    if d is None:
+    if d is None or name in view.actions:
         raise ActionError(f"There is no action named {name!r}", 404)
     if not any(p.type == "file" for p in AX.ActionDefinition.model_validate(d).parameters):
         raise ActionError(f"The action {name!r} takes no file", 422)

@@ -141,7 +141,7 @@ function Definition({ r, ws, role, me, onDone }: { r: Review; ws: string; role: 
       {effect && <EffectView effect={effect} after="After approval" />}
       {open && role !== "viewer" && (
         <div className="row wrap">
-          <button className="btn" disabled={busy} onClick={() => void run(() => get<Effect>(`/workspaces/${ws}/reviews/${r.id}/effect`)).then((x) => { if (x) setEffect(x); })}>See what would change</button>
+          {(owner || p.steps || p.rows.length > 0) && <button className="btn" disabled={busy} onClick={() => void run(() => get<Effect>(`/workspaces/${ws}/reviews/${r.id}/effect`)).then((x) => { if (x) setEffect(x); })}>See what would change</button>}
           {p.steps && <button className="btn" onClick={() => { setDraft(ws, r.id); location.assign("ontology"); }}>Look around in it</button>}
           {owner && <button className="btn primary" disabled={busy} onClick={() => decide("approve", "Approved and changed")}><Check size={14} /> Approve and change</button>}
           {(owner || p.by === me) && <button className="btn" disabled={busy} onClick={() => decide("reject", owner ? "Rejected" : "Taken back")}><X size={14} /> {owner ? "Reject" : "Take back"}</button>}

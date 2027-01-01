@@ -358,7 +358,7 @@ class DataGramMCP:
                 files = SX.okf_bundle(conn, self.ws)
                 keep = {p: t for p, t in files.items() if p == "index.md" or p.startswith("object-types/")}
                 return {"format": "okf", "okf_version": SX.OKF_VERSION, "files": keep}
-            return {"format": "turtle", "turtle": SX.ontology_turtle(conn, self.ws)}
+            return {"format": "turtle", "turtle": SX.ontology_turtle(conn, self.ws, view=View.load(conn, self.ws))}
 
     def propose(self, a: dict) -> dict:
         payload = {k: a.get(k) for k in ("change", "rationale", "object_id", "property", "value", "related_object_id",

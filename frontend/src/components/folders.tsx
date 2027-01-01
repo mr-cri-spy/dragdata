@@ -3,7 +3,7 @@ import { Folder as Icon, FolderPlus, Lock, Users } from "lucide-react";
 import { del, post, put, type FileRow } from "../api";
 import { Async, Badge, Field, Modal, useAction, useApi } from "./ui";
 
-export interface Folder { id: string; name: string; parent_id: string | null; labels: string[]; files: number; may_change: boolean; only_team: boolean; people?: string[] }
+export interface Folder { id: string; name: string; parent_id: string | null; labels: string[]; files: number; may_change: boolean; in_team: boolean; only_team: boolean; people?: string[] }
 type Placed = Folder & { path: string; covered: string[]; all: number };
 
 /** The folders in the order of a tree, each with its whole path and the number of files in it and in those inside it. */
@@ -54,7 +54,7 @@ export function FolderBar({ ws, folders, chosen, onChoose, canEdit, owner, onCha
         </div>}
       </div>
       <div className="panel-body stack tight">
-        {folders.items.length === 0 ? <p className="small muted">Put files, dashboards, object types and metrics that belong together in a folder. A security label on a folder covers all of them, also those you add later.</p> : (
+        {folders.items.length === 0 ? <p className="small muted">Put files, dashboards, object types, metrics and actions that belong together in a folder. A security label on a folder covers all of them, also those you add later.</p> : (
           <div className="row wrap" role="group" aria-label="Choose a folder">
             <button className={`btn sm ${chosen === null ? "primary" : "ghost"}`} aria-pressed={chosen === null} onClick={() => onChoose(null)}>All files</button>
             {folders.items.map((f) => (
@@ -106,7 +106,7 @@ function Team({ ws, folder, onClose, onDone }: { ws: string; folder: Placed; onC
       <button className="btn primary" disabled={busy || !members.data} onClick={() => run(() => put(`/workspaces/${ws}/folders/${folder.id}/team`, { people, only_team: only }), "Team saved").then((r) => { if (r) { onDone(); onClose(); } })}>Save</button>
     </>}>
       <div className="stack">
-        <p className="small muted">These people add files to this folder and to those inside it, and make and change the dashboards, object types and metrics there, also when they can only read the rest. It shows them nothing that is hidden from them.</p>
+        <p className="small muted">These people add files to this folder and to those inside it, and make and change the dashboards, object types and metrics there, also when they can only read the rest. A change to an action there waits until an owner approves it. It shows them nothing that is hidden from them.</p>
         <Async state={members} rows={2}>{(d) => <fieldset className="field choices"><legend className="small">People</legend>
           <div className="stack tight" style={{ maxHeight: 220, overflowY: "auto" }}>{d.items.filter((m) => m.role !== "owner" || people.includes(m.id)).map((m) => (
             <label key={m.id} className="check"><input type="checkbox" checked={people.includes(m.id)} onChange={(e) => setPeople(e.target.checked ? [...people, m.id] : people.filter((x) => x !== m.id))} /> {m.name || m.email} <span className="xs muted">{m.role}{m.sees && ", sees only some records, so a team changes nothing for them"}</span></label>
@@ -136,9 +136,12 @@ export function Place({ name, at: now, folders, canEdit, fixed, onMove }: { name
   );
 }
 
-/** The folder in which something new is made. With `loose` it can be in none. */
-export function ChooseFolder({ folders, value, loose, onChange }: { folders: Folders; value: string | null; loose: boolean; onChange: (id: string | null) => void }) {
-  const open = folders.items.filter((f) => f.may_change);
+/** Where the team of a folder asks for an action. Under a label others could read what they ask for. */
+export const asksIn = (f: Placed) => f.in_team && f.covered.length === 0;
+
+/** The folder in which something new is made. With `loose` it can be in none. `may` is which ones they can choose. */
+export function ChooseFolder({ folders, value, loose, may = (f) => f.may_change, onChange }: { folders: Folders; may?: (f: Placed) => boolean; value: string | null; loose: boolean; onChange: (id: string | null) => void }) {
+  const open = folders.items.filter(may);
   if (!open.length) return null;
   return (
     <Field label="Folder"><select className="input" value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>

@@ -21,6 +21,8 @@ With the setting on, an editor's change to one of these is kept as a question in
 
 An owner's own changes are made at once.
 
+One change waits for an owner also with the setting off: what the [team of a folder](DATAGRAM_LABELS.md#the-team-of-a-folder) asks for an action in it.
+
 ## What the owner sees
 
 - Each part that differs, as it is now and as it would be.

@@ -205,6 +205,8 @@ def save(conn: Connection, ws: str, did: str | None, body: DashboardBody, view: 
     have = conn.execute(sa.select(D.c.id, D.c.name).where(D.c.workspace_id == ws)).all()
     if any(r.id != did and r.name.casefold() == body.name.casefold() for r in have):
         raise ActionError(f"There is already a dashboard called {body.name}", 409)
+    if did and view.actions and view.actions & {t.get("action") for t in _row(conn, ws, did).definition["tiles"]}:
+        raise ActionError("This dashboard offers an action that a security label keeps from you, and saving it would take that away", 403)
     known: set[str] = set()
     for t in body.tiles:
         if t.kind != "note":
@@ -325,7 +327,7 @@ def _check(conn: Connection, ws: str, t: Tile, view: View) -> set[str]:
     if t.action:
         a = T.action_types.c
         row = conn.execute(sa.select(a.definition).where(a.workspace_id == ws, a.name == t.action, a.status == "active")).first()
-        if row is None:
+        if row is None or t.action in view.actions:
             raise ActionError("That action does not exist", 404)
         if not AX.per_type(conn, ws, AX.ActionDefinition.model_validate(row.definition))[1].keys() & set(about.type_ids):
             raise ActionError(f"That action does not apply to {about.name}")
@@ -364,6 +366,8 @@ def show(conn: Connection, ws: str, did: str, view: View, chosen: list[Chosen], 
             out |= {"query": None, "inputs": {}, "takes": None}
         if t.measure in view.measures:
             out["measure"] = None
+        if t.action in view.actions:
+            out["action"] = None
         if t.kind != "note" and t.page == page:
             try:
                 record = records.get(t.needs or "")

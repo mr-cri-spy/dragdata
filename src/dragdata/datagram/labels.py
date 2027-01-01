@@ -294,6 +294,12 @@ def closed_measures(conn: Connection, ws: str, user_id: str | None, role: str = 
     return set(conn.execute(sa.select(m.name).where(m.workspace_id == ws, m.id.in_(ids))).scalars()) if ids else set()
 
 
+def closed_actions(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str]:
+    """The names and the ids of the actions that someone does not see, for the same reason. Also of retired ones, which have a history."""
+    ids, a = _closed_in(conn, ws, user_id, role, T.folder_actions), T.action_types.c
+    return ids | set(conn.execute(sa.select(a.name).where(a.workspace_id == ws, a.id.in_(ids))).scalars()) if ids else set()
+
+
 def _closed_in(conn: Connection, ws: str, user_id: str | None, role: str, table: sa.Table) -> set[str]:
     if not (shut := _shut(conn, ws, user_id, role)):
         return set()

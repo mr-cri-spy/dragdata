@@ -37,6 +37,7 @@ from .interfaces import list_interfaces
 from .link_limits import limits
 from .lists import each, element
 from .together import of as groups_of
+from .visibility import View
 
 DG = Namespace("https://dragdata.mashnu.ai/ontology/datagram#")
 SH = Namespace("http://www.w3.org/ns/shacl#")
@@ -138,8 +139,8 @@ def _literal(value, kind: str | None) -> Literal:
 
 
 def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
-                 max_instances: int = MAX_INSTANCES) -> Graph:
-    """OWL classes and properties, SHACL node shapes and (optionally) instance data."""
+                 max_instances: int = MAX_INSTANCES, view: View | None = None) -> Graph:
+    """OWL classes and properties, SHACL node shapes and (optionally) instance data. Without the actions that ``view`` hides."""
     d = _load(conn, ws)
     ns = workspace_ns(ws)
     g = Graph()
@@ -169,7 +170,7 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
         for name, giri in together.items():
             g.add((giri, RDF.type, SH.PropertyGroup))
             g.add((giri, RDFS.label, Literal(name)))
-        for p in t["properties"]:
+        for p in t["properties"] if view is None else view.sourced(t["properties"]):
             piri = _prop_iri(ns, t, p["name"])
             g.add((piri, RDF.type, OWL.DatatypeProperty))
             g.add((piri, RDFS.label, Literal(p["name"])))
@@ -382,8 +383,8 @@ def _chunks(items: list, n: int):
         yield items[i:i + n]
 
 
-def ontology_turtle(conn: Connection, ws: str, *, instances: bool = False) -> str:
-    return ontology_rdf(conn, ws, instances=instances).serialize(format="turtle")
+def ontology_turtle(conn: Connection, ws: str, *, instances: bool = False, view: View | None = None) -> str:
+    return ontology_rdf(conn, ws, instances=instances, view=view).serialize(format="turtle")
 
 
 # ---------------------------------------------------------------------------
@@ -559,8 +560,8 @@ def _log(changes: list[dict]) -> str:
     for c in sorted(changes, key=lambda x: x["version"], reverse=True):
         ch = c["change"] or {}
         op = ch.get("op", "change")
-        # The bundle holds no metrics and rules, and a label can hide their names from whoever reads it.
-        what = "" if op.endswith(("_metric", "_rule")) else ch.get("type") or ch.get("name") or ch.get("column") or ""
+        # The bundle holds no metrics, rules and actions, and a label can hide their names from whoever reads it.
+        what = "" if op.endswith(("_metric", "_rule", "_action_type")) else ch.get("type") or ch.get("name") or ch.get("column") or ""
         word = "Creation" if op.startswith("create") else "Update"
         detail = op.replace("_", " ")
         if ch.get("properties"):

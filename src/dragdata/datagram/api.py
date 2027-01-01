@@ -177,6 +177,12 @@ class ToFolder(BaseModel):
     folder_id: str | None = Field(max_length=40)
 
 
+class ActionToFolder(BaseModel):
+    """``folder_id`` null takes the action out."""
+    action_type_id: str = Field(max_length=40)
+    folder_id: str | None = Field(max_length=40)
+
+
 class BoardToFolder(BaseModel):
     """``folder_id`` null takes the dashboard out."""
     dashboard_id: str = Field(max_length=40)
@@ -819,6 +825,22 @@ def build_router(rt: Runtime) -> APIRouter:
             mid = conn.execute(sa.select(m.id).where(m.workspace_id == ws, m.name == body.name)).scalar_one()
             touched = folders.put_in(conn, ws, T.folder_measures, mid, body.folder_id, user["id"], role)
             audit(conn, ws, user, "measure.moved", mid, {"name": body.name, "folder_id": body.folder_id, "labels": sorted(touched)})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/folders/actions")
+    def move_action(ws: str, body: ActionToFolder, user: dict = Depends(current_user)) -> dict:
+        """Put an action in a folder, or take it out. For owners, as its folder decides who may ask for a change of it."""
+        with engine.begin() as conn, _said_plainly():
+            role, a = ws_guard(conn, ws, user), T.action_types.c
+            folders.in_turn(conn, ws)
+            here = T.hold(conn, T.action_types, a.workspace_id == ws, a.id == body.action_type_id, a.status == "active")
+            if not here or body.action_type_id in View.load(conn, ws, role, user["id"]).actions:
+                raise HTTPException(404, "Action not found")
+            if role != "owner":  # its folder says who may ask for a change of it
+                raise HTTPException(403, "Only an owner can move an action")
+            touched = folders.put_in(conn, ws, T.folder_actions, body.action_type_id, body.folder_id, user["id"], role)
+            name = conn.execute(sa.select(a.name).where(a.id == body.action_type_id)).scalar_one()
+            audit(conn, ws, user, "action_type.moved", body.action_type_id, {"name": name, "folder_id": body.folder_id, "labels": sorted(touched)})
         return {"ok": True}
 
     @router.put("/workspaces/{ws}/folders/{did}/team")
@@ -2181,8 +2203,8 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/graph/export")
     def graph_export(ws: str, format: Literal["json", "graphml"] = "json", user: dict = Depends(current_user)) -> Response:
         with engine.begin() as conn:
-            ws_guard(conn, ws, user)
-            body, media = G.export_graph(conn, ws, format)
+            role = ws_guard(conn, ws, user)
+            body, media = G.export_graph(conn, ws, format, View.load(conn, ws, role, user["id"]))
             audit(conn, ws, user, "graph.exported", ws, {"format": format})
         return Response(body, media_type=media, headers={
             "content-disposition": f'attachment; filename="datagram-{ws}.{"graphml" if format == "graphml" else "json"}"'})
@@ -2193,12 +2215,12 @@ def build_router(rt: Runtime) -> APIRouter:
         """Open-standard projections: OWL + SHACL as Turtle (optionally with instances), or an OKF bundle."""
         from . import semantic_export as SX
         with engine.begin() as conn:
-            ws_guard(conn, ws, user)
+            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
             if format == "okf":
                 body: str | bytes = SX.okf_zip(SX.okf_bundle(conn, ws))
                 media, ext = "application/zip", "okf.zip"
             else:
-                body = SX.ontology_turtle(conn, ws, instances=instances)
+                body = SX.ontology_turtle(conn, ws, instances=instances, view=view)
                 media, ext = "text/turtle", "ttl"
             audit(conn, ws, user, "ontology.exported", ws, {"format": format, "instances": instances})
         return Response(body, media_type=media,
@@ -2215,7 +2237,7 @@ def build_router(rt: Runtime) -> APIRouter:
             t = T.review_tasks.c
             these = [t.workspace_id == ws, t.status.notin_(T.UNSUBMITTED), *([t.status == status] if status != "all" else [])]
             q = sa.select(T.review_tasks).where(*these)
-            counts = {} if view else dict(conn.execute(sa.select(t.kind, sa.func.count()).where(*these).group_by(t.kind)).all())
+            counts = {} if view or view.actions else dict(conn.execute(sa.select(t.kind, sa.func.count()).where(*these).group_by(t.kind)).all())
             if kind:
                 q = q.where(t.kind.in_(("agent_proposal", "action_run")) if kind == "approval" else t.kind == kind)
             # A long list can bring a hundred thousand possible duplicates, and they must not keep the rest from being seen.
@@ -2228,7 +2250,7 @@ def build_router(rt: Runtime) -> APIRouter:
             items = []
             types = G._type_map(conn, ws)
             for r in rows:
-                item = P.told_all(conn, ws, dict(r), role, view)
+                item = P.told_all(conn, ws, dict(r), role, view, user["id"])
                 ids = r["payload"].get("object_ids") or ([r["payload"]["object_id"]] if r["payload"].get("object_id") else [])
                 ids = [*ids, *(x for part in r["payload"].get("linked") or [] for x in part), *filter(None, r["payload"].get("fits") or [])]
                 if ids:
@@ -2398,9 +2420,9 @@ def build_router(rt: Runtime) -> APIRouter:
             lost = set() if role == "owner" and labels.sees_all(conn, ws, user["id"], role) else {
                 r["target"] for r in seen if str(r["action"]).startswith(("dashboard.", *_OF_MEASURES))} - set(conn.execute(sa.select(T.dashboards.c.id).where(
                     T.dashboards.c.workspace_id == ws)).scalars()) - named.keys()
-            kept = view.boards | {i for i, n in named.items() if n in view.measures} | view.measures | lost
+            kept = view.actions | view.boards | {i for i, n in named.items() if n in view.measures} | view.measures | lost
         # A deleted metric is known there by its name.
-        return {"items": [{**r, "detail": {}, **({"target": None} if r["action"] == "measure.deleted" else {})} if r["target"] in kept
+        return {"items": [{**r, "detail": {}, **({"target": None} if r["action"] == "measure.deleted" else {})} if r["target"] in kept or (r["detail"] or {}).get("action") in view.actions
                           else {**r, "detail": {}} if view else r for r in seen]}
 
     @router.get("/domain-packs")

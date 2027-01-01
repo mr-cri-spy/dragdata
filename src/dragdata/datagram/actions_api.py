@@ -176,10 +176,10 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             raise HTTPException(403, CLOSED)
         return rows
 
-    def _named(ws: str, user: dict, table: sa.Table, rid: str, draft: str) -> str:
-        """How something that is about to be deleted in a draft is called."""
-        with DR.reading(rt.engine, ws, user, draft) as conn:
-            require_role(conn, ws, user, "editor")
+    def _named(ws: str, user: dict, table: sa.Table, rid: str, draft: str | None) -> str:
+        """How something that is about to be deleted is called."""
+        with reading(ws, user, draft) as conn:
+            P.may_ask(conn, ws, user)
             name = conn.execute(sa.select(table.c.name).where(table.c.id == rid, table.c.workspace_id == ws)).scalar()
         if name is None:
             raise HTTPException(404, "Not found")
@@ -197,28 +197,22 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                      user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         with reading(ws, user, draft) as conn:
             role = require_role(conn, ws, user, "viewer")
-            return {"role": role, "items": AX.list_action_types(conn, ws, View.load(conn, ws, role, user["id"]), object_type_id)}
+            at, rights = folders.within(conn, ws, T.folder_actions), folders.Rights(conn, ws, user["id"], role)
+            covered = set().union(*folders.labelled_in(conn, ws, T.folder_actions).values())  # nobody asks for a change to these, as others could read it
+            return {"role": role, "items": [{**x, "folder_id": at.get(x["id"]), "may_change": role == "owner",
+                                             "may_ask": role != "owner" and x["id"] not in covered and rights.in_team(at.get(x["id"]))}
+                                            for x in AX.list_action_types(conn, ws, View.load(conn, ws, role, user["id"]), object_type_id)]}
 
     @router.put("/workspaces/{ws}/action-types")
-    def save(ws: str, body: AX.ActionDefinition, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
-        if draft:
-            return P.ask(rt.engine, ws, user, "save_action", body, draft=draft)
-        with change() as conn:
-            require_role(conn, ws, user, "owner")
-            aid = AX.save_action_type(conn, ws, body, user)
-            audit(conn, ws, user, "action_type.saved", aid, {"name": body.name})
-        return {"id": aid}
+    def save(ws: str, body: AX.ActionDefinition, folder_id: str | None = Query(None, max_length=40),
+             user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """``folder_id`` is where a new one is made. What somebody from the team of that folder sends waits for an owner."""
+        return P.ask(rt.engine, ws, user, "save_action", body, folder_id or "", draft=draft)
 
     @router.delete("/workspaces/{ws}/action-types/{aid}")
     def retire(ws: str, aid: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Retire an action. Its history stays, and its applied runs can still be undone."""
-        if draft:
-            return P.ask(rt.engine, ws, user, "retire_action", P.Named(name=_named(ws, user, T.action_types, aid, draft)), aid, draft=draft)
-        with change() as conn:
-            require_role(conn, ws, user, "owner")
-            AX.retire_action_type(conn, ws, aid)
-            audit(conn, ws, user, "action_type.retired", aid, {})
-        return {"ok": True}
+        return P.ask(rt.engine, ws, user, "retire_action", P.Named(name=_named(ws, user, T.action_types, aid, draft)), aid, draft=draft)
 
     @router.post("/workspaces/{ws}/action-types/{name}/runs")
     def submit(ws: str, name: str, body: RunBody, user: dict = Depends(current_user)) -> dict:
@@ -763,14 +757,14 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def automations(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         with reading(ws, user, draft) as conn:
             require_role(conn, ws, user, "owner")
-            return {"items": jsonable(AU.overview(conn, ws, View.load(conn, ws, "owner", user["id"]).measures))}
+            return {"items": jsonable(AU.overview(conn, ws, (view := View.load(conn, ws, "owner", user["id"])).measures, view.actions))}
 
     @router.post("/workspaces/{ws}/automations/preview")
     def preview_automation(ws: str, body: AU.AutomationBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """How many objects it would ask about today. Nothing is stored."""
         with reading(ws, user, draft) as conn:
             require_role(conn, ws, user, "owner")
-            return AU.preview(conn, ws, body.rule, body.action, body.parameters)
+            return AU.preview(conn, ws, body.rule, body.action, body.parameters, View.load(conn, ws, "owner", user["id"]).actions)
 
     @router.post("/workspaces/{ws}/automations")
     def add_automation(ws: str, body: AU.AutomationBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
@@ -778,7 +772,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             return P.ask(rt.engine, ws, user, "save_automation", body, draft=draft)
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            aid = AU.create(conn, ws, body.rule, body.action, body.parameters, user)
+            aid = AU.create(conn, ws, body.rule, body.action, body.parameters, user, View.load(conn, ws, "owner", user["id"]).actions)
             audit(conn, ws, user, "automation.created", aid, {"rule": body.rule, "action": body.action})
         return {"id": aid}
 

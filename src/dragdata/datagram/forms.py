@@ -73,7 +73,7 @@ def _opened(conn: Connection, ws: str, name: str, object_id: str | None, view: V
     depends on the object is blank."""
     a = T.action_types.c
     row = conn.execute(sa.select(a.definition).where(a.workspace_id == ws, a.name == name, a.status == "active")).first()
-    if row is None:
+    if row is None or name in view.actions:
         raise ActionError(f"There is no action named {name!r}", 404)
     d = ActionDefinition.model_validate(row.definition)
     obj: Any = SimpleNamespace(id=None, object_type_id=d.object_type_id, properties={})

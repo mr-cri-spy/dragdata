@@ -62,7 +62,7 @@ def _plan(conn: Connection, ws: str, name: str, m: Many, view: View, user: dict,
     """The action as it is for these objects, its inputs, and what it would do to each of them."""
     row = conn.execute(sa.select(T.action_types).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == name, T.action_types.c.status == "active")).first()
-    if row is None:
+    if row is None or name in view.actions:
         raise ActionError(f"There is no action named {name!r}", 404)
     d = ActionDefinition.model_validate(row.definition)
     if ROLES[role] < ROLES[d.required_role]:
