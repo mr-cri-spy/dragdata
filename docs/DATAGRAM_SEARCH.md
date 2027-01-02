@@ -64,8 +64,12 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
   short list of everyday words: customer, supplier, item, owe, paid, sold, bought.
 - **Every word must mean something, or there is no number.** "Total sales in Jupiter" is not answered with the total of
   all sales. The answer names the word that was not understood.
-- A question that only names a kind of record, such as "items below reorder level", lists such records and says which words it
-  found nothing for, so the list does not pass for the answer.
+- **Two columns can be compared**: "items below reorder level", "who is over the credit limit", "total closing qty of items below
+  minimum stock". The answer names the first records with both numbers. If only the level or the limit is named, the other side is the
+  quantity, or what is owed. If several columns fit, it asks which one. Records that lack one of the two numbers are not in the answer,
+  and it says how many there are. Both columns must be in the same list, and such an answer cannot be kept as a metric.
+- A question that only names a kind of record, such as "items below safety norm" where no column is called so, lists such records and
+  says which words it found nothing for, so the list does not pass for the answer.
 - What suppliers billed, as in a GSTR-2B, does not count as sales. "Total PF" finds the column PF under the heading Deductions.
 - If a question can mean two things, such as two amount columns or two customers called Asha, it asks which one.
 - The answer ends with how the question was read, for example "Gross total of sale records by particulars, where date

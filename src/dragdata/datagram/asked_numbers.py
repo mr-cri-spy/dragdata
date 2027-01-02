@@ -74,6 +74,12 @@ _ABOVE = re.compile(r"\b(?:by )?(above|over|more than|greater than|exceeding|at 
                     r"(\d[\d,]*(?:\.\d+)?)(?:\s*(lakhs?|lac|crores?|thousand|k|million)\b)?(\s*days?\b)?")
 _OPS = {"above": "gt", "over": "gt", "more than": "gt", "greater than": "gt", "exceeding": "gt", "at least": "gte",
         "below": "lt", "under": "lt", "less than": "lt", "at most": "lte"}
+# "Below reorder level": another column of the same record instead of a number.
+_BESIDE = re.compile(r"\b(?:" + "|".join([*_OPS, "higher than", "lower than", "exceeds?", "beyond"]) + r")\b")
+_BESIDE_OPS = {**_OPS, "higher than": "gt", "exceed": "gt", "exceeds": "gt", "beyond": "gt", "lower than": "lt"}
+LIMITS = {"minimum", "min", "maximum", "max"}  # right after it, these belong to a name such as Minimum Stock
+# What is meant by it when only the other side is named: stock against a level, and what is owed against a limit.
+AGAINST = (({"level", "reorder", "safety", *LIMITS}, {"qty", "quantity", "stock", "closing", "balance", "available", "hand"}), ({"limit"}, OWED))
 
 
 @dataclass
@@ -93,6 +99,8 @@ class _Asked:
     since: date | None = None
     before: date | None = None
     period: str = ""
+    beside: tuple[str, int, int] | None = None  # how a column is compared with another, and where the words for that stand
+    plain: bool = True  # more is asked than that comparison
 
 
 @dataclass
@@ -106,6 +114,7 @@ class _Read:
     notes: list[str] = field(default_factory=list)
     having: tuple[str, int | float] | None = None  # which groups are meant
     over: dict[str, _Over] = field(default_factory=dict)  # by name, the values of linked records that it can use
+    beside: dict[str, tuple[str, str, tuple[str, str]]] = field(default_factory=dict)  # by name, a comparison of two columns, the same in words, and the two
 
 
 @dataclass(frozen=True)
@@ -190,7 +199,17 @@ def _asked(question: str, today: date) -> _Asked | None:
         a.top = int(m[1] or m[2])
         q = q[:m.start()] + (" top " if m[1] else " ") + q[m.end():]
     each = False
-    for w in re.findall(r"[^\W_]+(?:[./&][^\W_]+)*", q):
+    beside = None if a.compare or a.late else _BESIDE.search(q)
+    for found in re.finditer(r"[^\W_]+(?:[./&][^\W_]+)*", q):
+        w = found[0]
+        if beside and beside.start() <= found.start() < beside.end():
+            start = a.beside[1] if a.beside else len(a.words)
+            a.beside = (_BESIDE_OPS[beside[0]], start, len(a.words) + 1)
+            a.words.append(w)
+            continue
+        if beside and a.beside and w in LIMITS and set(a.words[a.beside[2]:]) <= SMALL:
+            a.words.append(w)
+            continue
         a.add, a.mean = a.add or w in ADD, a.mean or w in MEAN
         a.most, a.least = a.most or w in MOST, a.least or w in LEAST
         each = each or w in EACH or w in EVERY
@@ -200,7 +219,8 @@ def _asked(question: str, today: date) -> _Asked | None:
     if a.most and a.least or a.mean and a.add or a.top == 0:
         return None
     wants = a.add or a.mean or a.most or a.least or much or each or a.owes or a.overdue or a.since or a.compare
-    return a if wants or a.counts else None
+    a.plain = bool(wants or a.counts)
+    return a if a.plain or a.beside else None
 
 
 # --------------------------------------------------------------------------- what it is about
@@ -278,13 +298,67 @@ def _spelled(a: _Asked, over: dict[str, _Over]) -> tuple[list[str], set[str]]:
     return [], set()
 
 
+def _two_columns(a: _Asked, props: list[dict], taken: set[str]) -> tuple[str, str, set[str], str] | None:
+    """The two columns that "qty below reorder level" compares, the words that say so, and why it can mean several things."""
+    assert a.beside is not None
+    op, start, end = a.beside
+    numbers = [p["name"] for p in props if p.get("type") in NUMBERS]
+    lead = 0
+    while end + lead < len(a.words) and a.words[end + lead] in ("the", "its", "their", "a", "an", "of", "own"):
+        lead += 1
+    after = [_one(w) for w in a.words[end + lead:end + lead + 5]]
+    right: list[str] = []
+    size = 0
+    for n in range(len(after), 0, -1):
+        words = after[:n]
+        if right := [p for p in numbers if [_one(w) for w in _words(p)] == words] or [p for p in numbers if set(words) <= _names(p)]:
+            size = n
+            break
+    if not right:
+        return None
+    if len(right) > 1:
+        return "", "", set(), " or ".join(map(_plainly, right[:3]))
+    others = [p for p in numbers if p != right[0]]
+    before = [w for w in a.words[:start] if w not in SMALL]
+    ends = [_one(w) for w in before[-4:]]
+    said = {w for w in a.words[start:end + lead + size]}
+    left = max((p for p in others if (its := [_one(w) for w in _words(p)]) == ends[-len(its):] or [COUNTED.get(w, w) for w in its] == [COUNTED.get(w, w) for w in ends[-len(its):]]),
+               key=lambda p: len(_words(p)), default=None)
+    if left is not None:
+        if not (a.add or a.mean or a.most or a.least):  # the total of that column is asked for too
+            said |= set(before[-len(_words(left)):])
+        return left, right[0], said, ""
+    limits, usual = next(((name, mine) for name, mine in AGAINST if _names(right[0]) & name), (set(), set()))
+    fits = [p for p in others if _names(p) & usual and not _names(p) & limits] or others
+    if not fits:
+        return None
+    return fits[0], right[0], said, "" if len(fits) == 1 else f"{' or '.join(map(_plainly, fits[:3]))} compared with {_plainly(right[0])}"
+
+
 def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: dict[str, _Over] | None = None) -> _Read | None:
     """How the question reads if it is about this type, or None if nothing in it is."""
     props = [p for p in t.properties if not t.hides(view, p["name"])]
     own = _names(t.name)
     over = over or {}
     beyond = [{"name": o.name, "type": "text"} for o in over.values()]
-    r, left, score = _Read(t, 0, over=over), list(a.words), 0
+    r, score = _Read(t, 0, over=over), 0
+    two = _two_columns(a, props, own) if a.beside else None
+    conditions: list[dict] = []
+    if a.beside and not two and not a.plain:
+        return None
+    if two and a.beside:
+        op = a.beside[0]
+        mine, other, said_so, r.either = two
+        a = replace(a, words=[w for w in a.words if w not in said_so])
+        score += 4
+        if mine:
+            sign = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
+            name = f"{mine}{SIGNS[op].title().replace(' ', '')}{other[:1].upper()}{other[1:]}"
+            while any(p["name"] == name for p in t.properties):
+                name += "Now"
+            r.beside[name] = (f"if({L.written(mine)} {sign} {L.written(other)}, 'yes', 'no')", f"{_plainly(mine)} is {SIGNS[op]} {_plainly(other)}", (mine, other))
+            conditions.append({"property": name, "op": "eq", "value": "yes"})
+    left = list(a.words)
     used: set[str] = set()
 
     def take(words: Iterable[str]) -> None:
@@ -308,7 +382,7 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
         score += 1
     # A number that the question names, all of its name.
     number, best = None, 0
-    plain = {_one(COUNTED.get(w, w)) for w in a.words} | ({"total"} if a.add else set())
+    plain = {x for w in a.words for x in (_one(w), COUNTED.get(w, _one(w)))} | ({"total"} if a.add else set())
     for p in props:
         words = _names(p["name"])
         if p.get("type") in NUMBERS and words <= plain and len(words) > best and words != {"total"}:
@@ -321,7 +395,6 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
         score += 2
         used |= {w for w in left if _one(COUNTED.get(w, w)) in _names(number)}
     notes: list[str] = []
-    conditions: list[dict] = []
     falls_due = None
     if a.owes or a.overdue:
         owed = [p["name"] for p in props if p.get("type") in NUMBERS and _names(p["name"]) & OWED]
@@ -354,6 +427,7 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
     each = [w for w in left if w in EACH]
     parts = [w for w in left if w in EVERY]
     who = "who" in a.words or "whom" in a.words
+    listed = bool(two) and number is None and not (a.add or a.mean or ranks)  # the records themselves are asked for
     spelled, words_of = _in_full(a, props)
     if not spelled:
         spelled, words_of = _spelled(a, over)
@@ -368,8 +442,8 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
     elif each or ranks or a.owes or who:
         # After "which" or "top" comes what to split by, and after "by" too, unless it is what to count: "top 5 customers by sales".
         places = [i + 1 for i, w in enumerate(a.words) if w in ("which", "what")] + ([0, 1] if ranks or a.owes else [])
-        said = [a.words[i] for i in places if i < len(a.words)] + [w for w in a.words if _one(w) in BUYER | SELLER | ANYONE | GOODS]
-        said += [a.words[i + 1] for i, w in enumerate(a.words[:-1]) if w in EACH]
+        said = [a.words[i] for i in places if i < len(a.words)] + [a.words[i + 1] for i, w in enumerate(a.words[:-1]) if w in EACH]
+        said += [w for w in a.words if _one(w) in BUYER | SELLER | ANYONE | GOODS]
         for w in said:
             one = _one(w)
             kin = _kin(one)
@@ -397,11 +471,15 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
                 r.either = " or ".join(map(_plainly, by[:3]))
     if each and split:
         used |= set(each)
-    if who and not split:
+    if listed and split and not (a.counts or parts or spelled):
+        split = {}
+    elif who and not split:
         return None
     # What is worked out.
     how = "count"
-    if a.counts:
+    if two or split and each:  # the items below their level, or the value of the items by godown: what each row is about anyway
+        used |= {w for w in left if _one(w) in BUYER | SELLER | ANYONE | GOODS and _pick(props, _kin(_one(w)))}
+    if a.counts or listed:
         r.definition = {"aggregate": "count"}
     else:
         if number is None:
@@ -520,7 +598,9 @@ def _only(r: _Read) -> Iterator[str]:
         if c in dated:
             continue
         name = _plainly(c["property"])
-        if c["op"] == "in":
+        if c["property"] in r.beside:
+            yield r.beside[c["property"]][1]
+        elif c["op"] == "in":
             yield f"{name} is {c['value'][0]}"
         elif "days_from_today" in c:
             yield f"{name} is before today" if not c["days_from_today"] else f"{name} is more than {-c['days_from_today']} days ago"
@@ -547,6 +627,12 @@ def _without(conn: Connection, ws: str, r: _Read, view: View) -> list[str]:
             if n := M.current(conn, ws, d, view)["value"]:
                 out.append(f"{n} more {_plainly(r.about.name)} record(s) have no {_plainly(c['property'])}, so they are not in it")
             others = [*others, c]  # one without either is told once
+    for name in r.beside:
+        rest = [c for c in r.definition["conditions"] if c["property"] != name and c["property"] not in r.over]
+        d = M.MeasureDefinition(kind="metric", name="without", title="Without", object_type_id=r.about.id, aggregate="count",
+                                conditions=[*rest, {"property": name, "op": "is_empty"}])  # type: ignore[list-item]
+        if n := M.current(conn, ws, d, view)["value"]:
+            out.append(f"{n} more {_plainly(r.about.name)} record(s) lack one of the two numbers, so they are not in it")
     return out
 
 
@@ -613,17 +699,34 @@ def _answer(conn: Connection, ws: str, question: str, a: _Asked, view: View, unt
     own = secrets.token_hex(8)  # so that keeping it never replaces a metric, also not one that was kept from this question and changed since
     d = M.MeasureDefinition(kind="metric", name=f"asked_{M._slug(title)[:32].rstrip('_')}_{own}", title=reading if len(reading) <= 120 else reading[:117] + "...",
                             object_type_id=r.about.id, **r.definition)
-    lent = {n: r.over[n].formula for n in d.properties() if n in r.over}
+    lent = {n: r.over[n].formula for n in d.properties() if n in r.over} | {n: f for n, (f, _, _) in r.beside.items()}
     try:
         with F.also({r.about.id: lent}):
             result = M.current(conn, ws, d, view, sample=0 if d.group_by else 50, every_group=bool(d.group_by))
             r.notes += _without(conn, ws, r, view)
+        named = _called(conn, r, result.get("objects", []), view) if r.beside else []
     except ActionError:
         return None
-    return _told(a, r, d, reading, result)
+    return _told(a, r, d, reading, result, named)
 
 
-def _told(a: _Asked, r: _Read, d: M.MeasureDefinition, reading: str, result: dict) -> dict:
+def _called(conn: Connection, r: _Read, nodes: list[dict], view: View) -> list[str]:
+    """The first records by name, each with the two numbers that were compared, as far as its own file gives them."""
+    nodes, (mine, other) = nodes[:FIRST], next(iter(r.beside.values()))[2]
+    texts = [p["name"] for p in r.about.properties if p.get("type") in ("text", None) and not r.about.hides(view, p["name"])]
+    held = {o.id: o.properties or {} for o in conn.execute(sa.select(T.objects.c.id, T.objects.c.properties).where(
+        T.objects.c.id.in_([n["id"] for n in nodes])))}
+    out = []
+    for n in nodes:
+        props, name = held.get(n["id"], {}), n["title"]
+        if str(name).startswith("row:"):  # a row of a list in which nothing names it
+            name = ", ".join([str(props[t]) for t in texts if props.get(t)][:3]) or name
+        numbers = [_number(props.get(p)) for p in (mine, other)]
+        out.append(f"{name} ({M._shown(M._plain(numbers[0]))}, {_plainly(other)} {M._shown(M._plain(numbers[1]))})" if None not in numbers else str(name))
+    return out
+
+
+def _told(a: _Asked, r: _Read, d: M.MeasureDefinition, reading: str, result: dict, named: list[str]) -> dict:
     groups: list[dict] = result.pop("groups", [])
     kind = _plainly(r.about.name)
     if not result["objects_used"]:
@@ -648,11 +751,14 @@ def _told(a: _Asked, r: _Read, d: M.MeasureDefinition, reading: str, result: dic
         text = f"{lead}{'; '.join(said)}{more}.{whole}" if rows else whole.strip()
     elif d.aggregate == "count":
         text = f"{M._shown(result['value'])} {kind} record(s)."
+        if r.beside and not a.counts and named:
+            more = result["objects_used"] - len(named)
+            text = f"{text[:-1]}: {'; '.join(named)}{f' and {more} more' if more > 0 else ''}."
     else:
         text = f"{M._shown(result['value'])}, from {result['objects_used']} {kind} record(s)."
     lost = sum(v for k, v in result["left_out"].items() if k != "referenced_only")
     notes = [*([f"{lost} were left out because their value is missing or not a number"] if lost else []), *([result["warning"]] if result["warning"] else []), *r.notes]
     return {"answer": f"{text} Read as: {reading}." + "".join(f" {n}." for n in notes), "nodes": result.pop("objects", []),
             "plan": ["Read the question against the names and values in this workspace", f"Work out: {reading}"],
-            "worked_out": {"definition": d.model_dump(mode="json"), "object_type": r.about.name, "reading": reading, "can_keep": not r.having and not r.over.keys() & d.properties(), "split_by": _plainly(d.group_by) if d.group_by else None,
+            "worked_out": {"definition": d.model_dump(mode="json"), "object_type": r.about.name, "reading": reading, "can_keep": not r.having and not r.beside and not r.over.keys() & d.properties(), "split_by": _plainly(d.group_by) if d.group_by else None,
                            "value": result["value"], "objects_used": result["objects_used"], "groups": groups[:M.MAX_GROUPS], "groups_hidden": max(0, len(groups) - M.MAX_GROUPS)}}
