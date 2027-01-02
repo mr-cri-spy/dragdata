@@ -18,7 +18,7 @@ import socket
 import ssl
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from email.errors import HeaderParseError, InvalidBase64CharactersDefect, InvalidBase64LengthDefect
+from email.errors import HeaderParseError, InvalidBase64CharactersDefect, InvalidBase64LengthDefect, InvalidBase64PaddingDefect
 from email.header import decode_header, make_header
 from email.message import Message
 from email.utils import getaddresses
@@ -81,6 +81,9 @@ def _said(exc: Exception, secret: str) -> str:
     said = exc.args[0] if exc.args else ""
     text = S._first_line(Exception(said.decode(errors="replace") if isinstance(said, bytes) else said))  # bytes before Python 3.13
     return (text.replace(secret, "…") if secret else text).rstrip(".")
+
+
+_BROKEN = (InvalidBase64CharactersDefect, InvalidBase64LengthDefect, InvalidBase64PaddingDefect)  # what is cut off can still look like a table
 
 
 @contextmanager
@@ -206,29 +209,30 @@ def _attached(body: bytes) -> list[tuple[str, Message]]:
     return sorted(((re.split(r"[\\/]", _words(name))[-1].strip(), part) for name, part in parts if name), key=lambda f: f[0])
 
 
-def _content(name: str, part: Message) -> bytes:
-    body = part.get_payload(decode=True)
-    if not isinstance(body, bytes) or any(isinstance(d, InvalidBase64CharactersDefect | InvalidBase64LengthDefect) for d in part.defects):
-        raise S.SourceError(f"{name} did not arrive whole")
-    return body
-
-
 class _File(NamedTuple):
+    """A file of a mail as it came. Only one at a time is unpacked: many small ones could fill the memory."""
+    name: str
     label: str
-    body: bytes
-    ext: str
+    part: Message
+
+    def content(self, most: int) -> tuple[bytes, str]:
+        ext, packed = B._kind(self.name)
+        body = self.part.get_payload(decode=True)
+        if not isinstance(body, bytes) or any(isinstance(d, _BROKEN) for d in self.part.defects):
+            raise S.SourceError(f"{self.name} did not arrive whole")
+        if len(body) > most:
+            raise S.SourceError(f"{self.name} is larger than {most // (1024 * 1024)} MB")
+        return B._unpacked(body, most) if packed else body, ext
 
 
-def _files(c: S.Mail, box: _Box, uid: int, most: int, names: list[str]) -> list[_File]:
+def _files(c: S.Mail, box: _Box, uid: int, names: list[str]) -> list[_File]:
     """Those of one mail that fit. ``names`` gets what it has."""
     mail = _fetch(box, [uid], "BODY.PEEK[]")[uid]
     pieces, out = c.path.casefold().split("*"), []
     for name, part in _attached(mail.body):
         names.append(name)
         if B.fits(pieces, name.casefold()):
-            ext, packed = B._kind(name)
-            body = _content(name, part)
-            out.append(_File(f"{name} of {mail.day}" if mail.day else name, B._unpacked(body, most) if packed else body, ext))
+            out.append(_File(name, f"{name} of {mail.day}" if mail.day else name, part))
     return out
 
 
@@ -243,17 +247,19 @@ def read(c: S.Mail, secret: str, settings: Settings, dial: Dial | None = None) -
 
             def each() -> Iterator[tuple[str, bytes, str]]:
                 for uid in uids:
-                    for f in _files(c, box, uid, most, []):
+                    for f in _files(c, box, uid, []):
                         c._file, c._files = f.label, c._files + 1
-                        yield f
+                        if c._files > B.MAX_FILES:
+                            raise S.SourceError(f"More than {B.MAX_FILES} files fit, which is the most that can be read together")
+                        yield f.label, *f.content(most)
                 if not c._files:
                     raise S.SourceError(f"None of the {len(uids):,} mails from {c.sender} has a file that fits {c.path}")
             return B._together(c, settings, each()), "json"
         last: list[str] = []
         for uid in reversed(uids[-MAX_OPENED:]):
             names: list[str] = []
-            if found := _files(c, box, uid, most, names):
+            if found := _files(c, box, uid, names):
                 c._file = found[-1].label
-                return found[-1].body, found[-1].ext
+                return found[-1].content(most)
             last = last or names
         raise S.SourceError(f"No file in the last mails from {c.sender} fits {c.path}" + (f". The newest files there are {', '.join(n[:80] for n in last[:5])}" if last else ""))

@@ -190,6 +190,28 @@ def test_a_file_that_did_not_arrive_whole(dg, server):
         M.read(box(), PASSWORD, dg.settings, s.dial)
 
 
+def test_a_file_that_was_cut_off_but_still_looks_right(dg, server):
+    s = server([(1, b"30-Dec-2026", mail({"orders-1.csv": b"a,b\n1,20\n"}).replace(b"YSxiCjEsMjAK", b"YSxiCjEsMj"))])
+    with pytest.raises(S.SourceError, match="did not arrive whole"):
+        M.read(box(), PASSWORD, dg.settings, s.dial)
+
+
+def test_files_are_unpacked_one_at_a_time(dg, server, monkeypatch):
+    few = replace(dg.settings, max_file_bytes=1024 * 1024)
+    large = gzip.compress(b"order_id\n" + b"1\n" * 400_000)
+    s, unpacked, real = server([(1, b"30-Dec-2026", mail({f"orders-{n}.csv.gz": large for n in range(9)}))]), [], M.B._unpacked
+    monkeypatch.setattr(M.B, "_unpacked", lambda body, most: unpacked.append(1) or real(body, most))
+    assert len(M.read(box(path="orders-*"), PASSWORD, few, s.dial)[0]) == 800_009 and len(unpacked) == 1
+    with pytest.raises(S.SourceError, match="larger than 1 MB together"):
+        M.read(box(path="orders-*", every_file=True), PASSWORD, replace(few, max_rows_per_file=10**6), s.dial)
+    assert len(unpacked) == 3
+    with pytest.raises(S.SourceError, match="orders-1.csv is larger than 1 MB"):
+        M.read(box(), PASSWORD, few, server([(1, b"30-Dec-2026", mail({"orders-1.csv": b"1\n" * 600_000}))]).dial)
+    monkeypatch.setattr(M.B, "MAX_FILES", 2)
+    with pytest.raises(S.SourceError, match="More than 2 files fit"):
+        M.read(box(every_file=True), PASSWORD, few, server([(1, b"30-Dec-2026", mail({f"orders-{n}.csv": CSV for n in range(3)}))]).dial)
+
+
 def test_a_mail_made_of_thousands_of_mails(dg, server):
     deep = b"".join(b"Content-Type: multipart/mixed; boundary=b%d\r\n\r\n--b%d\r\n" % (n, n) for n in range(3000))
     s = server([(1, b"30-Dec-2026", b"From: reports@shop.example\r\n" + deep)])
