@@ -289,6 +289,7 @@ def _update_mapping(conn: Connection, ws: str, at: str, body: Any, by: By) -> di
         recompute_objects(conn, ws, ids, None, f"mapping corrected: {m['source_column']} -> {new}"[:200])
         value_links.anew(conn, ws, value_links.of_type(conn, ws, m["object_type_id"], [m["property_name"], new]),
                          set(conn.execute(rec_ids).scalars()), m["source_column"])
+        value_links.tie(conn, ws, touched=ids, goal=True)
     _record_ontology_change(conn, ws, {"op": "update_mapping", "column": m["source_column"], "changes": values},
                             actor=by.user["email"])
     return done

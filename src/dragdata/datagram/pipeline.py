@@ -884,6 +884,7 @@ def remove_file(conn: Connection, ws: str, file_id: str, reason: str) -> set[str
     conn.execute(T.records.delete().where(T.records.c.file_id == file_id))
     conn.execute(T.files.update().where(T.files.c.id == file_id).values(deleted_at=T.now(), status="DELETED"))
     recompute_objects(conn, ws, touched, None, reason, touched)
+    value_links.tie(conn, ws, touched=touched, goal=True)
     tell_again(conn, ws)
     return touched
 

@@ -216,6 +216,7 @@ def _merge(conn: Connection, run: Any) -> tuple[dict, bool]:
         mine[stays.id] |= mine[goes.id]
         changed = changed - {goes.id} | {stays.id}
     recompute_objects(conn, ws, changed, None, "merged with likely duplicates", recount=True)
+    value_links.tie(conn, ws, touched=changed, goal=True)
     return {"merged": merged, "left": left, **({"after": rows[-1][0]} if rows else {})}, len(rows) == AT_ONCE
 
 

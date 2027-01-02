@@ -150,6 +150,7 @@ def settle_links(conn: Connection, ids: list[str]) -> None:
 
 def turn_the_page(engine: Engine) -> str | None:
     """Bring one workspace up to date with rows that started or ended since it was last looked at."""
+    from . import value_links  # both build on this module
     from .pipeline import _resolve_owner_object, recompute_objects
     now = today()
     with engine.begin() as conn:
@@ -160,6 +161,7 @@ def turn_the_page(engine: Engine) -> str | None:
                             .with_for_update(skip_locked=True)).all()
         objects = {_resolve_owner_object(conn, ws, oid) for oid in {r.object_id for r in rows}}
         recompute_objects(conn, ws, objects, None, f"dated rows on {now}")
+        value_links.tie(conn, ws, touched=objects, goal=True)  # another record may have the number now that one of these had
         for due in {next_change(r.valid_from, r.valid_to, now) for r in rows}:
             for part in _parts(r.record_id for r in rows if next_change(r.valid_from, r.valid_to, now) == due):
                 conn.execute(T.value_periods.update().where(P.record_id.in_(part)).values(due=due))

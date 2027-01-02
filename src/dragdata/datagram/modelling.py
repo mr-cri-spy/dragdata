@@ -99,7 +99,8 @@ class NewLink(_Strict):
     target_type_id: str = Field(max_length=40)
     description: str = Field(default="", max_length=1000)
     column: str | None = Field(default=None, min_length=1, max_length=100)  # of a file about the first type
-    property: str | None = Field(default=None, min_length=1, max_length=100)  # of the first type, whose values identify the second
+    property: str | None = Field(default=None, min_length=1, max_length=value_links.LONGEST)  # of the first type, whose values identify the second
+    target_property: str | None = Field(default=None, min_length=1, max_length=120)  # of the second type, where that is not its key
 
 
 # --------------------------------------------------------------------------- saying it
@@ -296,8 +297,11 @@ def add_link(conn: Connection, ws: str, d: NewLink, user: dict) -> dict:
     via = f"manual:{name}"
     if d.column and d.property:
         raise ActionError("A link goes by a column of a file or by a property, not both")
+    goal = d.target_property if d.target_property != target["key_property"] else None
+    if goal and not d.property:
+        raise ActionError(f"Say which property of {source['name']} has the same values as {goal} of {target['name']}")
     if d.property:
-        via = value_links.VALUES + _names_another(conn, ws, source, target, links, d.property, user)
+        via = value_links.VALUES + _names_another(conn, ws, source, target, links, d.property, goal, user)
     elif d.column:
         if source["origin"] in FIXED or not target["key_property"]:
             raise ActionError(f"No column can fill in a link from {source['name']} to {target['name']}")
@@ -310,27 +314,32 @@ def add_link(conn: Connection, ws: str, d: NewLink, user: dict) -> dict:
         if View.load(conn, ws).hides(source["id"], held):  # a link shows the value to everyone, as the key of a record
             raise ActionError(f"Not everyone may see {held}, and a link would show it, so {d.column} cannot fill in a link", 409)
     lid = ensure_link_type(conn, ws, source["id"], target["id"], via[:120], name, d.description.strip() or "Added by hand", status="approved")
+    if goal:
+        conn.execute(T.link_goals.insert().values(link_type_id=lid, property=goal))
     return {"id": lid, **({"linked": value_links.tie(conn, ws, only=lid)} if d.property else {})}
 
 
-def _names_another(conn: Connection, ws: str, source: dict, target: dict, links: list[dict], name: str, user: dict) -> str:
-    """The property, if its values can say which record of ``target`` is meant."""
+def _names_another(conn: Connection, ws: str, source: dict, target: dict, links: list[dict], name: str, goal: str | None, user: dict) -> str:
+    """The property, if its values can say which record of ``target`` is meant, by its key or by ``goal``."""
     for tid in sorted({source["id"], target["id"]}):  # held, so that a file that is being loaded is there before this or sees the link
         _type(conn, ws, tid)
-    p = next((p for p in source["properties"] if p["name"] == name), None)
-    if p is None:
-        raise ActionError(f"{source['name']} has no property {name}", 404)
-    _may_see(conn, ws, source, name, user)
-    if source["origin"] in FIXED or not target["key_property"]:
+    for t, prop in ((source, name), *([(target, goal)] if goal else [])):
+        p = next((p for p in t["properties"] if p["name"] == prop), None)
+        if p is None:
+            raise ActionError(f"{t['name']} has no property {prop}", 404)
+        _may_see(conn, ws, t, prop, user)
+        if not value_links.plain(p.get("type")):
+            raise ActionError(f"{prop} does not hold one plain value, so it cannot name a record")
+    if source["origin"] in FIXED or not (goal or target["key_property"]):
         raise ActionError(f"No property can link {source['name']} to {target['name']}")
-    if not value_links.plain(p.get("type")):
-        raise ActionError(f"{name} does not hold one plain value, so it cannot name a record")
-    if source["id"] == target["id"] and name == source["key_property"]:
+    if source["id"] == target["id"] and name == (goal or source["key_property"]):
         raise ActionError(f"{name} says which {source['name']} it is, so it would link each one to itself")
     if old := next((lt for lt in links if lt["target_type_id"] == target["id"] and lt["via_property"] == value_links.VALUES + name), None):
         raise ActionError(f"{name} already fills in the link {old['name']}", 409)
-    if View.load(conn, ws).hides(source["id"], name):  # a link shows the value to everyone, as the key of a record
-        raise ActionError(f"Not everyone may see {name}, and a link would show it, so it cannot fill in a link", 409)
+    everyone = View.load(conn, ws)
+    for tid, prop in ((source["id"], name), *([(target["id"], goal)] if goal else [])):
+        if everyone.hides(tid, prop):  # a link shows the value to everyone, as the key of a record or as that of the other end
+            raise ActionError(f"Not everyone may see {prop}, and a link would show it, so it cannot fill in a link", 409)
     return name
 
 
@@ -386,7 +395,7 @@ def delete_property(conn: Connection, ws: str, type_id: str, name: str, user: di
         raise ActionError(f"{name} says {'which' if name == t['key_property'] else 'what'} {t['name']} it is, so it stays", 409)
     _unfilled(conn, ws, t, name, "so it stays")
     _unused(conn, ws, t, name, "so it stays", user)
-    if by := value_links.of_type(conn, ws, type_id, [name]):
+    if by := value_links.of_type(conn, ws, type_id, [name]) or value_links.to_type(conn, ws, type_id, [name]):
         raise ActionError(f"The link {by[0].name} goes by {name}, so it stays", 409)
     conn.execute(T.object_types.update().where(T.object_types.c.id == type_id).values(
         properties=[p for p in t["properties"] if p["name"] != name], version=t["version"] + 1, updated_at=T.now()))

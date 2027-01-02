@@ -453,6 +453,7 @@ def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: 
         review_task_id=review_task_id, created_at=T.now()))
     if not together:
         recompute_objects(conn, ws, {survivor}, None, f"merged {b.title} into {a.title}", recount=True)
+        value_links.tie(conn, ws, touched={survivor}, goal=True)  # a value that both had names one record now
     return {"merge_id": mid, "survivor": survivor, "merged": merged, "moved_links": len(moved_links),
             "moved_assertions": len(moved_assertions)}
 
