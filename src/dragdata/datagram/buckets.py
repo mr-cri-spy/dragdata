@@ -187,7 +187,7 @@ def read(c: S.Bucket, secret: str, settings: Settings, opener: S.Opener | None =
     return _together(c, settings, ((key, one(key, packed), ext) for key, (ext, packed) in zip(keys, kinds))), "json"
 
 
-def _together(c: S.Bucket | S.Mail | S.Folder, settings: Settings, files: Iterable[tuple[str, bytes, str]]) -> bytes:
+def _together(c: S.Bucket | S.Mail | S.Sftp | S.Folder, settings: Settings, files: Iterable[tuple[str, bytes, str]]) -> bytes:
     """The rows of all files, those of the oldest first. A row with the same key as an earlier one takes its place.
 
     They are written as JSON: in a CSV file a row without a key could be taken for the totals of those above it, and a file whose

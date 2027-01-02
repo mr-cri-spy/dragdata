@@ -9,8 +9,8 @@ description = "A time-aware, explainable tax knowledge graph demonstrator"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1", "pydantic>=2.8,<3", "networkx>=3.3,<4", "rdflib>=7,<8", "pypdf>=7.2,<8",
-  # DataGram Core: durable storage and multi-format extraction (all MIT/BSD-licensed).
-  "sqlalchemy>=2.0.36,<3", "psycopg[binary]>=3.2,<4", "pymysql>=1.2,<2", "openpyxl>=3.1,<4", "xlrd>=2.0,<3", "python-docx>=1.1.1,<2",
+  # DataGram Core: durable storage, sources and multi-format extraction (MIT or BSD, except psycopg and paramiko: LGPL).
+  "sqlalchemy>=2.0.36,<3", "psycopg[binary]>=3.2,<4", "pymysql>=1.2,<2", "paramiko>=5.1,<6", "openpyxl>=3.1,<4", "xlrd>=2.0,<3", "python-docx>=1.1.1,<2",
   "defusedxml>=0.7,<1",
   # Tables in PDF files (MIT). Not pdfplumber: it needs Pillow, which often has open advisories.
   "pdfminer.six>=20260107",

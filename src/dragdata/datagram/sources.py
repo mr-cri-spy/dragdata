@@ -11,10 +11,11 @@
 * **Or the other system sends its rows**, and the pull reads the table they change: see ``intake``.
 * **Or the newest file of a bucket is read**, where another system leaves one every night: see ``buckets``.
 * **Or a file that comes by email**, from a sender that the owner names: see ``mailbox``.
+* **Or a file on an SFTP server**, as banks and carriers offer: see ``sftp_files``.
 * **Or a web API is asked for its rows**, page by page: see ``web_pages``.
 * **Or Tally is asked**, when it is open on the same computer: see ``tally``.
 * **Or a folder of this computer is read**, the one that was chosen at the computer itself: see ``drop_folder``.
-* **Public internet only**, except for these two, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
+* **Public internet only**, except for these two, with verified TLS, or for SFTP with the server key that an owner confirmed. Addresses are checked and pinned as for webhooks, and again at
   every redirect. Passwords and tokens are stored encrypted and never returned.
 """
 from __future__ import annotations
@@ -207,6 +208,44 @@ class Mail(_Config):
         return self
 
 
+class Sftp(_Config):
+    """A file on an SFTP server. With a * in its path, the newest one that fits, or every one."""
+    kind: Literal["sftp"]
+    host: str = Field(min_length=3, max_length=253, pattern=r"^[A-Za-z0-9.-]+$")
+    port: int = Field(default=22, ge=22, le=65535)
+    # Nobody else vouches for an SFTP server, as others do for a web address. So an owner says which key is the right one. Empty: to see it
+    host_key: str = Field(default="", max_length=400)
+    user: str = Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f]+$")
+    path: str = Field(min_length=1, max_length=1000, pattern=r"^[^\x00-\x1f]+$")  # from where the login starts, or from the top with a /
+    every_file: bool = False
+    key: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(default_factory=list, max_length=3)
+    _file: str = PrivateAttr(default="")
+    _files: int = PrivateAttr(default=1)
+
+    @model_validator(mode="after")
+    def _complete(self) -> Sftp:
+        if 22 < self.port < 1024:
+            raise ValueError("The port has to be 22, or 1024 and more")
+        if self.host_key.strip():
+            m = _PRINT.search(self.host_key)  # also out of the line that ssh-keygen prints
+            if m is None:
+                raise ValueError("The fingerprint of the server looks like SHA256: and 43 letters, digits, + or / after it")
+            self.host_key = m[0]
+        else:
+            self.host_key = ""
+        self.path = self.path.strip()
+        if any(p in ("", ".", "..") for p in self.path.removeprefix("/").split("/")):
+            raise ValueError("Say which file of the folder, such as out/orders-*.csv")
+        if self.every_file and "*" not in self.path:
+            raise ValueError("To read every file, put a * in the path where their names differ")
+        if self.key and not self.every_file:
+            raise ValueError("Columns that tell rows apart are only needed when every file is read")
+        return self
+
+
+_PRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}(?![A-Za-z0-9+/])")
+
+
 class Folder(_Config):
     """Files in the one folder that was chosen at the computer itself (drop_folder.py). Without a path, only to see what is there."""
     kind: Literal["folder"]
@@ -256,8 +295,8 @@ class Pushed(_Config):
 
 
 Database = Postgres | MySQL
-Config = Annotated[Postgres | MySQL | WebFile | WebApi | Bucket | Mail | Folder | Tally, Field(discriminator="kind")]
-Outside = Postgres | MySQL | WebFile | WebApi | Bucket | Mail | Folder | Tally | Pushed
+Config = Annotated[Postgres | MySQL | WebFile | WebApi | Bucket | Mail | Sftp | Folder | Tally, Field(discriminator="kind")]
+Outside = Postgres | MySQL | WebFile | WebApi | Bucket | Mail | Sftp | Folder | Tally | Pushed
 
 
 def csv_link(url: str) -> str:
@@ -275,7 +314,7 @@ def host_of(c: Outside) -> str:
         return ""
     if isinstance(c, Tally | Folder):
         return "localhost"
-    return c.host if isinstance(c, Database | Mail) else urllib.parse.urlsplit(c.url).hostname or ""
+    return c.host if isinstance(c, Database | Mail | Sftp) else urllib.parse.urlsplit(c.url).hostname or ""
 
 
 # --------------------------------------------------------------------------- reading
@@ -528,6 +567,9 @@ def read(c: Outside, secret: str, settings: Settings) -> tuple[bytes, str]:
     if isinstance(c, Mail):
         from . import mailbox  # it builds on this module
         return mailbox.read(c, secret, settings)
+    if isinstance(c, Sftp):
+        from . import sftp_files  # it builds on this module
+        return sftp_files.read(c, secret, settings)
     if isinstance(c, Tally):
         from . import tally  # it builds on this module
         return tally.read(c, settings)
@@ -554,13 +596,16 @@ def look(c: Outside, secret: str, settings: Settings) -> dict:
     if isinstance(c, Tally):
         from . import tally  # it builds on this module
         return tally.look(c, settings)
+    if isinstance(c, Sftp) and not c.host_key:
+        from . import sftp_files  # it builds on this module
+        return {"host_keys": sftp_files.shown(c)}
     if isinstance(c, Folder) and not c.path:
         from . import drop_folder  # it builds on this module
         return {"names": drop_folder.names(settings)}
     body, fmt = read(c, secret, settings)
     t = _table(body, fmt, settings)
     seen = {"columns": t.columns, "rows": [[cell(r.get(n)) for n in t.columns] for r in t.rows[:5]]}
-    return seen | {"file": c._file, "files": c._files} if isinstance(c, Bucket | Mail | Folder) else seen
+    return seen | {"file": c._file, "files": c._files} if isinstance(c, Bucket | Mail | Sftp | Folder) else seen
 
 
 def cell(value: object) -> str:
@@ -587,7 +632,7 @@ def _load(row, settings: Settings) -> tuple[Outside, str]:
     from .assistant import _fernet
     c = row["config"]
     config: Outside = {"postgres": Postgres, "mysql": MySQL, "push": Pushed, "api": WebApi, "bucket": Bucket, "mail": Mail,
-                       "folder": Folder, "tally": Tally}.get(c["kind"], WebFile).model_validate(c)
+                       "sftp": Sftp, "folder": Folder, "tally": Tally}.get(c["kind"], WebFile).model_validate(c)
     try:
         return config, _fernet(settings).decrypt(row["ciphertext"].encode()).decode()
     except InvalidToken as exc:
@@ -601,6 +646,8 @@ def create(conn: Connection, settings: Settings | None, ws: str, name: str, conf
     s = T.data_sources
     if isinstance(config, Database) and not config.table:
         raise SourceError("Choose a table or view")
+    if isinstance(config, Sftp) and not config.host_key:
+        raise SourceError("Confirm the key of the server first")
     if isinstance(config, Tally):
         from . import tally  # it builds on this module
         if settings is None or not settings.tally:
@@ -699,7 +746,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                     if isinstance(config, Pushed):
                         I.fill(conn, row["id"], config)
             got = R.obtain(engine, store, settings, row, config, secret, reader or read)
-            if isinstance(config, Bucket | Mail | Folder) and config._file:
+            if isinstance(config, Bucket | Mail | Sftp | Folder) and config._file:
                 got.message = ". ".join(filter(None, [f"Read {config._file}" if config._files == 1 else f"Read {config._files:,} files, the newest is {config._file}", got.message]))
             if isinstance(config, Tally) and config._left:
                 got.message = ". ".join(filter(None, [f"{config._left:,} {'voucher' if config._left == 1 else 'vouchers'} without a readable number or amount left out", got.message]))
