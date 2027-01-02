@@ -75,6 +75,12 @@ industry knowledge on top. The IRS tax model is the first pack.
   employee work. A list of the employees themselves keeps its key. A sheet "as on" a day, such as stock or dues, takes the place of the
   [earlier day](DATAGRAM_VALID_TIME.md#lists-for-one-day). Limits: a corrected sheet has to replace the earlier one under the same file name, or both count; and a sheet that was loaded before this
   has to be processed again.
+- **A column for each month.** A sheet with Customer, Apr-26, May-26, Jun-26 and Total is read as a list with a row for each customer and month, so
+  totals by month or for one quarter work. Two columns in each month, such as Qty and Value, stay two columns. Names without a year
+  are read if a title or the name of the file gives the financial year, such as 2026-27, which starts in April. A column that adds the months up is left out. Empty
+  cells make no row, as unknown is not zero. Each row says which column it came from. The sheet stays as it is if it has fewer than three
+  months, if a month holds anything but numbers, or if there is another number, such as an opening balance, that would count once for each month.
+  A sheet that was loaded before this has to be processed again. Tables in PDF and Word files are not read this way.
 - **One name.** `Employee Name` in a salary sheet and in the list of employees is one property, called as in the file that came first. A type
   that already has both keeps both.
 - **Merged cells** in Excel sheets and Word tables. The words of a cell merged over several rows stand for each of them. A number stands only for the first, or it would count twice. A cell merged over several columns belongs to the first.

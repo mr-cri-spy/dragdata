@@ -1344,10 +1344,10 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
         hidden: set[str] = set()  # everyone sees a key, so a column that is hidden from some is none
         settled: set[str] = set()  # columns of codes that are read as their property holds them
         while True:
-            known = said.known_column(t)
-            plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats, plain=hidden, known=known, kept=kept) if plain is None \
+            known = None if t.about else said.known_column(t)
+            plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats, plain=hidden, known=known, kept=kept, about=t.about) if plain is None \
                 else plan_made(t, prof, concepts, repeats, plain | hidden, kept)
-            if said or said.view:  # what a person wrote down counts more than what the table looks like
+            if (said or said.view) and not t.about:  # what a person wrote down counts more than what the table looks like
                 about = said.concept_of(t.name)
                 if plain is None and ((key := said.key_column(t, prof)) or about != table_concept(t.name)):
                     plan = plan_own(t, prof, concepts, about, key, repeats, hidden, known, kept)
