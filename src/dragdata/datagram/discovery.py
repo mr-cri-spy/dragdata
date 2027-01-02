@@ -131,6 +131,13 @@ PAPERS = {"vch", "voucher", "ref", "reference", "doc", "document", "entry"}
 REGISTERS = {"register", "voucher", "vch", "entry"}  # what a file of numbered papers is called besides what they are
 PARTS_OF = {"line", "item", "detail", "entry"}
 MONTHS = {"month", "formonth", "salarymonth", "paymonth", "payperiod", "period", "taxperiod", "returnperiod"}
+# What happens to somebody again and again. Leave, sales and payments name the person or the customer, and each of them only once by chance.
+HAPPENINGS = {"leave", "absence", "advance", "payment", "receipt", "collection", "refund", "sale", "purchase", "order", "invoice", "bill",
+              "expense", "claim", "visit", "call", "meeting", "booking", "appointment", "return", "complaint", "delivery", "dispatch",
+              "shipment", "transaction", "timesheet", "interview", "training", "repair"}
+SOMEBODY = {"customer", "cust", "client", "buyer", "debtor", "supplier", "vendor", "seller", "creditor", "party", "ledger", "company", "firm",
+            "employee", "emp", "staff", "worker", "person", "name", "member", "patient", "student", "driver", "agent", "item", "product",
+            "project", "vehicle", "machine", "asset"}
 COUNTS = {"s", "sr", "sl", "sno", "srno", "slno"}  # they count the rows by their name alone
 MAY_COUNT = {"sn", "serial", "row", "line"}  # a serial number can be that of a machine, so these have to run from 1
 
@@ -179,6 +186,11 @@ def is_own_key(column: str, table_name: str) -> bool:
     return is_id_like(column) and (id_concept(column) or concept) == concept
 
 
+def names_somebody(column: str) -> bool:
+    """``Employee``, ``Emp Code`` or ``Customer Name``: whom or what a row is about. It comes again with the next thing that happens."""
+    return singular((id_concept(column) or " ".join(t for t in tokens(column) if t != "name") or "name").split()[-1]) in SOMEBODY
+
+
 def one_month(columns: list[str], profiles: dict[str, dict]) -> str | None:
     """The column that says which month a whole table is for, as in a salary sheet. A code that is unique in it comes again next month."""
     for c in columns:
@@ -223,6 +235,9 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
 
     month = None if known else one_month(columns, profiles)
     by_chance = {c for c in (columns if month else repeats or ()) if not is_own_key(c, table_name)}
+    happens = tconcept.split()[-1] in HAPPENINGS and not known and any(profiles[c]["type"] in ("date", "datetime") for c in columns)
+    if happens:
+        by_chance |= {c for c in columns if names_somebody(c)}
     chance = next((c for c in columns if c in by_chance and (c in complete_unique or c == columns[0])
                    and profiles[c]["uniqueness"] == 1.0), None)
     complete_unique = [c for c in complete_unique if c not in by_chance]
@@ -242,7 +257,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         key = complete_unique[0]
         why = f"'{key}' is the first complete, unique identifier column"
     dated = date_columns(columns, profiles)
-    history = _history_key(id_cols, complete_unique, tconcept, existing_concepts, key, dated[0], rows) if dated and rows and not own_key else None
+    history = _history_key(id_cols, complete_unique, tconcept, existing_concepts, key, dated[0], rows) if dated and rows and not own_key and not happens else None
     if dated and history:
         key = history
         why = f"'{key}' repeats, once for each '{dated[0]}': the rows are the history of one object"
@@ -259,6 +274,8 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         why = "no complete, unique identifier: each row becomes its own object identified by its content"
         if month:
             why = f"every row is for the month in '{month}', so a code that is unique here comes again in the next one: each row becomes its own object"
+        elif happens and chance and chance not in (repeats or ()):
+            why = f"each row is one {tconcept}, and whom it is about comes again with the next one: each row becomes its own object"
         elif chance:
             # Neither is named: everyone in the workspace reads this, and the column may be hidden from some.
             why = ("a column that is unique here repeats in an earlier table with the same columns, so it is not the "

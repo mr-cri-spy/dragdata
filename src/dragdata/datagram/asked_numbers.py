@@ -66,6 +66,11 @@ NO_MONEY = {"tax", "gst", "cgst", "sgst", "igst", "vat", "tds", "cess", "discoun
             "off", "opening", "closing", "balance", "days", "qty", "quantity", "id", "no", "number", "paid", "pending", "outstanding"}
 MONEY = {"total": 4, "amount": 4, "gross": 3, "grand": 3, "value": 2, "net": 1, "taxable": -1}
 ABOVE_NAMES = {"earning", "deduction", "allowance", "tax", "amount", "detail"}  # in a heading of two lines, over Basic, PF or Central Tax
+CURRENCY = {"rs", "inr", "rupee", "rupees"}  # "Budget (Rs.)" is the budget
+# What a date tells by being there: an invoice with "Paid on" is paid, and a ticket without "Closed" is open.
+DONE = {w: {w} for w in ("paid", "closed", "resolved", "completed", "delivered", "returned", "cleared")}
+NOT_YET = {"open": {"closed", "resolved", "completed"}, "unpaid": {"paid"}, "unresolved": {"resolved"}, "incomplete": {"completed"},
+           "undelivered": {"delivered"}, "uncleared": {"cleared"}}
 COUNTED = {"quantity": "qty", "units": "qty", "pieces": "qty", "qty": "qty"}
 
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
@@ -135,7 +140,8 @@ def _one(word: str) -> str:
 
 def _words(name: str) -> list[str]:
     """The words of a name. "Party's Name" is kept as ``partySName``."""
-    return [w for w in tokens(re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", name)) if w != "s"]
+    words = [w for w in tokens(re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", name)) if w != "s"]
+    return [w for w in words if w not in CURRENCY] or words
 
 
 def _names(name: str) -> set[str]:
@@ -144,6 +150,11 @@ def _names(name: str) -> set[str]:
 
 def _plainly(name: str) -> str:
     return " ".join(_words(name))
+
+
+def _told_by(props: Iterable[dict], words: set[str]) -> list[str]:
+    """The dates that say when it was paid, closed or the like, such as ``paidOn`` or ``closed``."""
+    return [p["name"] for p in props if p.get("type") in M.DATED and set(_words(p["name"])) - {"on", "at", "date", "time", "day"} in [{w} for w in words]]
 
 
 # --------------------------------------------------------------------------- what is asked
@@ -419,7 +430,8 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
         due = next((p["name"] for p in props if p.get("type") in M.DATED and "due" in _names(p["name"])), None)
         # "Due in October" is about the day when it is due. "Pending in October" is about what was sold then.
         falls_due = due if "due" in a.words and (a.since or any(w in EVERY for w in a.words)) else None
-        if a.owes and not owed and not falls_due or a.overdue and not due:
+        settled = [] if owed else _told_by(props, DONE["paid"])
+        if a.owes and not owed and not falls_due and not settled or a.overdue and not due:
             return None
         if owed:
             left_of = number if number in owed else owed[0]
@@ -430,7 +442,9 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
                 number = left_of  # the amount of what is overdue is what is left of it, but its GST is its GST
         if a.overdue:
             conditions.append({"property": due, "op": "lt", "days_from_today": -a.late})
-        if not owed:
+        if settled:
+            conditions.append({"property": settled[0], "op": "is_empty"})
+        elif not owed:
             notes.append("Those that are settled already are not left out")
         score += 4
         used |= {w for w in left if w in OWE}
@@ -590,6 +604,27 @@ def _named(conn: Connection, ws: str, r: _Read, question: str, view: View, until
     return replace(r, unread=[w for w in r.unread if set(tokens(w)) & set(left)], definition={**r.definition, "conditions": conditions})
 
 
+def _stated(r: _Read, view: View) -> _Read:
+    """Words that are left can say how a record stands: billable by a yes or no, and open or closed by whether a date is there."""
+    if r.either or not r.unread:
+        return r
+    props = [p for p in r.about.properties if not r.about.hides(view, p["name"])]
+    flags = {_plainly(p["name"]): p["name"] for p in props if p.get("type") == "boolean"}
+    left, conditions = list(r.unread), list(r.definition["conditions"])
+    dated = any(c["op"] == "gte" and isinstance(c.get("value"), str) for c in conditions)
+    for w in r.unread:
+        if w in left and (prop := flags.get(w) or flags.get(w[2:] if w[:2] in ("in", "un") else "")):
+            no = "non" in left or w not in flags
+            conditions.append({"property": prop, "op": "eq", "value": not no})
+            left = [x for x in left if x not in (w, "non" if w in flags else w)]
+        elif found := _told_by(props, DONE.get(w) or NOT_YET.get(w) or set()):
+            if len(found) > 1 or dated and w in DONE:  # "closed in October" can be about the day when it was closed
+                return replace(r, unread=[], either=" or ".join([_plainly(x) for x in found[:3]] + (["another date"] if len(found) == 1 else [])))
+            conditions.append({"property": found[0], "op": "is_set" if w in DONE else "is_empty"})
+            left = [x for x in left if x != w]
+    return replace(r, unread=left, definition={**r.definition, "conditions": conditions})
+
+
 def _is(prop: str, values: set[str]) -> dict:
     return {"property": prop, "op": "in", "value": sorted(values)}
 
@@ -624,6 +659,10 @@ def _only(r: _Read) -> Iterator[str]:
             yield r.beside[c["property"]][1]
         elif c["op"] == "in":
             yield f"{name} is {c['value'][0]}"
+        elif c["op"] in ("is_set", "is_empty"):
+            yield f"{name} is {'filled in' if c['op'] == 'is_set' else 'empty'}"
+        elif isinstance(c.get("value"), bool):
+            yield f"{name} is {'yes' if c['value'] else 'no'}"
         elif "days_from_today" in c:
             yield f"{name} is before today" if not c["days_from_today"] else f"{name} is more than {-c['days_from_today']} days ago"
         else:
@@ -635,7 +674,7 @@ def _only(r: _Read) -> Iterator[str]:
 def _sorted(conn: Connection, ws: str, reads: list[_Read], question: str, view: View, until: float | None) -> list[_Read]:
     """The readings that fit best first, with the values that the question names."""
     best = sorted(reads, key=lambda r: (len(r.unread), -r.score))[:6]
-    return sorted((_named(conn, ws, r, question, view, until) if r.unread and not r.either else r for r in best), key=lambda r: (len(r.unread), -r.score))
+    return sorted((_stated(_named(conn, ws, r, question, view, until), view) if r.unread and not r.either else r for r in best), key=lambda r: (len(r.unread), -r.score))
 
 
 def _without(conn: Connection, ws: str, r: _Read, view: View) -> list[str]:

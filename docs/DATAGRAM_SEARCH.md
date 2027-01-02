@@ -76,6 +76,10 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
   from 2026-10-01 to 2026-10-31". Check this line: another column may be the one you meant.
 - **Keep as a metric** saves it under a name of its own, so that dashboards can show it. Words such as "last month" are
   saved as the days they meant when the question was asked.
+- **How a record stands can be asked**: "total of unpaid invoices", "how many tickets are open", "billable hours by employee". A
+  yes-or-no column answers by its name, and a date such as `Paid on` or `Closed` by being filled in or empty, which the answer
+  says. An invoice that is paid in part counts as paid if its date is filled in. "Closed in October" is asked back, as it can
+  mean two dates.
 - It works totals, averages, counts, highest and lowest out, split by one column or by day, week, month, quarter or
   year, for a period, a named value, or amounts above or below a number (also "1 lakh" and "2 crore").
 - **Values of linked records count too**: "total sales by the customer's city" or "sales in Pune", where the city is a column of

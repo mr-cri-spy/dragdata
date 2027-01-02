@@ -186,3 +186,30 @@ def test_what_was_asked_about_lines_is_closed_when_there_are_enough_to_tell(dg, 
     while matching.look_one(dg.rt.engine):
         pass
     assert asked() == 0
+
+
+@pytest.mark.parametrize("head, first, second", [
+    ("Employee,Type,From,Days", "Ravi Kale,Sick,2026-10-06,2", "Ravi Kale,Casual,2026-11-06,1"),
+    ("Emp Code,Type,From,Days", "E01,Sick,2026-10-06,2", "E01,Casual,2026-11-06,1")])
+def test_the_next_leave_of_a_person_does_not_replace_the_first(dg, w, head, first, second):
+    dg.upload(w.ws, csv("Leave Oct.csv", head, first, "E02,Casual,2026-10-12,1"))
+    dg.upload(w.ws, csv("Leave Nov.csv", head, second, "E02,Casual,2026-11-12,1"))
+    assert types(w)["Leave"]["object_count"] == 4 and types(w)["Leave"]["key_property"] is None
+
+
+def test_payments_are_linked_to_their_customer_and_are_no_customers(dg, w):
+    dg.upload(w.ws, csv("customers.csv", "customer_id,name", "C1,Asha", "C2,Balaji"))
+    for month in (10, 11):
+        dg.upload(w.ws, csv(f"payments_{month}.csv", "customer_id,paid_on,amount", f"C1,2026-{month}-05,100", f"C2,2026-{month}-06,200"))
+    assert {n: t["object_count"] for n, t in types(w).items()} == {"Customer": 2, "Payment": 4}
+    assert [x["name"] for x in w.get("ontology")["link_types"]] == ["Payment → Customer"]
+
+
+@pytest.mark.parametrize("name, columns, row, key", [
+    ("payments", ["txn_id", "customer_id", "date"], ["T1", "C1", "2026-10-05"], "txn_id"),
+    ("orders", ["order_id", "customer_id", "date"], ["O1", "C1", "2026-10-05"], "order_id"),
+    ("employees", ["Employee", "Joined"], ["Ravi", "2020-01-05"], "Employee"),
+    ("kyc", ["customer_id", "checked_on"], ["C1", "2026-10-05"], "customer_id"),
+    ("payments", ["customer_id", "amount"], ["C1", 5], "customer_id")])
+def test_what_still_identifies_a_row(name, columns, row, key):
+    assert plan(name, columns, row, [str(row[0]) + "x", *row[1:]]).key_column == key

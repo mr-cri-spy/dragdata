@@ -142,3 +142,9 @@ def test_a_row_without_a_key_stays_the_same_object_however_its_column_is_read(w)
     w.load("slabs_feb.csv", "goods,city,gst\nBolt,Pune,18%\nNut,Delhi,12\nNut,Pune,5%\n")  # not settled here: 12 or 12%?
     slabs = next(t for t in w.get("ontology")["object_types"] if "goods" in {p["name"] for p in t["properties"]})
     assert slabs["object_count"] == 4
+
+
+@pytest.mark.parametrize("text, value", [("3 lakh", 300_000), ("1.5 Lakhs", 150_000), ("Rs. 2 crore", 20_000_000), ("2lac", 200_000), ("-1 lakh", -100_000),
+                                         ("5 Cr", None), ("lakh", None), ("1 lakh 20", None), ("3 lakh people", None), ("(3) lakh", None)])
+def test_lakh_and_crore_in_words(text, value):
+    assert parse_number(text) == value
