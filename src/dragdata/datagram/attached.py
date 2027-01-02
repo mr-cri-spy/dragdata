@@ -83,6 +83,12 @@ def number(v: Any) -> str | None:
     return m[2] if m else None
 
 
+def named(v: str) -> str:
+    """The name of the file that a value names, without its number."""
+    m = _VALUE.fullmatch(v)
+    return m[1] if m else v
+
+
 def holds(kind: str | None) -> bool:
     """Whether a property of this kind holds files."""
     return kind in (KIND, MANY)
@@ -94,11 +100,17 @@ def numbers(v: Any) -> list[str]:
 
 
 def among(v: Any, now: Any) -> list:
-    """What a property for several files holds once this one is added to those it has."""
-    before = [x for x in lists.each(now) if x not in (None, "")]
-    if len(before) >= MOST:
-        raise AttachError(f"A property holds up to {MOST} files. Take one off first", 409)
-    return [*before, v]
+    """What a property for several files holds once this one, or each of these, is added to those it has."""
+    before, more = [x for x in lists.each(now) if x not in (None, "")], lists.each(v)
+    if len(before) + len(more) > MOST:
+        raise AttachError(f"A property holds up to {MOST} files" + (
+            f", and this one has {len(before)}. Take some off first" if len(more) > 1 and before else ". Take one off first"), 409)
+    return [*before, *more]
+
+
+def is_held(v: Any) -> bool:
+    """Whether a run writes this value down: a file that it holds, or several."""
+    return any(isinstance(x, Held) for x in lists.each(v))
 
 
 def used(conn: Connection, ws: str) -> int:

@@ -77,6 +77,10 @@ class Linked:
         """The result where nothing is linked."""
         return () if self.how == "list" else Decimal(0) if self.how in ("count", "total", "different") else None
 
+    def told_by(self, props: dict) -> bool:
+        """Whether a record that is only referred to already tells this: a salary sheet names the employee, whose own file never came."""
+        return self.how == "value_of" and self.only is None and len(self.names) == 1 and all(props.get(n) not in (None, "") for n in self.names)
+
     @property
     def pairs(self) -> set[tuple[str, str]]:
         """The (type, stored property) pairs behind it, also those of records one link further."""
@@ -187,9 +191,15 @@ def load(conn: Connection, ws: str, made: Calculated, wanted: Iterable[str], tod
         found = _records(conn, ws, way, owners, ids, past)
         if any(s.how == "list" for s in specs):  # always in the same order, and in the same one for every list of these records
             found = iter(sorted(found, key=lambda r: r[0]))
-        for oid, props in found:
+        for oid, stored, stub in found:
+            props = None if stub else stored
             get = way.calculated.reader(props or {}, reads, today, dict.fromkeys(further.specs) if props is None else further.of(oid))
             for s, tally in zip(specs, tallies):
+                if stub and s.value is not None and s.told_by(stored):
+                    value = _run(s.value, way.calculated.reader(stored, reads, today, dict.fromkeys(further.specs)), today)
+                    for owner in owners[oid]:
+                        tally[owner].append(value)
+                    continue
                 counts = True if s.only is None else _run(s.only, get, today)
                 if counts is False:
                     continue
@@ -218,11 +228,12 @@ def _at_once(conn: Connection, ws: str, way: Way, specs: list[Linked], today: da
         return False
     tallies: list[dict[str, list]] = [defaultdict(list) for _ in specs]
     known: dict[tuple, list[tuple[bool, Any]]] = {}  # for each value to work out, whether such a record counts, and what it gives
-    for owner, n, key, props in found:
+    for owner, n, key, stored, stub in found:
         if (each := known.get(key)) is None:
-            get = way.calculated.reader(props or {}, reads, today)
+            nothing, told = way.calculated.reader({}, reads, today), way.calculated.reader(stored, reads, today)
             each = known[key] = []
             for s in specs:
+                get = told if not stub or s.told_by(stored) else nothing
                 counts = True if s.only is None else _run(s.only, get, today)
                 each.append((counts is not False, None if counts is None or counts is False else Decimal(1) if s.value is None else _run(s.value, get, today)))
         for (counted, value), tally in zip(each, tallies):
@@ -308,21 +319,21 @@ def _pairs(conn: Connection, ws: str, way: End, ids: Collection[str] | None, pas
 
 
 def _records(conn: Connection, ws: str, way: Way, wanted: Collection[str], ids: Collection[str] | None,
-             past: tuple[Past, date] | None) -> Iterator[tuple[str, dict | None]]:
-    """The linked records with their values. None for one that was only referred to: nothing is known about it."""
+             past: tuple[Past, date] | None) -> Iterator[tuple[str, dict, bool]]:
+    """The linked records with their values, and whether one was only referred to: then only what was said there is known about it."""
     if past:
         from .past import end_of
         for oid in wanted:
             if state := past[0].state(oid, end_of(past[1])):
-                yield oid, None if state.is_stub else state.properties
+                yield oid, state.properties or {}, bool(state.is_stub)
         return
     o = T.objects.c
     q = sa.select(o.id, o.properties, o.is_stub).where(o.workspace_id == ws, o.status == "active")
     if ids is None and len(wanted) > 500:
         for r in conn.execute(q.where(o.object_type_id == way.type_id)):
             if r.id in wanted:
-                yield r.id, None if r.is_stub else r.properties or {}
+                yield r.id, r.properties or {}, bool(r.is_stub)
         return
     for some in _parts(wanted):
         for r in conn.execute(q.where(o.id.in_(some))):
-            yield r.id, None if r.is_stub else r.properties or {}
+            yield r.id, r.properties or {}, bool(r.is_stub)

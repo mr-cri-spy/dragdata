@@ -37,6 +37,8 @@ def w(dg_with):
     w.call("PUT", "action-types", {"name": "sign", "title": "Sign the deal", "object_type_id": w.t, "requires_approval": False, "parameters": [
         {"name": "contract", "type": "file"}, {"name": "photo", "type": "file", "required": False}],
         "edits": [{"op": "set_property", "property": p, "parameter": p} for p in ("contract", "photo")]})
+    w.call("PUT", "action-types", {"name": "scan", "title": "Keep the scans", "object_type_id": w.t, "requires_approval": False, "parameters": [
+        {"name": "scans", "type": "file", "several": True}], "edits": [{"op": "set_property", "property": "scans", "parameter": "scans"}]})
     w.call("PUT", "action-types", {"name": "move", "title": "Move the deal", "object_type_id": w.t, "requires_approval": False, "parameters": [{"name": "city"}],
                                    "edits": [{"op": "set_property", "property": "city", "parameter": "city"}],
                                    "checks": [{"parameter": "city", "op": "ne", "value": "Nowhere", "message": "That is no city"}]})
@@ -297,6 +299,14 @@ def test_the_python_library(w, tmp_path):
             pass
         assert none.runs == [] and _runs(w) == 3
         assert dg.actions.move(d1, city="Surat", why=WHY).status == "waiting"  # no longer collected
+        lost, scans = _lose_one(w, "/actions/scan"), [lib.NewFile("1.pdf", b"one"), lib.NewFile("2.pdf", b"two")]
+        before = len(_kept(w))
+        with pytest.raises(lib.DataGramError):
+            dg.actions.scan(d1, scans=scans, why=WHY, key="scans-key")
+        assert dg.actions.scan(d1, scans=scans, why=WHY, key="scans-key").status == "waiting" and len(_kept(w)) == before + 2
+        assert lost and not dg._files and [type(x).__name__ for x in scans] == ["NewFile"] * 2
+        _decide(w, "approve", 2)
+        assert [(f.name, f.read()) for f in dg.objects(lib.Deal).get("D1").scans] == [("1.pdf", b"one"), ("2.pdf", b"two")]
     finally:
         next(serve, None)
 
@@ -316,9 +326,13 @@ const runs: Run[] = await dg.together(() => {
 const tried = await dg.together(() => { void dg.actions.move(d2, { city: "Surat" }, { why }); }, { checkOnly: true });
 const wrong = await dg.together(() => { void dg.actions.move(d2, { city: "Nowhere" }, { why }); }).catch((e: unknown) => String(e));
 const inside = await dg.together(() => { void dg.together(() => {}).catch(() => {}); });
+const scans = [new NewFile("1.pdf", new Blob(["one"])), new NewFile("2.pdf", new Blob(["two"]))];
+const scanned = await dg.actions.scan(d1, { scans }, { why });
+// @ts-expect-error one file is not a list
+const nor = () => dg.actions.scan(d1, { scans: file }, { why });
 // @ts-expect-error a file is not text
 const no = () => dg.actions.sign(d1, { contract: "contract.pdf" }, { why });
-console.log(JSON.stringify({ lost, one: one.status, runs: runs.map((r) => [r.action, r.status]), tried: tried[0]?.status, wrong, inside: inside.length, no: typeof no }));
+console.log(JSON.stringify({ lost, one: one.status, runs: runs.map((r) => [r.action, r.status]), tried: tried[0]?.status, wrong, inside: inside.length, no: typeof no, nor: typeof nor, scanned: scanned.status, scans: scans.every((x) => x instanceof NewFile) }));
 """
 
 
@@ -341,9 +355,10 @@ def test_the_typescript_library(w, tmp_path):
         next(serve, None)
     out = json.loads(r.stdout)
     assert "503" in out.pop("lost") and "number 1, move" in out.pop("wrong")
-    assert out == {"one": "waiting", "runs": [["sign", "waiting"], ["move", "waiting"]], "tried": "possible", "inside": 0, "no": "function"}
-    assert _runs(w) == 3 and len(_kept(w)) == 3
-    _decide(w, "approve", 3)
+    assert out == {"one": "waiting", "runs": [["sign", "waiting"], ["move", "waiting"]], "tried": "possible", "inside": 0, "no": "function", "nor": "function", "scanned": "waiting", "scans": True}
+    assert _runs(w) == 4 and len(_kept(w)) == 5
+    _decide(w, "approve", 4)
+    assert [attached.named(v) for v in w.now("D1")["scans"]] == ["1.pdf", "2.pdf"]
     assert w.now("D1")["contract"].startswith("\u0915.pdf [") and w.now("D2")["city"] == "Agra"
 
 
@@ -366,6 +381,7 @@ public class App {
     say("tried", dg.checkTogether(why, dg.actions.move(d2).city("Surat")).get(0).status());
     try { dg.together(why, dg.actions.move(d2).city("Nowhere")); } catch (DataGramException exc) { say("wrong", exc.getMessage()); }
     say("none", dg.together(why).size());
+    say("scanned", dg.actions.scan(d1).scans(List.of(new NewFile("1.pdf", new byte[] {49}), new NewFile("2.pdf", new byte[] {50}))).ask(why).status());
   }
 }
 '''
@@ -382,5 +398,5 @@ def test_the_java_library(w, tmp_path):
     finally:
         next(serve, None)
     assert "number 1, move" in out.pop("wrong")
-    assert out == {"lost": "503", "one": "waiting", "runs": "[waiting, waiting]", "tried": "possible", "none": "0"}
-    assert _runs(w) == 3 and len(_kept(w)) == 3
+    assert out == {"lost": "503", "one": "waiting", "runs": "[waiting, waiting]", "tried": "possible", "none": "0", "scanned": "waiting"}
+    assert _runs(w) == 4 and len(_kept(w)) == 5

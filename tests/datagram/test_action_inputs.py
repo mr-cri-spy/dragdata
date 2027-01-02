@@ -81,7 +81,7 @@ def test_a_list_needs_a_property_that_holds_one(w):
 
 @pytest.mark.parametrize("over", [
     {"parameters": [{"name": "tags", "type": "boolean", "several": True}]},
-    {"parameters": [{"name": "contract", "type": "file", "several": True}]},
+    {"parameters": [{"name": "done", "type": "boolean", "several": True}]},
     {"lookups": [{"name": "found", "formula": "tags", "type": "text", "inputs": [{"name": "tags", "parameter": "tags"}]}],
      "edits": [{"op": "set_property", "property": "city", "lookup": "found"}]},
     {"checks": [{"property": "city", "op": "gt", "with_parameter": "tags", "message": "not more"}]},
@@ -353,3 +353,122 @@ def test_an_old_file_makes_room_for_a_new_one(w, monkeypatch):
     monkeypatch.setattr(attached, "room", lambda conn, ws, size, quota, was=attached.room: was(conn, ws, size, rest + 100))
     _upload(w)
     assert _kept(w) == ["contract.pdf"]
+
+
+# ------------------------------------------------------------------ several files in one input
+SCANS = {"name": "scans", "type": "file", "several": True}
+
+
+def _names(w, key="D1", prop="scans"):
+    return [attached.named(v) for v in w.props(key).get(prop) or []]
+
+
+def _holders(w):
+    with w.dg.rt.engine.connect() as conn:
+        return {r.filename: r.object_id for r in conn.execute(sa.select(T.attached_files))}
+
+
+def test_several_files_go_beside_those_that_are_there_and_are_undone(w):
+    _save(w, [SCANS], [_set("scans")])
+    kinds = {p["name"]: p["type"] for p in next(t for t in w.get("ontology")["object_types"] if t["id"] == w.t)["properties"]}
+    assert kinds["scans"] == "list of file", "the first action that fills it in makes it"
+    first = _upload(w, "a.pdf")
+    _run(w, scans=[first, first])
+    assert w.props("D1")["scans"] == [first]
+    more = [_upload(w, "b, signed; new.pdf"), _upload(w, "a.pdf", b"another")]
+    run = _run(w, scans=more)
+    assert w.props("D1")["scans"] == [first, *more]
+    for v, body in zip([first, *more], (PDF, PDF, b"another"), strict=True):
+        r = w.c.get(w.get(f"objects/{w.ids['D1']}/attachments/{attached.number(v)}")["url"])
+        assert r.content == body
+    w.call("POST", f"action-runs/{run['id']}/undo")
+    assert w.props("D1")["scans"] == [first]
+    assert {i["filename"]: i["current"] for i in w.get(f"objects/{w.ids['D1']}/attachments")["items"] if i["id"] != attached.number(more[1])} == {
+        "a.pdf": True, "b, signed; new.pdf": False}
+
+
+def test_several_files_wait_for_approval_and_can_be_opened(w):
+    _save(w, [{**SCANS, "required": False}], [_set("scans")], requires_approval=True)
+    files = [_upload(w, "a.pdf"), _upload(w, "b.pdf", b"second")]
+    run = _run(w, scans=files)
+    assert set(_holders(w).values()) == {run["id"]} and _names(w) == []
+    opened = [w.c.get(w.get(f"action-runs/{run['id']}/files/{attached.number(v)}")["url"]).content for v in files]
+    assert opened == [PDF, b"second"]
+    w.call("POST", f"reviews/{run['review_task_id']}/resolve", {"decision": "approve"})
+    assert w.props("D1")["scans"] == files and set(_holders(w).values()) == {w.ids["D1"]}
+    run = _run(w, scans=[_upload(w, "c.pdf"), _upload(w, "d.pdf")])
+    w.call("POST", f"reviews/{run['review_task_id']}/resolve", {"decision": "reject"})
+    assert _kept(w) == ["a.pdf", "b.pdf"] and _names(w) == ["a.pdf", "b.pdf"]
+    _run(w)  # without any
+
+
+def test_several_files_are_taken_all_or_none(w):
+    _save(w, [SCANS], [_set("scans")])
+    here, used = _upload(w, "here.pdf"), _upload(w, "used.pdf")
+    _run(w, key="D2", scans=[used])
+    said = _run(w, 409, scans=[here, used])["detail"]
+    assert "used.pdf: this file was used already" in said and "[at_" not in said
+    assert _holders(w)["here.pdf"] == "" and _names(w) == []
+    for bad in (["here.pdf"], [5], [here, None, "x"]):
+        _run(w, 422, scans=bad)
+    _run(w, 422, scans=[])
+    _run(w, scans=here)  # one alone, not in a list
+    assert w.props("D1")["scans"] == [here]
+
+
+def test_a_file_of_several_that_went_meanwhile_stops_the_approval(w):
+    _save(w, [SCANS], [_set("scans")], requires_approval=True)
+    files = [_upload(w, "a.pdf"), _upload(w, "b.pdf")]
+    run = _run(w, scans=files)
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.attached_files.update().where(T.attached_files.c.id == attached.number(files[1])).values(deleted_at=T.now()))
+    assert "not there any more" in w.call("POST", f"reviews/{run['review_task_id']}/resolve", {"decision": "approve"}, 409)["detail"]
+    assert _names(w) == [] and _holders(w)["a.pdf"] == run["id"]
+
+
+def test_there_is_room_for_so_many_files(w, monkeypatch):
+    monkeypatch.setattr(attached, "MOST", 3)
+    _save(w, [SCANS], [_set("scans")])
+    files = [_upload(w, f"{i}.pdf") for i in range(4)]
+    assert "up to 3 files" in _run(w, 422, scans=files)["detail"]
+    _run(w, scans=files[:2])
+    assert "this one has 2" in _run(w, 409, scans=files[2:])["detail"] and _names(w) == ["0.pdf", "1.pdf"]
+    _run(w, scans=files[2:3])
+    assert len(_names(w)) == 3
+
+
+def test_several_files_on_a_new_record(w):
+    w.call("PUT", "action-types", {"name": "open_deal", "title": "Open a deal", "object_type_id": w.t, "starts_from": "nothing", "requires_approval": False,
+                                   "parameters": [{"name": "number"}, SCANS], "edits": [{"op": "create_object", "object_type_id": w.t, "key": "number", "if_exists": "change", "values": [
+                                       {"property": "scans", "parameter": "scans"}]}]})
+    for names in (("a.pdf", "b.pdf"), ("c.pdf", "d.pdf")):  # the second time it is there, and keeps what it has
+        files = [_upload(w, n) for n in names]
+        fits = w.call("POST", "action-types/open_deal/fits", {"object_id": None, "parameters": {"number": "D9", "scans": files}})["items"]
+        run = w.call("POST", "action-types/open_deal/runs", {"object_id": None, "parameters": {"number": "D9", "scans": files},
+                                                             "fits": [x["record"] and x["record"]["id"] for x in fits]})
+    with w.dg.rt.engine.connect() as conn:
+        now = conn.execute(sa.select(T.objects.c.properties).where(T.objects.c.id == run["object_id"])).scalar()
+    assert [attached.named(v) for v in now["scans"]] == ["a.pdf", "b.pdf", "c.pdf", "d.pdf"]
+
+
+@pytest.mark.parametrize("name, says", [("contract", "holds one"), ("tags", "does not hold a file")])
+def test_where_several_files_can_go(w, name, says):
+    assert says in str(_save(w, [SCANS], [_set("scans", name)], 422)["detail"])
+
+
+def test_one_file_still_goes_beside_the_others(w):
+    _save(w, [SCANS], [_set("scans")])
+    _run(w, scans=[_upload(w, "a.pdf"), _upload(w, "b.pdf")])
+    _save(w, [{"name": "scans", "type": "file"}], [_set("scans")])
+    _run(w, 422, scans=[_upload(w, "x.pdf"), _upload(w, "y.pdf")])
+    _run(w, scans=_upload(w, "c.pdf"))
+    assert _names(w) == ["a.pdf", "b.pdf", "c.pdf"]
+
+
+def test_an_agent_is_told_that_it_cannot_give_several_files(w):
+    _save(w, [SCANS], [_set("scans")])
+    call = _mcp(w)
+    schema = next(a for a in call("datagram_actions")[0]["actions"] if a["name"] == "close")["input_schema"]["properties"]["scans"]
+    assert schema["type"] == "array" and schema["maxItems"] == attached.MOST and "cannot give one" in schema["description"]
+    said, err = call("datagram_submit_action", action="close", object_id=w.ids["D1"], parameters={"scans": [_upload(w)]}, rationale="A test of its inputs.")
+    assert err and "A person has to" in str(said)

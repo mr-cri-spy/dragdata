@@ -249,6 +249,7 @@ def table_concept(name: str, whole: bool = False) -> str:
             and not re.fullmatch(r"(19|20)\d\d|\d+[a-z]?|[a-z]\d+", t)]
     if not toks:
         return "record"
+    toks = [t for t in toks if len(t) > 1 or not t.isascii()] or toks  # a sheet called B2B does not hold Bs
     toks = [t for t in toks if t not in _MONTHS] or toks  # order_lines_feb holds lines, as order_lines_jan does
     return " ".join([*(toks[:-1] if whole else []), singular(toks[-1])])
 

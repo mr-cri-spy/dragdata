@@ -56,6 +56,7 @@ SAYS = {**dict.fromkeys(("sold", "sell", "selling", "turnover", "revenue", "bill
         **dict.fromkeys(("spent", "spend"), {"expense", "payment"}),
         **dict.fromkeys(("bill", "bills"), {"bill", "invoice"}),
         **dict.fromkeys(("sale", "sales"), {"invoice"})}
+SELLING = {"sold", "sell", "selling", "turnover", "revenue", "billed", "invoiced", "sale", "sales"}
 BUYER, SELLER = {"customer", "client", "buyer", "debtor"}, {"supplier", "vendor", "seller", "creditor"}
 ANYONE = {"party", "particular", "ledger"}
 GOODS = {"item", "product", "good", "material", "article"}
@@ -63,6 +64,7 @@ FILE_WORDS = {"register", "report", "list", "sheet", "export", "data", "statemen
 NO_MONEY = {"tax", "gst", "cgst", "sgst", "igst", "vat", "tds", "cess", "discount", "rate", "price", "percent", "percentage", "limit", "round",
             "off", "opening", "closing", "balance", "days", "qty", "quantity", "id", "no", "number", "paid", "pending", "outstanding"}
 MONEY = {"total": 4, "amount": 4, "gross": 3, "grand": 3, "value": 2, "net": 1, "taxable": -1}
+ABOVE_NAMES = {"earning", "deduction", "allowance", "tax", "amount", "detail"}  # in a heading of two lines, over Basic, PF or Central Tax
 COUNTED = {"quantity": "qty", "units": "qty", "pieces": "qty", "qty": "qty"}
 
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
@@ -292,6 +294,9 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
 
     # The kind of record, by its own name, by what its files are called, or by what people say for it.
     asked = {w: {_one(w)} | SAYS.get(w, set()) for w in left}
+    columns = {x for p in t.properties for x in _names(p["name"])}
+    if columns & SELLER and not columns & BUYER:  # the invoices of suppliers, as in a GSTR-2B, are no sales
+        asked |= {w: {_one(w)} for w in asked if w in SELLING}
     named = [w for w, means in asked.items() if means & (own | files)]
     if own <= {_one(w) for w in named}:
         score += 5
@@ -308,6 +313,10 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
         words = _names(p["name"])
         if p.get("type") in NUMBERS and words <= plain and len(words) > best and words != {"total"}:
             number, best = p["name"], len(words)
+    if number is None:  # "total PF" is the column PF that stands under Deductions
+        parts_of = [p["name"] for p in props if p.get("type") in NUMBERS and (n := _names(p["name"])) - plain <= ABOVE_NAMES
+                    and n & plain - ABOVE_NAMES - MONEY.keys() and n - plain]
+        number = parts_of[0] if len(parts_of) == 1 else None
     if number and not a.counts:
         score += 2
         used |= {w for w in left if _one(COUNTED.get(w, w)) in _names(number)}
@@ -379,7 +388,8 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
                 break
         else:  # "the biggest sale", "which customer owes the most" of the customers themselves
             own_name = row["title_property"] or row["key_property"]
-            if (ranks or a.owes) and named and not who and len(own) == 1 and own_name in {p["name"] for p in props}:
+            itself = any(own <= asked.get(w, set()) for i, w in enumerate(a.words) if i and a.words[i - 1] in EACH)  # net pay by employee, of employees
+            if (ranks or a.owes or itself) and named and not who and len(own) == 1 and own_name in {p["name"] for p in props}:
                 split = {"group_by": own_name}
         if not split and who and (by := _pick(props, BUYER | SELLER | ANYONE) or _pick(beyond, BUYER | SELLER | ANYONE)):
             split = {"group_by": by[0]}
@@ -583,7 +593,7 @@ def _answer(conn: Connection, ws: str, question: str, a: _Asked, view: View, unt
     if r.unread and r.score < 3:
         return None
     if r.unread and not r.either:
-        words = ", ".join(f"“{w}”" for w in dict.fromkeys(r.unread) if w not in EACH)
+        words = ", ".join(f"“{w}”" for w in dict.fromkeys(r.unread) if w not in EACH) or f"“{question.strip()}”"
         return {"answer": f"I did not work this out, because I do not know what {words} {'mean' if ',' in words else 'means'} for {_plainly(r.about.name)} records. "
                           "Use the names of types, columns and values as they are in your files.", "plan": ["Read the question against the names and values in this workspace"]}
     if same and not r.either:

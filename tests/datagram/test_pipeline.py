@@ -36,7 +36,8 @@ def test_brief_example_cross_file_entity_resolution(dg):
     assert sorted(o["key"] for o in accounts) == ["1001", "1002", "1003"]  # reused, not duplicated
     acct = by_key(accounts, "1001")
     detail = dg.client.get(f"/api/dg/workspaces/{ws}/objects/{acct['id']}").json()
-    assert detail["object"]["properties"]["name"] == "John Smith"
+    assert detail["object"]["properties"]["accountName"] == "John Smith"
+    assert "name" not in detail["object"]["properties"], "the account name of the transactions is the same one"
     assert {f["filename"] for f in detail["source_files"]} == {"accounts.csv", "transactions.csv"}
     tx = by_key(objects(dg, ws, "Transaction"), "500")
     tx_detail = dg.client.get(f"/api/dg/workspaces/{ws}/objects/{tx['id']}").json()

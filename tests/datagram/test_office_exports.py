@@ -8,6 +8,7 @@ import pytest
 
 from dragdata.datagram.discovery import property_name
 from dragdata.datagram.extract.tabular import extract_csv, extract_xlsx
+from dragdata.datagram.profiling import table_concept
 
 from .test_written_values import w  # noqa: F401
 
@@ -112,3 +113,57 @@ def test_a_file_in_hindi_keeps_its_columns(w):  # noqa: F811
     w.call("PUT", f"ontology/types/{t['id']}/properties", {"name": "नई", "type": "text"}, 422)  # what is added by hand has a plain name
     got = w.call("POST", "sql", {"query": f'SELECT "दर" AS rate FROM "{t["name"]}" ORDER BY 1'})
     assert [r[0] for r in got["rows"]] == [44, 420]
+
+
+SALARY = [["Orbit Plastics"], ["Salary Sheet for October 2026"],
+          ["Emp Code", "Employee Name", "Days", "Earnings", None, None, "Deductions", None, "Net Pay"],
+          [None, None, None, "Basic", "HRA", "Gross", "PF", "ESI", None],
+          ["E001", "Ravi Kale", 26, 15000, 6000, 21000, 1800, 158, 19042], ["E002", "Sana Shaikh", 25.5, 24000, 9600, 33600, 1800, 0, 31800],
+          [None, "Total", None, 39000, 15600, 54600, 3600, 158, 50842], ["Prepared by", None, None, "Checked by"], ["Director"]]
+
+
+def test_a_salary_sheet():
+    t = sheet(*SALARY, merge=("D3:F3", "G3:H3"))
+    assert t.columns == ["Month", "Emp Code", "Employee Name", "Days", "Earnings Basic", "Earnings HRA", "Earnings Gross", "Deductions PF", "Deductions ESI", "Net Pay"]
+    assert [r["Emp Code"] for r in t.rows] == ["E001", "E002"]
+    assert any("2 line(s) below the total were left out" in n for n in t.notes) and any("holds totals" in n for n in t.notes)
+
+
+def test_a_statement_of_purchases_for_gst():
+    top = ["GSTIN of supplier", "Invoice Details", None, None, "Place of supply", "Tax Amount", None]
+    t = sheet(["Goods and Services Tax - GSTR-2B"], top, [None, "Invoice number", "Invoice Date", "Invoice Value(₹)", None, "Integrated Tax(₹)", "Central Tax(₹)"],
+              ["27BBBBB0000B1Z5", "MC/101", "03/10/2026", 118000, "Maharashtra", 0, 9000], ["24CCCCC0000C1Z5", "SY-77", "09/10/2026", 59000, "Goa", 9000, 0],
+              merge=("A2:A3", "B2:D2", "E2:E3", "F2:G2"))
+    assert t.columns == ["GSTIN of supplier", "Invoice number", "Invoice Date", "Invoice Value(₹)", "Place of supply",
+                         "Tax Amount Integrated Tax(₹)", "Tax Amount Central Tax(₹)"] and len(t.rows) == 2
+
+
+def test_words_below_a_total_that_can_be_records_stay():
+    full = [["Asha", "Pune", 10], ["Bharat", "Goa", 20], ["Total", None, 30]]
+    assert len(sheet(["Name", "City", "Amount"], *full, ["Chetan", "Delhi", None]).rows) == 3  # two of three cells are no signature
+    assert len(sheet(["Name", "City", "Amount"], ["Asha", None, None], *full[1:], ["Chetan", None, None]).rows) >= 3  # others are as short
+
+
+def test_a_sheet_called_b2b_does_not_hold_bs():
+    assert table_concept("GSTR2B_102026 / B2B") == "gstr2" and table_concept("plan b") == "plan" and table_concept("b") == "b"
+
+
+def test_questions_about_them(w):  # noqa: F811
+    book = openpyxl.Workbook()
+    for r in SALARY:
+        book.active.append(r)
+    out = io.BytesIO()
+    book.save(out)
+    w.dg.upload(w.ws, [("Salary Oct.xlsx", out.getvalue())])
+    w.dg.upload(w.ws, [("B2B.csv", b"GSTIN of supplier,Invoice number,Invoice date,Invoice value,Central tax\n"
+                                   b"27BBBBB0000B1Z5,MC/101,2026-10-03,118000,9000\n24CCCCC0000C1Z5,SY-77,2026-10-09,59000,0\n")])
+
+    def ask(q):
+        return w.call("POST", "ask", {"question": q})["answer"]
+
+    assert ask("total PF").startswith("3,600, from 2 salary record(s)")
+    assert all(x in ask("total net pay by employee") for x in ("Ravi Kale: 19,042", "Sana Shaikh: 31,800"))
+    assert ask("total central tax").startswith("9,000")
+    assert "177,000" not in ask("total sales"), "what suppliers billed is no sale"
+    assert "not an answer to the whole question" in ask("employees below reorder level")
+    assert "not an answer" not in ask("show all employees")

@@ -585,7 +585,7 @@ class Client:
 
     def _act(self, name: str, record: Record | None, given: dict[str, Any], why: str, key: str | None, check_only: bool) -> Run:
         ask: dict[str, Any] = {"action": name, "object_id": record.object_id if record else None,
-               "parameters": {k: v if isinstance(v, NewFile) else _sent(v) for k, v in given.items() if v is not None}, "why": why, "key": key}
+               "parameters": {k: _sent(v) for k, v in given.items() if v is not None}, "why": why, "key": key}
         if (many := getattr(self._here, "together", None)) is None:
             return self._send([ask], check_only)[0]
         if check_only:
@@ -603,11 +603,14 @@ class Client:
         try:
             for n, a in enumerate(asks):
                 for k, v in a["parameters"].items():
-                    if isinstance(v, NewFile):  # sent once, also if the program has to ask again after a lost connection
-                        used.append(at := (id(v), n, a["action"], a["object_id"], k))
-                        if at not in self._files:
-                            self._files[at] = v, self._call("POST", f"actions/{a['action']}/files?{urllib.parse.urlencode({'filename': v.name})}", v.content)["value"]
-                        a["parameters"][k] = self._files[at][1]
+                    values = v if isinstance(v, list) else [v]
+                    for i, x in enumerate(values):
+                        if isinstance(x, NewFile):  # sent once, also if the program has to ask again after a lost connection
+                            used.append(at := (id(x), n, a["action"], a["object_id"], k))
+                            if at not in self._files:
+                                self._files[at] = x, self._call("POST", f"actions/{a['action']}/files?{urllib.parse.urlencode({'filename': x.name})}", x.content)["value"]
+                            values = [*values[:i], self._files[at][1], *values[i + 1:]]  # a list that is asked with again keeps its files
+                    a["parameters"][k] = values if isinstance(v, list) else values[0]
             if together:
                 got = self._call("POST", "batch", {"asks": asks, "check_only": check_only})["runs"]
             else:

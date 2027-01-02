@@ -141,9 +141,9 @@ def _same(ws: str, link_type_id: str, own: str, i: int) -> Any:
     return sa.select(each.c.id, sa.func.aggregate_strings(each.c.other, ",").label("ids")).group_by(each.c.id).subquery(f"s{i}")
 
 
-def reached(conn: Connection, ws: str, link_type_id: str, own: str, type_id: str, props: Collection[str]) -> Iterator[tuple[str, int, tuple, dict | None]] | None:
+def reached(conn: Connection, ws: str, link_type_id: str, own: str, type_id: str, props: Collection[str]) -> Iterator[tuple[str, int, tuple, dict, bool]] | None:
     """For each record at the ``own`` end of a kind of link: how many of the active records at the other end have the same values
-    of ``props``, what these are as one key, and as values. None instead of the values of records that are only referred to.
+    of ``props``, what these are as one key, and as values, and whether they are only referred to, so that only some values are known.
     The result as a whole is None if the database cannot look for one of these names."""
     postgres = conn.dialect.name == "postgresql"
     names = sorted(props)
@@ -155,19 +155,18 @@ def reached(conn: Connection, ws: str, link_type_id: str, own: str, type_id: str
     rows = _apart(sa.select(here.label("owner"), OBJ.is_stub, OBJ.properties, (whole.bool_op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).join(
         T.links, there == OBJ.id).where(k.workspace_id == ws, k.link_type_id == link_type_id, k.status == "active", OBJ.workspace_id == ws,
                                         OBJ.object_type_id == type_id, OBJ.status == "active"), postgres, "o")
-    shut = sa.or_(rows.c.shut, rows.c.is_stub)
-    one = _apart(sa.select(rows.c.owner, rows.c.is_stub, sa.case((sa.and_(rows.c.shut, sa.not_(rows.c.is_stub)), sa.cast(rows.c.properties, sa.Text))).label("whole"), *(
-        sa.case((shut, None), else_=sa.cast(rows.c.properties.op("->")(sa.literal(p if postgres else f'$."{p}"', sa.String)), sa.Text)).label(f"p{i}")
+    one = _apart(sa.select(rows.c.owner, rows.c.is_stub, sa.case((rows.c.shut, sa.cast(rows.c.properties, sa.Text))).label("whole"), *(
+        sa.case((rows.c.shut, None), else_=sa.cast(rows.c.properties.op("->")(sa.literal(p if postgres else f'$."{p}"', sa.String)), sa.Text)).label(f"p{i}")
         for i, p in enumerate(names))), postgres, "r")
 
-    def found() -> Iterator[tuple[str, int, tuple, dict | None]]:
-        known: dict[tuple, dict | None] = {}
+    def found() -> Iterator[tuple[str, int, tuple, dict, bool]]:
+        known: dict[tuple, dict] = {}
         for owner, *key, n in conn.execute(sa.select(*one.c, sa.func.count()).group_by(*one.c)):
             raw = tuple(key)
             if raw not in known:
-                stub, text, *each = raw
-                known[raw] = None if stub else json.loads(text) if text is not None else {p: _value(v) for p, v in zip(names, each) if v is not None}
-            yield owner, n, raw, known[raw]
+                _, text, *each = raw
+                known[raw] = json.loads(text) if text is not None else {p: _value(v) for p, v in zip(names, each) if v is not None}
+            yield owner, n, raw, known[raw], bool(raw[0])
     return found()
 
 

@@ -104,8 +104,48 @@ def leave_out_footer(table: Table) -> Table:
     return table
 
 
-def _finished(table: Table) -> Table:
-    return leave_out_totals(leave_out_footer(table))
+def leave_out_signatures(table: Table) -> Table:
+    """Take out the lines below a last total that hold only a few words, such as "Prepared by" and "Checked by" under a salary sheet."""
+    few = max(1, len(table.columns) // 3)
+
+    def filled(row: dict) -> list[str]:
+        return [str(v).strip() for v in row.values() if not is_null(v)]
+
+    total = next((i for i in range(len(table.rows) - 1, 0, -1) if (f := filled(table.rows[i])) and _TOTAL.fullmatch(f[0])), None)
+    below = table.rows[total + 1:] if total else []
+    if not below or any(len(filled(r)) <= few for r in table.rows[:total]) or any(
+            len(f := filled(r)) > few or any(read_number(v) is not None or parse_date(v) for v in f) for r in below):
+        return table
+    assert total is not None
+    table.notes.append(f"{len(below)} line(s) below the total were left out, because they hold only a few words")
+    table.rows, table.locations = table.rows[:total + 1], table.locations[:total + 1]
+    return table
+
+
+_MONTH_NAMES = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_A_MONTH = re.compile(r"(?<![a-z])(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|"
+                      r"nov(?:ember)?|dec(?:ember)?)[\s,.'’/-]*(20\d\d|\d\d)(?!\d)", re.I)
+_FOR_MONTH = re.compile(r"\b(?:for|month)\b", re.I)
+_LIFE = {"birth", "joining", "leaving", "exit", "expiry"}  # dates of a person or a thing, not of the row
+
+
+def keep_month(table: Table, above: list) -> Table:
+    """A line above the names such as "Salary sheet for the month of October 2026" says of every row what no column says. Without it, the
+    sheet of November would read as news about the same rows. So it becomes a column, unless the rows have a date or a month of their own."""
+    lines = [" ".join(str(c) for c in row if not is_null(c)) for row in above]
+    said = {(int(y) % 100, _MONTH_NAMES.index(m[:3].lower()) + 1) for line in lines if _FOR_MONTH.search(line) for m, y in _A_MONTH.findall(line)}
+    named = [set(re.findall(r"[a-z]+", c.lower())) for c in table.columns]
+    if len(said) != 1 or not table.rows or any(n & {"date", "dt", "month", "period"} and not n & _LIFE for n in named):
+        return table
+    (year, month), = said
+    table.columns = ["Month", *table.columns]
+    table.rows = [{"Month": f"20{year:02}-{month:02}-01", **r} for r in table.rows]
+    table.notes.append(f"Each row has the month that is written above the list, {month:02}/20{year:02}")
+    return table
+
+
+def _finished(table: Table, above: list) -> Table:
+    return keep_month(leave_out_totals(leave_out_signatures(leave_out_footer(table))), above)
 
 
 def decode_text(data: bytes) -> tuple[str, str]:
@@ -181,7 +221,8 @@ def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
         out.warnings.append(f"{ragged} row(s) had a different number of fields than the header")
     columns = header + (["_overflow"] if any("_overflow" in r for r in rows) else [])
     name = filename.rsplit(".", 1)[0]
-    out.tables.append(_finished(Table(name=name, part="", columns=columns, rows=rows, locations=locs, notes=notes)))
+    out.tables.append(_finished(Table(name=name, part="", columns=columns, rows=rows, locations=locs, notes=notes),
+                                [r for _, r in numbered[:h]]))
     return out
 
 
@@ -234,10 +275,16 @@ def _two_lines(top, below, values) -> list | None:
             group = over if under and under != over else ""  # with nothing below, it is the name of one column
         if under and group:
             parts.setdefault(group, []).append(under)
-        out.append(f"{group} {under}" if group and under else under or over)
-    # Two groups with the same name in both are no chance. Anything less can be a title, such as "Period, Jan 2026", or names above a record.
+        # "Invoice Details" over "Invoice number" says nothing that "Invoice number" does not
+        repeats = group and under and {*group.lower().split()} & {*under.lower().split()} and b.count(under) == 1 and under not in a
+        out.append(f"{group} {under}" if group and under and not repeats else under or over)
+    # Two groups with the same name in both are no chance. Nor are lines that fit together: each name of the upper one stands over several
+    # names, or over nothing, and both occur. Anything less can be a title, such as "Period, Jan 2026", or names above a record.
     wide = [set(p) for p in parts.values() if len(p) > 1]
-    return out if any(p & q for i, p in enumerate(wide) for q in wide[:i]) else None
+    alone = [c for c, under in zip(a, b) if c and under in ("", c)]
+    fits = wide and len(wide) == len(parts) and alone and all(out) and all(len(p) == len({*p}) for p in parts.values()) and not any(
+        over and under and over != under and i + 1 < len(a) and a[i + 1] for i, (over, under) in enumerate(zip(a, b)))
+    return out if fits or any(p & q for i, p in enumerate(wide) for q in wide[:i]) else None
 
 
 def _heading(rows: list, h: int) -> tuple[list, int, list[str]]:
@@ -343,7 +390,7 @@ def extract_xlsx(data: bytes, filename: str, max_rows: int) -> Extraction:
             notes.append(f"{merged} merged range(s): words stand for every row of the range, numbers only for its first")
         out.tables.append(_finished(Table(
             name=f"{stem} / {ws.title}" if len(values_wb.worksheets) > 1 else stem, part=ws.title, columns=header,
-            rows=table_rows, locations=locs, notes=notes)))
+            rows=table_rows, locations=locs, notes=notes), [r for _, r in numbered[:h]]))
     if not out.tables:
         raise ExtractionError("EMPTY_FILE", "The workbook has no data")
     return out
@@ -386,7 +433,7 @@ def extract_xls(data: bytes, filename: str, max_rows: int) -> Extraction:
         locs = [{"sheet": sheet.name, "row": n} for n, _ in rows[values:]]
         out.tables.append(_finished(Table(
             name=f"{stem} / {sheet.name}" if book.nsheets > 1 else stem, part=sheet.name, columns=header,
-            rows=table_rows, locations=locs, notes=notes)))
+            rows=table_rows, locations=locs, notes=notes), [r for _, r in rows[:h]]))
     if not out.tables:
         raise ExtractionError("EMPTY_FILE", "The workbook has no data")
     return out

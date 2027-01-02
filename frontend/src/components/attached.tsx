@@ -57,6 +57,37 @@ export function UploadFile({ ws, value, set, hold }: { ws: string; value: unknow
     <span className="small muted" aria-live="polite">{busy ? "Uploading…" : now ? `${now.name} is ready` : "It is kept as it is"}</span></>;
 }
 
+/** An input for several files. Each is uploaded at once and goes beside those chosen before. One that is refused leaves the others there. */
+export function UploadFiles({ ws, value, set, hold }: { ws: string; value: unknown; set: (v: unknown) => void; hold: (on: boolean) => void }) {
+  const { run, busy } = useAction();
+  const [now, setNow] = useState("");
+  const release = useRef(hold);
+  useEffect(() => { release.current = hold; });
+  const here = useRef(false);
+  useEffect(() => { here.current = true; return () => { here.current = false; release.current(false); }; }, []);  // as for one file
+  const values = entriesOf(value);
+  const put = (next: unknown[]) => set(next.length ? next : undefined);
+  const send = (files: File[]) => {
+    if (!files.length) return;
+    hold(true);
+    let all = values;
+    run(async () => {
+      for (const f of files) {
+        if (!here.current) return true;
+        setNow(f.name);
+        const r = await postFile<{ value: string }>(`/workspaces/${ws}/action-files${qs({ filename: f.name })}`, f);
+        if (here.current) put(all = [...all, r.value]);
+      }
+      return true;
+    }).then(() => { if (here.current) hold(false); });
+  };
+  return <div className="stack tight">
+    {values.map((v) => { const f = fileOf(v); return <span key={String(v)} className="row small" data-testid="chosen-file"><span className="file-name">{f?.name ?? String(v)}</span>
+      <button type="button" className="btn sm" disabled={busy} aria-label={`Remove ${f?.name ?? String(v)}`} onClick={() => put(values.filter((x) => x !== v))}>Remove</button></span>; })}
+    <input type="file" multiple className="input" disabled={busy} data-testid="action-files" onChange={(e) => { const files = [...(e.target.files ?? [])]; e.target.value = ""; send(files); }} />
+    <span className="small muted" aria-live="polite">{busy ? `Uploading ${now}…` : values.length ? `${values.length === 1 ? "1 file is" : `${values.length} files are`} ready. You can add more` : "You can choose several. They are kept as they are"}</span></div>;
+}
+
 /** Attach another file, take one off, and open or delete the ones it had. With `several`, a new one goes beside those that are there. */
 export function EditFile({ ws, oid, property, value, several, onDone, onClose }: { ws: string; oid: string; property: string; value: unknown; several?: boolean; onDone: () => void; onClose: () => void }) {
   const at = `/workspaces/${ws}/objects/${oid}`;

@@ -589,13 +589,17 @@ export class Client {
       for (const [n, { given, ...rest }] of many.entries()) {
         const parameters = filled(given) as { [name: string]: unknown };
         for (const [k, v] of Object.entries(parameters)) {
-          if (!(v instanceof NewFile)) continue;
-          const at = JSON.stringify([n, rest.action, rest.object_id, k]), sentBefore = this.files.get(v) ?? new Map<string, string>();
-          this.files.set(v, sentBefore);
-          used.push([v, at]);
-          // It is sent once, also if the program has to ask again after a lost connection.
-          if (!sentBefore.has(at)) sentBefore.set(at, await this.give(rest.action, v));
-          parameters[k] = sentBefore.get(at);
+          const values: unknown[] = [];
+          for (const x of Array.isArray(v) ? v : [v]) {
+            if (!(x instanceof NewFile)) { values.push(x); continue; }
+            const at = JSON.stringify([n, rest.action, rest.object_id, k]), sentBefore = this.files.get(x) ?? new Map<string, string>();
+            this.files.set(x, sentBefore);
+            used.push([x, at]);
+            // It is sent once, also if the program has to ask again after a lost connection.
+            if (!sentBefore.has(at)) sentBefore.set(at, await this.give(rest.action, x));
+            values.push(sentBefore.get(at));
+          }
+          parameters[k] = Array.isArray(v) ? values : values[0];
         }
         asks.push({ ...rest, parameters });
       }

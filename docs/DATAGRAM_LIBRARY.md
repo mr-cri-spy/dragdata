@@ -90,6 +90,7 @@ the inputs and checks are tried and nothing is kept. With a `key` of your own, a
 connection does not ask twice.
 
 **A file for an action** is a `NewFile`: its name and what is in it, or `NewFile.of(path)` in Python and Java. The library sends it before it asks.
+An input for [several files](DATAGRAM_ACTIONS.md#several-values-and-files) takes a list of them.
 
 ```python
 dg.actions.sign(deal, contract=NewFile.of("signed.pdf"), why="The buyer signed today")

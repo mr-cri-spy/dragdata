@@ -54,7 +54,8 @@ type. The form has a button for each. What follows is about each linked record, 
 - **A linked record counts once**, however many files mention the link.
 - **Unknown is not zero here either.** If one record that counts has no usable value, or it cannot be known whether it
   counts, the result is empty. Write `first(paid, 0)`, or leave such records out with a condition. A record that is
-  only mentioned by another file counts in `count(Invoice)`, and has no values.
+  only mentioned by another file counts in `count(Invoice)`, and has no values there. `value_of` without a condition gives what that file
+  says about it: a salary sheet names the employee, so salaries can be split by name before the list of employees is loaded.
 - With nothing linked, `count`, `different` and `total` give 0 and the others are empty.
 - **Hidden stays hidden.** Someone who may not see a property that is added up does not see the total. A member who
   sees [only some objects](DATAGRAM_ROW_LIMITS.md) never sees a value from linked records, as others may be in it.

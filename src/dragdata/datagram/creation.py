@@ -232,7 +232,7 @@ def create(conn: Connection, ws: str, e: CreateEdit, about_id: str | None, given
     kinds = {p["name"]: p.get("type") for p in t["properties"]}
     for p, v in values.items():
         if attached.holds(kinds.get(p)) and (why := attached.problem(conn, oid, p, v)):
-            raise ActionError(why, 409 if isinstance(v, attached.Held) else 422)
+            raise ActionError(why, 409 if attached.is_held(v) else 422)
         if isinstance(v, list) and not lists.element(kinds.get(p)):
             raise ActionError(f"{p} holds one value, and got a list", 409)
     facts = {t["key_property"]: given, **{p: lists.as_kept(v, kinds.get(p)) for p, v in values.items()}}
