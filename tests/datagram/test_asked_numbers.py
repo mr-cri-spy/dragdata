@@ -170,3 +170,77 @@ def test_last_month_in_january():
 
 def test_a_financial_year_of_two_parts_that_do_not_follow_is_not_read():
     assert N._period("fy 2026-29", TODAY)[0] is None
+
+
+# --------------------------------------------------------------------------- values of linked records
+CUSTOMERS = [("C1", "Asha Stores", "Pune", "Retail"), ("C2", "Balaji Traders", "Surat", "Wholesale"), ("C3", "Chetan Electricals", "Pune", "Wholesale")]
+ORDERS = [("O1", "C1", "2026-10-05", 100), ("O2", "C2", "2026-10-06", 400), ("O3", "C3", "2026-11-02", 250), ("O4", "C1", "2026-11-09", 50), ("O5", "", "2026-11-10", 7)]
+
+
+@pytest.fixture
+def linked(dg):
+    ws = dg.workspace()
+    dg.upload(ws, [table("Customers.csv", "Customer ID,Customer Name,City,Segment", CUSTOMERS)])
+    dg.upload(ws, [table("Orders.csv", "Order ID,Customer ID,Order Date,Amount", ORDERS)])
+    return Asker(dg, ws)
+
+
+@pytest.mark.parametrize("question, groups", [
+    ("total orders by city", [("Surat", 400), ("Pune", 400), (None, 7)]),
+    ("total orders by customer city", [("Surat", 400), ("Pune", 400), (None, 7)]),
+    ("total orders by the customer's city", [("Surat", 400), ("Pune", 400), (None, 7)]),
+    ("total orders by city of the customer", [("Surat", 400), ("Pune", 400), (None, 7)]),
+    ("which segment has the most orders", [("Wholesale", 650), ("Retail", 150), (None, 7)]),
+    ("total orders by segment in October", [("Wholesale", 400), ("Retail", 100)])])
+def test_split_by_a_value_of_the_linked_record(linked, question, groups):
+    got = linked.ask(question)["worked_out"]
+    assert sorted((g["group"] or "", g["value"]) for g in got["groups"]) == sorted((g or "", v) for g, v in groups)
+    assert got["split_by"].startswith("customer ") and not got["can_keep"]
+
+
+@pytest.mark.parametrize("question, value", [
+    ("total orders in Pune", 400), ("how many orders in Pune", 3), ("total orders of Asha Stores", 150), ("total wholesale orders in Pune", 250),
+    ("total orders in Pune in November", 300)])
+def test_only_those_of_a_linked_value(linked, question, value):
+    got = linked.ask(question)
+    assert got["worked_out"]["value"] == value, got["answer"]
+    assert ("1 more order record(s) have no customer" in got["answer"]) == ("Read as" in got["answer"])
+
+
+def test_a_word_that_no_linked_record_has_is_still_not_understood(linked):
+    for question in ("total orders in Jupiter", "total orders by customer colour"):
+        got = linked.ask(question)
+        assert "worked_out" not in got and got["answer"].startswith("I did not work this out")
+
+
+def test_a_linked_value_that_is_hidden_is_not_used(linked):
+    types = {t["name"]: t for t in linked.c.get(f"/api/dg/workspaces/{linked.ws}/ontology").json()["object_types"]}
+    r = linked.c.put(f"/api/dg/workspaces/{linked.ws}/ontology/types/{types['Customer']['id']}/visibility", json={"property": "city", "visible_to": "owner"}, headers=H)
+    assert r.status_code == 200, r.text
+    viewer = linked.dg.new_user("viewer@example.com")
+    linked.c.post(f"/api/dg/workspaces/{linked.ws}/members", json={"email": "viewer@example.com", "role": "viewer"}, headers=H)
+    for question in ("total orders by city", "total orders in Pune"):
+        got = linked.ask(question, viewer)
+        assert "worked_out" not in got and "Surat" not in str(got), got["answer"]
+        assert "worked_out" in linked.ask(question)
+
+
+def test_two_kinds_of_linked_records_with_a_city(dg):
+    ws = dg.workspace()
+    dg.upload(ws, [table("Customers.csv", "Customer ID,Customer Name,City", [c[:3] for c in CUSTOMERS])])
+    dg.upload(ws, [table("Agents.csv", "Agent ID,Agent Name,City", [("A1", "Noor", "Pune"), ("A2", "Ravi", "Surat")])])
+    dg.upload(ws, [table("Orders.csv", "Order ID,Customer ID,Agent ID,Amount", [("O1", "C1", "A2", 100), ("O2", "C2", "A1", 400)])])
+    w = Asker(dg, ws)
+    for question in ("total orders by city", "total orders in Pune"):
+        got = w.ask(question)
+        assert "worked_out" not in got and "agent city" in got["answer"] and "customer city" in got["answer"], got["answer"]
+    assert sorted(w.groups("total orders by agent city")) == [("Pune", 400), ("Surat", 100)]
+
+
+def test_a_customer_with_many_orders_has_no_one_value_of_them(linked):
+    assert "worked_out" not in linked.ask("how many customers by order id")
+
+
+def test_lines_of_a_sale_by_its_customer(w):
+    assert w.groups("total quantity by customer") == [("Balaji Traders", 30), ("Chetan Electricals", 20), ("Asha Stores", 15)]
+    assert w.groups("total quantity of copper wire by customer") == [("Asha Stores", 15)]

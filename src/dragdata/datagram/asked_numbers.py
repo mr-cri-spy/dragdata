@@ -19,7 +19,10 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from . import formulas as F
+from . import graphops as G
 from . import interfaces as I
+from . import linked as L
 from . import measures as M
 from .actions import ActionError, _number, compare
 from .profiling import tokens
@@ -98,6 +101,17 @@ class _Read:
     either: str = ""  # why it can mean two things
     notes: list[str] = field(default_factory=list)
     having: tuple[str, int | float] | None = None  # which groups are meant
+    over: dict[str, _Over] = field(default_factory=dict)  # by name, the values of linked records that it can use
+
+
+@dataclass(frozen=True)
+class _Over:
+    """A property of the one record that each of these is linked to, such as the city of the customer of a sale."""
+    name: str  # what it is called among the properties of a record
+    type_id: str
+    type_name: str
+    prop: str
+    formula: str
 
 
 def _one(word: str) -> str:
@@ -201,11 +215,62 @@ def _money(props: list[dict]) -> list[str]:
     return [k for k, v in worth.items() if v == max(worth.values())]
 
 
-def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View) -> _Read | None:
+def _kin(one: str) -> set[str]:
+    """What else a column with these is called: the customer of a sale is a party or a particular in many exports."""
+    return BUYER | ANYONE if one in BUYER else SELLER | ANYONE if one in SELLER else BUYER | SELLER | ANYONE if one == "party" else GOODS if one in GOODS else {one}
+
+
+def _over_links(conn: Connection, ws: str, row: dict, view: View) -> dict[str, _Over]:
+    """The text properties of linked records, where no record of this type is linked to two: then there is one value to tell."""
+    types, links = G._type_map(conn, ws), list(G._link_type_map(conn, ws).values())
+    every, out = L.ends(types, links, row["id"]), {}
+    said = {n["link"]: n["use"] for n in L.names(every)}
+    own, k = {p["name"] for p in row["properties"]}, T.links.c
+    for e in every:
+        if e.link not in said or e.type_id in view.closed:
+            continue
+        mine = k.source_id if e.own == "source" else k.target_id
+        if conn.execute(sa.select(mine).where(k.workspace_id == ws, k.link_type_id == e.link_type_id, k.status == "active")
+                        .group_by(mine).having(sa.func.count() > 1).limit(1)).first():
+            continue
+        alone = sum(x.type_id == e.type_id for x in every) == 1
+        lead = re.sub(r"\W", "", e.type_name if alone else e.link)
+        for p in types[e.type_id]["properties"]:
+            prop = p["name"]
+            if p.get("type") not in ("text", None) or view.hides(e.type_id, prop):
+                continue
+            full = lead[:1].lower() + lead[1:] + prop[:1].upper() + prop[1:]
+            short = prop if alone and _names(e.type_name) <= _names(prop) else full
+            if name := next((n for n in (short, full) if n not in own and n not in out), None):
+                out[name] = _Over(name, e.type_id, e.type_name, prop, f"value_of({said[e.link]}, {L.written(prop)})")
+    return out
+
+
+def _spelled(a: _Asked, over: dict[str, _Over]) -> tuple[list[str], set[str]]:
+    """The values that "by customer city", "by the customer's city" or "by city of the customer" can name, and the words that do."""
+    words = [w for w in a.words if w not in ("the", "our", "s")]
+    for i in range(len(words)):
+        if i and words[i - 1] not in EACH | {"which", "what"}:
+            continue
+        here = [_one(w) for w in words[i:i + 6]]
+        found: list[tuple[str, int]] = []
+        for o in over.values():
+            what, whose = [_one(w) for w in _words(o.prop)], [_one(w) for w in _words(o.type_name)]
+            owners = [whose, *([x] for x in (_kin(whose[0]) & (BUYER | SELLER) if len(whose) == 1 and whose[0] in BUYER | SELLER else ()))]
+            found += [(o.name, len(x)) for y in owners for x in (y + what, [*what, "of", *y]) if here[:len(x)] == x]
+        if found:
+            size = max(n for _, n in found)
+            return sorted({name for name, n in found if n == size}), set(words[i:i + size])
+    return [], set()
+
+
+def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: dict[str, _Over] | None = None) -> _Read | None:
     """How the question reads if it is about this type, or None if nothing in it is."""
     props = [p for p in t.properties if not t.hides(view, p["name"])]
     own = _names(t.name)
-    r, left, score = _Read(t, 0), list(a.words), 0
+    over = over or {}
+    beyond = [{"name": o.name, "type": "text"} for o in over.values()]
+    r, left, score = _Read(t, 0, over=over), list(a.words), 0
     used: set[str] = set()
 
     def take(words: Iterable[str]) -> None:
@@ -259,7 +324,13 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View) -> _Re
     each = [w for w in left if w in EACH]
     parts = [w for w in left if w in EVERY]
     who = "who" in a.words or "whom" in a.words
-    if parts and when:
+    spelled, words_of = _spelled(a, over)
+    if spelled:
+        split = {"group_by": spelled[0]}
+        used |= words_of
+        if len(spelled) > 1:
+            r.either = " or ".join(_plainly(x) for x in spelled[:3])
+    elif parts and when:
         split = {"group_by": when, "group_every": EVERY[parts[0]]}
         used |= set(parts)
     elif each or ranks or a.owes or who:
@@ -269,10 +340,15 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View) -> _Re
         said += [a.words[i + 1] for i, w in enumerate(a.words[:-1]) if w in EACH]
         for w in said:
             one = _one(w)
-            kin = BUYER | ANYONE if one in BUYER else SELLER | ANYONE if one in SELLER else BUYER | SELLER | ANYONE if one == "party" else GOODS if one in GOODS else {one}
+            kin = _kin(one)
             if w in SMALL or w in EACH or w in used or asked.get(w, {one}) & own and own <= asked.get(w, {one}):
                 continue
-            if by := _pick(props, {one}) or _pick(props, kin) or _pick(props, {one}, -99):
+            by = _pick(props, {one}) or _pick(props, kin) or _pick(props, {one}, -99)
+            if by is None and (by := _pick(beyond, {one}) or _pick(beyond, kin) or _pick(beyond, {one}, -99)):
+                same = [n for n, o in over.items() if one in _names(o.prop)]
+                if len({over[n].formula.split(",")[0] for n in same}) > 1:
+                    r.either = " or ".join(_plainly(n) for n in same[:3])
+            if by:
                 split = {"group_by": by}
                 used.add(w)
                 break
@@ -280,7 +356,7 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View) -> _Re
             by = row["title_property"] or row["key_property"]
             if (ranks or a.owes) and named and not who and len(own) == 1 and by in {p["name"] for p in props}:
                 split = {"group_by": by}
-        if not split and who and (by := _pick(props, BUYER | SELLER | ANYONE)):
+        if not split and who and (by := _pick(props, BUYER | SELLER | ANYONE) or _pick(beyond, BUYER | SELLER | ANYONE)):
             split = {"group_by": by}
     if each and split:
         used |= set(each)
@@ -332,15 +408,17 @@ def _within(small: list[str], big: list[str]) -> bool:
 
 def _named(conn: Connection, ws: str, r: _Read, question: str, view: View, until: float | None) -> _Read:
     """Words that are left can be a value, such as a customer or a city. Then only the records with it count."""
-    spoken, texts = tokens(question.casefold()), [p["name"] for p in r.about.properties if p.get("type") in ("text", None) and not r.about.hides(view, p["name"])
-                                                  and p["name"] != r.definition.get("group_by")]
+    spoken, split = tokens(question.casefold()), r.definition.get("group_by")
+    texts = [(p["name"], r.about.id, p["name"]) for p in r.about.properties
+             if p.get("type") in ("text", None) and not r.about.hides(view, p["name"]) and p["name"] != split][:MAX_TEXTS]
+    texts += [(o.name, o.type_id, o.prop) for o in r.over.values() if o.name != split][:MAX_TEXTS]
     left = [x for w in r.unread for x in tokens(w)]
     whole: dict[str, dict[str, set[str]]] = {}  # property -> the words of a value -> how it is written
     part: dict[str, set[str]] = {}
-    for prop in texts[:MAX_TEXTS]:
+    for prop, about, there in texts:
         if until is not None and monotonic() > until:
             return r
-        d = M.MeasureDefinition(kind="metric", name="values", title="Values", object_type_id=r.about.id, group_by=prop)
+        d = M.MeasureDefinition(kind="metric", name="values", title="Values", object_type_id=about, group_by=there)
         for g in M.current(conn, ws, d, view, every_group=True)["groups"]:
             words = tokens(str(g["group"] or "").casefold())
             if not words or not set(words) & set(left):
@@ -354,8 +432,8 @@ def _named(conn: Connection, ws: str, r: _Read, question: str, view: View, until
         found = [(len(k.split()), prop, k) for prop, values in whole.items() for k in values if set(k.split()) & set(left)]
         if not found:
             break
-        size, prop, k = max(found)
-        if same := sorted({_plainly(p) for n, p, other in found if n == size and p != prop and other == k}):
+        size, prop, k = max(found, key=lambda f: (f[0], f[1] not in r.over, f))  # a value of its own goes before one of a linked record
+        if same := sorted({_plainly(p) for n, p, other in found if n == size and p != prop and other == k and (p in r.over) == (prop in r.over)}):
             return replace(r, unread=[], either=f"{k.title()} as {' or '.join([_plainly(prop), *same])}")
         conditions.append(_is(prop, whole[prop][k]))
         left = [w for w in left if w not in k.split()]
@@ -415,6 +493,26 @@ def _only(r: _Read) -> Iterator[str]:
         yield f"this total is {SIGNS[r.having[0]]} {r.having[1]:,}"
 
 
+def _sorted(conn: Connection, ws: str, reads: list[_Read], question: str, view: View, until: float | None) -> list[_Read]:
+    """The readings that fit best first, with the values that the question names."""
+    best = sorted(reads, key=lambda r: (len(r.unread), -r.score))[:6]
+    return sorted((_named(conn, ws, r, question, view, until) if r.unread and not r.either else r for r in best), key=lambda r: (len(r.unread), -r.score))
+
+
+def _without(conn: Connection, ws: str, r: _Read, view: View) -> list[str]:
+    """How many records a condition on a linked record passes over because nothing is known of it: they may belong in the number."""
+    out: list[str] = []
+    others = [c for c in r.definition["conditions"] if c["property"] not in r.over]
+    for c in r.definition["conditions"]:
+        if c["property"] in r.over:
+            d = M.MeasureDefinition(kind="metric", name="without", title="Without", object_type_id=r.about.id, aggregate="count",
+                                    conditions=[*others, {"property": c["property"], "op": "is_empty"}])  # type: ignore[list-item]
+            if n := M.current(conn, ws, d, view)["value"]:
+                out.append(f"{n} more {_plainly(r.about.name)} record(s) have no {_plainly(c['property'])}, so they are not in it")
+            others = [*others, c]  # one without either is told once
+    return out
+
+
 def answer(conn: Connection, ws: str, question: str, view: View, until: float | None = None) -> dict | None:
     """The number, or what was not understood. None if the question is not about a number or not about anything here."""
     a = _asked(question, T.now().date())
@@ -424,16 +522,17 @@ def answer(conn: Connection, ws: str, question: str, view: View, until: float | 
     for tid, name in conn.execute(sa.select(T.datasets.c.object_type_id, T.datasets.c.name).where(
             T.datasets.c.workspace_id == ws, T.datasets.c.object_type_id.is_not(None), T.datasets.c.id.not_in(view.tables or [""]))):
         files.setdefault(tid, set()).update(_names(name.rsplit(".", 1)[0]) - FILE_WORDS)
-    reads = []
-    for row in M.G._type_map(conn, ws).values():
-        if row["id"] not in view.closed and (t := I.target(conn, ws, row["id"])) and (r := _read(a, t, row, files.get(t.id, set()), view)):
-            reads.append(r)
-    if not reads:
-        return None
+    about = [(row, t) for row in G._type_map(conn, ws).values() if row["id"] not in view.closed and (t := I.target(conn, ws, row["id"]))]
+    reads = [r for row, t in about if (r := _read(a, t, row, files.get(t.id, set()), view))]
     if a.counts and not any(r.unread or r.definition["conditions"] or r.definition.get("group_by") for r in reads):
         return None  # "how many customers" is counted elsewhere, with those that are only referred to
-    reads = [_named(conn, ws, r, question, view, until) if r.unread and not r.either else r for r in sorted(reads, key=lambda r: (len(r.unread), -r.score))[:6]]
-    reads.sort(key=lambda r: (len(r.unread), -r.score))
+    reads = _sorted(conn, ws, reads, question, view, until)
+    if not reads or reads[0].unread and not reads[0].either:  # then it can be about a linked record, such as the city of the customer
+        wider = [r for row, t in about if (over := _over_links(conn, ws, row, view)) and (r := _read(a, t, row, files.get(t.id, set()), view, over))]
+        wider = [r for r in _sorted(conn, ws, wider, question, view, until) if r.either or not r.unread]
+        reads = wider or reads
+    if not reads:
+        return None
     r = reads[0]
     same = [x for x in reads[1:] if (len(x.unread), x.score) == (len(r.unread), r.score)]
     if r.unread and r.score < 3:
@@ -452,8 +551,11 @@ def answer(conn: Connection, ws: str, question: str, view: View, until: float | 
     own = hashlib.sha256(repr((r.about.id, r.definition)).encode()).hexdigest()[:8]
     d = M.MeasureDefinition(kind="metric", name=f"asked_{M._slug(title)[:40].rstrip('_')}_{own}", title=reading if len(reading) <= 120 else reading[:117] + "...",
                             object_type_id=r.about.id, **r.definition)
+    lent = {n: r.over[n].formula for n in d.properties() if n in r.over}
     try:
-        result = M.current(conn, ws, d, view, sample=0 if d.group_by else 50, every_group=bool(d.group_by))
+        with F.also({r.about.id: lent}):
+            result = M.current(conn, ws, d, view, sample=0 if d.group_by else 50, every_group=bool(d.group_by))
+            r.notes += _without(conn, ws, r, view)
     except ActionError:
         return None
     return _told(a, r, d, reading, result)
@@ -490,5 +592,5 @@ def _told(a: _Asked, r: _Read, d: M.MeasureDefinition, reading: str, result: dic
     notes = [*([f"{lost} were left out because their value is missing or not a number"] if lost else []), *([result["warning"]] if result["warning"] else []), *r.notes]
     return {"answer": f"{text} Read as: {reading}." + "".join(f" {n}." for n in notes), "nodes": result.pop("objects", []),
             "plan": ["Read the question against the names and values in this workspace", f"Work out: {reading}"],
-            "worked_out": {"definition": d.model_dump(mode="json"), "object_type": r.about.name, "reading": reading, "can_keep": not r.having, "split_by": _plainly(d.group_by) if d.group_by else None,
+            "worked_out": {"definition": d.model_dump(mode="json"), "object_type": r.about.name, "reading": reading, "can_keep": not r.having and not r.over.keys() & d.properties(), "split_by": _plainly(d.group_by) if d.group_by else None,
                            "value": result["value"], "objects_used": result["objects_used"], "groups": groups[:M.MAX_GROUPS], "groups_hidden": max(0, len(groups) - M.MAX_GROUPS)}}

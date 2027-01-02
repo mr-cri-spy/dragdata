@@ -71,12 +71,18 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
   saved as the days they meant when the question was asked.
 - It works totals, averages, counts, highest and lowest out, split by one column or by day, week, month, quarter or
   year, for a period, a named value, or amounts above or below a number (also "1 lakh" and "2 crore").
+- **Values of linked records count too**: "total sales by the customer's city" or "sales in Pune", where the city is a column of
+  the customers and not of the sales. This is looked at only when the sales themselves do not explain a word, over one link, and
+  only if no sale is linked to two customers. Sales without a known city are a group of their own, and the answer says how many were passed
+  over. Such an answer cannot be kept as a metric with one click: give the type a
+  [formula over the link](DATAGRAM_METRICS_AND_RULES.md#split-by-a-value-of-a-linked-record) and split by that.
 - A saved metric whose title is in the question still answers first.
 - Columns and values that a reader may not see are not used and not named.
 
-What it does not do: "not", "without" and "and"; values of linked records, such as sales by the city of the customer; past
+What it does not do: "not", "without" and "and"; values more than one link away; past
 days ("as on 31 March" finds a saved metric only); other languages than English. "Overdue" cannot tell that a bill is
 settled unless a column holds what is still pending, and then the answer says so. "Owes" leaves out amounts of zero and below.
 
 With 50,000 sales on SQLite a total took 0.1 seconds, a total by customer 0.6, and a question with a name in it, which
-looks through the values of the text columns, up to 1.8.
+looks through the values of the text columns, up to 1.8. With the city or the name on 3,000 linked
+customers, it took 2 to 4.5 seconds.
