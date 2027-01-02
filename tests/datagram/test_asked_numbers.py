@@ -7,7 +7,7 @@ import pytest
 
 from dragdata.datagram import asked_numbers as N
 from dragdata.datagram import db as T
-from tests.datagram.conftest import says
+from .conftest import says
 
 H = {"x-datagram-client": "web"}
 TODAY = date(2026, 12, 15)
