@@ -307,7 +307,7 @@ def _cmetric(w, status=200, **over):
     ("total(Invoice, amount, paid > 100)", (200, None, 0)), ("average(Invoice, amount)", (150.25, 70, None)),
     ("smallest(Invoice, amount)", (100.5, 70, None)), ("year(largest(Invoice, dueDate)) > 2000", (True, True, None)),
     ("round(total(Invoice, amount) / count(Invoice))", (150, 70, None)), ("first(average(Invoice, amount), 0) + 1", (151.25, 71, 1)),
-    ("if(count(Invoice) = 0, 'new', customerName)", ("Asha", "Ravi", "new"))])
+    ("if(count(Invoice) = 0, 'new', name)", ("Asha", "Ravi", "new"))])
 def test_values_over_linked_records(links, formula, want):
     _over(links, formula)
     got = _seen(links)
@@ -487,11 +487,11 @@ def test_what_is_hidden_on_the_linked_type_hides_the_total(links):
 
 def test_a_member_who_sees_some_objects_gets_no_total_over_others(links):
     _over(links, "total(Invoice, amount)")
-    _over(links, "concat(customerName, '!')", "loud")
+    _over(links, "concat(name, '!')", "loud")
     _cmetric(links)
     viewer = links.member("v@example.com", "viewer")
     uid = next(m["id"] for m in links.get("members")["items"] if m["email"] == "v@example.com")
-    sees = [{"object_type_id": links.cust["id"], "property": "customerName", "values": ["Asha"]}]
+    sees = [{"object_type_id": links.cust["id"], "property": "name", "values": ["Asha"]}]
     assert "All owed" in str(links.call("PUT", f"members/{uid}/limit", {"sees": sees, "measures": ["all_owed"]}, 422)["detail"])
     links.call("PUT", f"members/{uid}/limit", {"sees": sees, "measures": []})
     mine = links.get(f"objects?type_id={links.cust['id']}", viewer)["items"]

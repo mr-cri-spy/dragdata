@@ -91,7 +91,7 @@ def test_only_what_changed_is_worked_out(dg, monkeypatch):
     dg.upload(ws, [("customers.csv", CUSTOMERS)])
     dg.upload(ws, [("a.csv", rows())])
     dg.upload(ws, [("b.csv", rows(61, 120, {64: "INV-64,C1,Buyer one,6400,open,2026-02-14"}))])
-    assert seen == [0, 7, 1]  # the customers get a name from the invoices, and then one has two
+    assert seen == [0, 0, 1]  # the invoices say the names that are known, and then one customer has two
 
 
 def test_many_known_records_are_compared_in_parts(dg, monkeypatch):

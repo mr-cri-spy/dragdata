@@ -124,7 +124,7 @@ SALARY = [["Orbit Plastics"], ["Salary Sheet for October 2026"],
 
 def test_a_salary_sheet():
     t = sheet(*SALARY, merge=("D3:F3", "G3:H3"))
-    assert t.columns == ["Emp Code", "Employee Name", "Days", "Earnings Basic", "Earnings HRA", "Earnings Gross", "Deductions PF", "Deductions ESI", "Net Pay"]
+    assert t.columns == ["Month", "Emp Code", "Employee Name", "Days", "Earnings Basic", "Earnings HRA", "Earnings Gross", "Deductions PF", "Deductions ESI", "Net Pay"]
     assert [r["Emp Code"] for r in t.rows] == ["E001", "E002"]
     assert any("2 line(s) below the total were left out" in n for n in t.notes) and any("holds totals" in n for n in t.notes)
 
@@ -161,7 +161,7 @@ def test_questions_about_them(w):  # noqa: F811
     def ask(q):
         return w.call("POST", "ask", {"question": q})["answer"]
 
-    assert ask("total PF").startswith("3,600, from 2 employee record(s)")
+    assert ask("total PF").startswith("3,600, from 2 salary record(s)")
     assert all(x in ask("total net pay by employee") for x in ("Ravi Kale: 19,042", "Sana Shaikh: 31,800"))
     assert ask("total central tax").startswith("9,000")
     assert "177,000" not in ask("total sales"), "what suppliers billed is no sale"

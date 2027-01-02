@@ -69,6 +69,14 @@ industry knowledge on top. The IRS tax model is the first pack.
   list that starts every row with a date, a remark and what follows it is left out, and so is a line with the closing balance. The notes of the table say
   each of these. A column named in another script, such as दर, keeps its name; in SQL it is written in double quotes. Tried with made-up files in these
   shapes, not yet with exports of a real company.
+- **Sheets for one month.** A line above the list such as "Salary Sheet for the month of October 2026" becomes a column Month, unless the
+  rows have a date of their own. In a list that is for one month, a code that is unique does not identify a row, as it comes again next month.
+  So each salary is a record of its own that is linked to the employee, November's sheet adds to October's, and totals by month and by
+  employee work. A list of the employees themselves keeps its key. Limits: a sheet "as on" a day, such as stock or dues, still updates the same
+  records; a corrected sheet has to replace the earlier one under the same file name, or both count; and a sheet that was loaded before this
+  has to be processed again.
+- **One name.** `Employee Name` in a salary sheet and in the list of employees is one property, called as in the file that came first. A type
+  that already has both keeps both.
 - **Merged cells** in Excel sheets and Word tables. The words of a cell merged over several rows stand for each of them. A number stands only for the first, or it would count twice. A cell merged over several columns belongs to the first.
 - **Excel sheets.** Formulas are not run: the results saved in the file are used, and the Quality tab says how many formulas have none. Years can be column names, also under a title.
 - **Assertions, not overwrites.** Every value comes from a `source_assertions` row that points at its file, dataset, row or page. An object's properties are recomputed from active assertions. The latest value wins, and when sources disagree the object gets a `conflicts` entry and a review task. A load works out only the objects for which it says something new: one that already shows all that the file says stays as it is, and a new one that only one row speaks about is written with its values at once.

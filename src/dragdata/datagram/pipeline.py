@@ -1331,6 +1331,7 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
             if plan.key_column is not None and plan.key_column not in hidden and said.shows_key(plan):
                 hidden.add(plan.key_column)
                 continue
+            said.one_name(plan)
             if said or said.view:
                 said.follow(plan, prof, plain or set())
             other = {c: code for c, code in said.other_form(plan, prof, t.rows).items() if c not in settled}

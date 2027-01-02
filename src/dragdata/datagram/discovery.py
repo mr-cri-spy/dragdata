@@ -130,6 +130,7 @@ def _technical_name(columns: list[str], concept: str, profiles: dict[str, dict],
 PAPERS = {"vch", "voucher", "ref", "reference", "doc", "document", "entry"}
 REGISTERS = {"register", "voucher", "vch", "entry"}  # what a file of numbered papers is called besides what they are
 PARTS_OF = {"line", "item", "detail", "entry"}
+MONTHS = {"month", "formonth", "salarymonth", "paymonth", "payperiod", "period", "taxperiod", "returnperiod"}
 COUNTS = {"s", "sr", "sl", "sno", "srno", "slno"}  # they count the rows by their name alone
 MAY_COUNT = {"sn", "serial", "row", "line"}  # a serial number can be that of a machine, so these have to run from 1
 
@@ -178,6 +179,15 @@ def is_own_key(column: str, table_name: str) -> bool:
     return is_id_like(column) and (id_concept(column) or concept) == concept
 
 
+def one_month(columns: list[str], profiles: dict[str, dict]) -> str | None:
+    """The column that says which month a whole table is for, as in a salary sheet. A code that is unique in it comes again next month."""
+    for c in columns:
+        p = profiles[c]
+        if norm_name(c) in MONTHS and p["count"] > 1 and p["distinct"] == 1 and not p["nulls"]:
+            return c
+    return None
+
+
 def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
                existing_concepts: set[str], document: bool = False, rows: list[dict] | None = None,
                repeats: set[str] | None = None, plain: set[str] | None = None, whole: bool = False,
@@ -210,7 +220,8 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         found = id_concept(col)
         return tconcept if found is None or found in same else found
 
-    by_chance = {c for c in repeats or () if not is_own_key(c, table_name)}
+    month = None if known else one_month(columns, profiles)
+    by_chance = {c for c in (columns if month else repeats or ()) if not is_own_key(c, table_name)}
     chance = next((c for c in columns if c in by_chance and (c in complete_unique or c == columns[0])
                    and profiles[c]["uniqueness"] == 1.0), None)
     complete_unique = [c for c in complete_unique if c not in by_chance]
@@ -245,7 +256,9 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     concept = concept_of(key) if key and not own_key and not about else tconcept
     if not key:
         why = "no complete, unique identifier: each row becomes its own object identified by its content"
-        if chance:
+        if month:
+            why = f"every row is for the month in '{month}', so a code that is unique here comes again in the next one: each row becomes its own object"
+        elif chance:
             # Neither is named: everyone in the workspace reads this, and the column may be hidden from some.
             why = ("a column that is unique here repeats in an earlier table with the same columns, so it is not the "
                    "key: each row becomes its own object identified by its content")

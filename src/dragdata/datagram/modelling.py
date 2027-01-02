@@ -545,6 +545,21 @@ class Said:
         """What was said about these types, to see whether it is still the same."""
         return {c: (self.keys.get(c), self.kinds.get(c) or {}, self.links.get(c) or {}) for c in concepts}
 
+    def one_name(self, plan: TablePlan) -> None:
+        """The "Employee Name" of a salary sheet is the name of the employee, as in the list of employees. One file calls it ``name`` and the
+        other ``employeeName``, so a type that has one of them so far goes on with it. One that has both stays as it is."""
+        for m in plan.mappings:
+            long = property_name(f"{m.concept} name")
+            if m.kind not in ("property", "linked_property") or m.property_name not in ("name", long):
+                continue
+            other, held, now = long if m.property_name == "name" else "name", self.holds.get(m.concept, {}), self.names.get(m.concept, {})
+            if other not in held or self._now(m) in held or now.get(other, other) != other or any(
+                    x is not m and x.concept == m.concept and self._now(x) == other for x in plan.mappings):
+                continue
+            if plan.linked_titles.get(m.concept) == m.property_name:
+                plan.linked_titles[m.concept] = other
+            m.property_name = other
+
     def other_form(self, plan: TablePlan, profiles: dict[str, dict], rows: list[dict]) -> dict[str, bool]:
         """Columns of codes, such as mobile numbers, that were read as texts where their property holds numbers so far, or the other way
         round, and whether they are texts there. Otherwise the records of one type would hold 9876543210 as a number and as a text,
