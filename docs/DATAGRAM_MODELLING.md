@@ -56,6 +56,11 @@ of the values are there and some examples. Nothing is linked until an editor cho
 - At least two values and 30% of those looked at have to be there, or it is not suggested.
 - The link follows what files say. If a person changes the value of one record, its link stays until a person changes that too.
 - Deleting the link takes away what it joined, unless a person linked or unlinked records of it by hand.
+- If two records are merged, files may go on using either name. When the merge is undone, each link goes to the record that its
+  file names.
+- A security label on the other type covers the property too, and stays on it when the link is deleted. It does not cover a
+  property that is the key or the title of its own type: a due keeps its number even where the bill of that number is closed. If
+  that must not be seen either, put the label on both types.
 - A property that not everyone may see is neither suggested nor accepted, and one that a link goes by cannot be hidden before
   the link is deleted, because the link would show its value.
 

@@ -243,7 +243,7 @@ export function Ontology() {
               {tab === "interfaces" && <InterfacesPanel ws={ws} items={d.interfaces} types={d.object_types} links={d.link_types} canEdit={canEdit} onChanged={state.reload} />}
               {tab === "shared" && <SharedPropertiesPanel ws={ws} items={d.shared_properties} types={d.object_types} canEdit={canEdit} onChanged={state.reload} />}
               {tab === "links" && (
-                <div className="stack">{canEdit && d.object_types.length > 1 && <FindLinks ws={ws} onAdded={state.reload} />}<div className="panel">
+                <div className="stack">{canEdit && d.object_types.length > 0 && <FindLinks ws={ws} onAdded={state.reload} />}<div className="panel">
                   {d.link_types.length === 0 ? <Empty title="No link types yet" /> : (
                     <div className="table-wrap"><table className="data">
                       <thead><tr><th>Link</th><th>From</th><th>To</th><th>Via</th><th className="num">Links</th><th>How many</th><th>Why</th><th>Status</th></tr></thead>

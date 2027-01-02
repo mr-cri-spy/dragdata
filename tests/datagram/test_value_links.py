@@ -181,3 +181,68 @@ def test_a_type_that_a_label_closes(w):
     assert "Asha" not in str(w.get(f"objects/{bill['id']}", w.ed)), "the value that names the closed record is closed too"
     up(w, bills=BILLS + b"SG/009,Asha Stores,1\n")
     assert ("sg/009", "asha stores") in joined(w), "and files go on being linked"
+
+
+def _status(w, bill, party):
+    return next((s for s in ("active", "cut", "removed") if (bill, party) in joined(w, status=s)), None)
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_undoing_a_merge_leads_each_to_the_one_it_names(w, cut):
+    up(w, parties=b"name,city\nAsha Stores,Pune\nAsha Store,Pune\n")
+    ids = {o["key"]: o["id"] for o in w.get("objects?size=50")["items"]}
+    merge = w.call("POST", f"objects/{ids['asha stores']}/merge", {"other_id": ids["asha store"]})["merge_id"]
+    up(w, bills=b"bill_no,party\nSG/001,Asha Store\nSG/002,Asha Stores\nSG/003,Asha Store\n")
+    add(w, "Bill", "party", "Party")
+    bills = {o["key"]: o["id"] for o in w.get("objects?size=50")["items"] if o["type"] == "Bill"}
+    with w.dg.rt.engine.begin() as conn:  # as a person who changes the value, and one who cuts the link, leave them
+        conn.execute(T.assertions.update().where(T.assertions.c.object_id == bills["sg/003"], T.assertions.c.property == "party").values(active=False))
+        if cut:
+            conn.execute(T.links.update().where(T.links.c.source_id == bills["sg/001"]).values(status="cut"))
+    w.call("POST", f"merges/{merge}/undo")
+    assert _status(w, "sg/001", "asha store") == ("cut" if cut else "active")
+    assert _status(w, "sg/001", "asha stores") == ("cut" if cut else "removed")
+    assert _status(w, "sg/002", "asha stores") == "active" and _status(w, "sg/002", "asha store") is None
+    assert _status(w, "sg/003", "asha store") == "active" and _status(w, "sg/003", "asha stores") == "removed"
+
+
+def test_undoing_a_merge_brings_back_a_link_between_the_two(w):
+    w.call("PUT", "ontology/types", {"name": "Worker", "key": "workerNo", "properties": [{"name": "boss"}]}, client=w.ed)
+    add(w, "Worker", "boss", "Worker")
+    up(w, workers=b"worker_no,boss\nW-1001,\nW-1002,W-1009\n")
+    ids = {o["key"]: o["id"] for o in w.get("objects?size=50")["items"]}
+    merge = w.call("POST", f"objects/{ids['w-1002']}/merge", {"other_id": ids["w-1001"]})["merge_id"]
+    up(w, workers=b"worker_no,boss\nW-1001,\nW-1002,W-1001\n")
+    assert not joined(w)
+    w.call("POST", f"merges/{merge}/undo")
+    assert joined(w) == {("w-1002", "w-1001")}
+
+
+def test_a_column_of_one_file_leaves_the_links_of_others(w):
+    up(w, "bills", parties=b"name,city\nAsha Stores,Pune\nBharat Kirana,Satara\n")
+    w.dg.upload(w.ws, [("old bills.csv", b"bill_no,party\nSG/020,Asha Stores\n")])
+    add(w, "Bill", "party", "Party")
+    with w.dg.rt.engine.begin() as conn:  # as a person who changes the value of this bill leaves it
+        bill = conn.execute(sa.select(T.objects.c.id).where(T.objects.c.key_value == "sg/001")).scalar_one()
+        conn.execute(T.assertions.update().where(T.assertions.c.object_id == bill, T.assertions.c.property == "party").values(active=False))
+    m = next(m for m in w.get("ontology")["mappings"] if m["source_column"] == "party" and m["dataset"].startswith("old"))
+    w.call("PATCH", f"ontology/mappings/{m['id']}", {"property_name": "seller"}, client=w.ed)
+    assert joined(w) == {("sg/001", "asha stores"), ("sg/002", "bharat kirana"), ("sg/003", "asha stores")}
+
+
+def test_only_what_files_say_is_suggested(w):
+    up(w, "bills", parties=b"name,city\nAsha Stores,Pune\nBharat Kirana,Satara\n")
+    with w.dg.rt.engine.begin() as conn:  # as if somebody had typed each of them
+        conn.execute(T.assertions.update().where(T.assertions.c.property == "party").values(file_id=None))
+    assert ("Bill", "party", "Party") not in found(w)
+
+
+def test_a_label_outlasts_the_link(w):
+    up(w, "bills", parties=b"name,city\nAsha Stores,Pune\nBharat Kirana,Satara\n")
+    done = add(w, "Bill", "party", "Party")
+    w.call("PUT", "labels", {"id": None, "name": "Partners", "kinds": [], "people": [], "types": [types(w)["Party"]["id"]]})
+    w.call("DELETE", f"ontology/links/{done['id']}")
+    bill = next(o for o in w.get("objects?size=50", w.ed)["items"] if o["key"] == "sg/001")
+    assert "Asha" not in str(w.get(f"objects/{bill['id']}", w.ed))
+    with w.dg.rt.engine.connect() as conn:
+        assert conn.execute(sa.select(T.label_properties.c.property)).scalars().all() == ["party"], "an owner finds it there, and can take it off"

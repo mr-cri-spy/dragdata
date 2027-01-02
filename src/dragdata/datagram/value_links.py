@@ -126,19 +126,61 @@ def _called(conn: Connection, type_id: str, keys: Iterable[str]) -> list[tuple[s
     return out
 
 
-def anew(conn: Connection, ws: str, links: Iterable[Any]) -> None:
-    """Make these links again, after a column of a file came to fill another property. What a person linked or cut stays."""
+def anew(conn: Connection, ws: str, links: Iterable[Any], records: set[str], column: str) -> None:
+    """Make these links again, after this column of these records came to fill another property. What a person linked or cut stays,
+    and so does what other files say: a record that somebody changed since would not find its link again."""
     k = T.links.c
     for lt in links:
         changed = []
         for x in conn.execute(sa.select(k.id, k.status, k.evidence).where(k.link_type_id == lt.id, k.status != "removed")):
-            kept = [e for e in x.evidence or [] if not e.get("file_id")]
+            kept = [e for e in x.evidence or [] if e.get("column") != column or e.get("record_id") not in records]
             if len(kept) != len(x.evidence or []):
                 changed.append({"id": x.id, "evidence": kept, "updated_at": T.now(), "status": x.status if kept or x.status == "cut" else "removed"})
         if changed:
             link_history.changing_ids(conn, [c["id"] for c in changed])
             bulk.update(conn, T.links, changed)
         tie(conn, ws, only=lt.id)
+
+
+def parted(conn: Connection, ws: str, left: set[str], back: set[str]) -> None:
+    """A merge was undone: what was linked to the records in ``left`` while they were one, but names one in ``back``, goes there.
+    The undo itself knows only the links of before the merge."""
+    from .pipeline import GraphWriter
+    k = T.links.c
+    links = {lt.id: lt for lt in conn.execute(sa.select(T.link_types).where(L.workspace_id == ws, L.via_property.startswith(VALUES, autoescape=True)))}
+    if not links:
+        return
+    w, emptied, cut = GraphWriter(conn, ws, None, "", ""), [], []
+    for part in _parts(left):
+        rows = conn.execute(sa.select(T.links).where(
+            k.link_type_id.in_(list(links)), k.target_id.in_(part), k.status.not_in(("removed", "merged"))).order_by(k.id)).all()
+        said: dict[tuple[str, str, str], str] = {}  # also what somebody changed since, as that leaves the link where it was
+        for some in _parts({x.source_id for x in rows}):
+            for r in conn.execute(sa.select(A.record_id, A.source_column, A.property, A.value).where(
+                    A.object_id.in_(some), A.record_id.is_not(None), A.file_id.is_not(None))):
+                said[r.record_id, r.source_column, r.property] = (normalize_key(r.value) or "")[:300]
+        for lt in links.values():
+            prop, mine = property_of(lt.via_property) or "", [x for x in rows if x.link_type_id == lt.id]
+            named = {(x.id, i): key for x in mine for i, e in enumerate(x.evidence or [])
+                     if e.get("file_id") and (key := said.get((e.get("record_id"), e.get("column"), prop)))}
+            owner = dict(_called(conn, lt.target_type_id, set(named.values())))
+            for x in mine:
+                goes = {i: to for i in range(len(x.evidence or [])) if (to := owner.get(named.get((x.id, i), ""), x.target_id)) in back and to != x.target_id}
+                if not goes:
+                    continue
+                for i, to in goes.items():
+                    w.link(lt.id, x.source_id, to, {**x.evidence[i], "dated": True})
+                    if x.status == "cut":
+                        cut.append((lt.id, x.source_id, to))
+                kept = [e for i, e in enumerate(x.evidence or []) if i not in goes]
+                emptied.append({"id": x.id, "evidence": kept, "updated_at": T.now(), "status": x.status if kept or x.status == "cut" else "removed"})
+    if emptied:
+        link_history.changing_ids(conn, [x["id"] for x in emptied])
+        bulk.update(conn, T.links, emptied)
+        w.flush()
+        for lid, source, to in cut:  # a person said that it does not belong there, and nobody took that back
+            conn.execute(T.links.update().where(k.link_type_id == lid, k.source_id == source, k.target_id == to, k.status.in_(("active", "dormant"))).values(status="cut"))
+    tie(conn, ws, touched=back)  # one that named the other while they were one had no link, as it would have led to itself
 
 
 def taken_back(conn: Connection, link_id: str) -> bool:
@@ -171,10 +213,12 @@ def suggestions(conn: Connection, ws: str) -> list[dict]:
             continue
         names = [p["name"] for p in t.properties if plain(p.get("type")) and p.get("type") not in ("date", "datetime", "decimal") and not view.hides(t.id, p["name"])]
         held: dict[str, dict[str, str]] = {n: {} for n in names}
-        for props in conn.execute(sa.select(OB.properties).where(OB.object_type_id == t.id, OB.status == "active").order_by(OB.id).limit(LOOKED_AT)).scalars():
-            for n in names:
-                if key := normalize_key((props or {}).get(n)):
-                    held[n].setdefault(key[:300], str(props[n]))
+        some = set(conn.execute(sa.select(OB.id).where(OB.object_type_id == t.id, OB.status == "active").order_by(OB.id).limit(LOOKED_AT)).scalars())
+        for part in _parts(some):  # what files say, as only that is linked
+            for prop, value in conn.execute(sa.select(A.property, A.value).where(
+                    A.object_id.in_(part), A.property.in_(names), A.active.is_(True), A.file_id.is_not(None)).order_by(A.object_id, A.id)):
+                if key := normalize_key(value):
+                    held[prop].setdefault(key[:300], str(value))
         named: dict[str, set[str]] = defaultdict(set)  # a key -> the types with such a record
         for part in _parts({k for keys in held.values() for k in keys}):
             for tid, key in conn.execute(sa.select(OB.object_type_id, OB.key_value).where(

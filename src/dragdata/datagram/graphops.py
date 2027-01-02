@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
-from . import link_history
+from . import link_history, value_links
 from . import valid_time as V
 from .pipeline import _h, jsonable, mark_of, recompute_objects
 from .row_limits import Rows
@@ -494,6 +494,7 @@ def undo_merge(conn: Connection, ws: str, merge_id: str, together: bool = False)
         status="open", resolved_at=None, resolution=None))
     if together:
         return {"merge_id": merge_id, "restored": m.merged_id, "survivor": m.survivor_id, "gone": gone}
+    value_links.parted(conn, ws, {m.survivor_id}, {m.merged_id})
     recompute_objects(conn, ws, {m.survivor_id, m.merged_id}, None, "merge undone", {m.merged_id} if gone else None, recount=True)
     return {"merge_id": merge_id, "restored": m.merged_id}
 

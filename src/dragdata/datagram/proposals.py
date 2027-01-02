@@ -287,7 +287,8 @@ def _update_mapping(conn: Connection, ws: str, at: str, body: Any, by: By) -> di
             conn.execute(T.object_types.update().where(T.object_types.c.id == t["id"]).values(
                 properties=jsonable(props), version=t["version"] + 1))
         recompute_objects(conn, ws, ids, None, f"mapping corrected: {m['source_column']} -> {new}"[:200])
-        value_links.anew(conn, ws, value_links.of_type(conn, ws, m["object_type_id"], [m["property_name"], new]))
+        value_links.anew(conn, ws, value_links.of_type(conn, ws, m["object_type_id"], [m["property_name"], new]),
+                         set(conn.execute(rec_ids).scalars()), m["source_column"])
     _record_ontology_change(conn, ws, {"op": "update_mapping", "column": m["source_column"], "changes": values},
                             actor=by.user["email"])
     return done

@@ -416,6 +416,8 @@ def delete_type(conn: Connection, ws: str, type_id: str, user: dict) -> None:
     for lt in G._link_type_map(conn, ws).values():
         if type_id in (lt["source_type_id"], lt["target_type_id"]):
             _link_unused(conn, ws, lt)
+            if lt["source_type_id"] != type_id and value_links.property_of(lt["via_property"]):
+                labels.outlast(conn, ws, lt["id"])
     conn.execute(T.label_types.delete().where(T.label_types.c.object_type_id == type_id))
     conn.execute(T.folder_types.delete().where(T.folder_types.c.object_type_id == type_id))
     conn.execute(T.object_types.delete().where(T.object_types.c.id == type_id))
@@ -463,6 +465,10 @@ def delete_link(conn: Connection, ws: str, link_id: str, user: dict) -> None:
     _link_unused(conn, ws, dict(lt))
     if value_links.property_of(lt["via_property"]) and not value_links.taken_back(conn, link_id):
         raise ActionError(f"Somebody linked or unlinked records of {lt['name']} by hand, so it stays", 409)
+    for tid in sorted({lt["source_type_id"], lt["target_type_id"]}):  # held, so that a label that comes now is there before this or after it
+        _type(conn, ws, tid)
+    if value_links.property_of(lt["via_property"]):
+        labels.outlast(conn, ws, link_id)
     conn.execute(T.link_types.delete().where(T.link_types.c.id == link_id))
     _record_ontology_change(conn, ws, {"op": "delete_link_type", "name": lt["name"]}, actor=user["email"])
 

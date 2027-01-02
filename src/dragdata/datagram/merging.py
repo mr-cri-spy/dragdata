@@ -26,7 +26,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import db as T
 from . import graphops as G
-from . import labels
+from . import labels, value_links
 from .actions import ActionError, _Strict
 from .matching import _about, _type, look_soon
 from .pipeline import mark_of, questions, recompute_objects
@@ -233,6 +233,7 @@ def _undo(conn: Connection, run: Any) -> tuple[dict, bool]:
     """The newest merges first, so that each finds things as it left them."""
     ws, counts, m = run["workspace_id"], run["counts"], T.merges.c
     undone, stuck, touched, gone = counts.get("undone", 0), counts.get("stuck", 0), set[str](), set[str]()
+    back_again = set[str]()
     which = sa.select(W.id, m.id.label("merge"), m.undone_at).join(T.merges, m.id == W.merge_id).where(
         W.run_id == run["id"], *([W.id < counts["before"]] if "before" in counts else []))
     rows = conn.execute(which.order_by(W.id.desc()).limit(AT_ONCE)).all()
@@ -246,7 +247,9 @@ def _undo(conn: Connection, run: Any) -> tuple[dict, bool]:
             continue
         undone += 1
         touched |= {back["survivor"], back["restored"]}
+        back_again.add(back["restored"])
         gone |= {back["restored"]} if back["gone"] else set()
+    value_links.parted(conn, ws, touched, back_again)
     recompute_objects(conn, ws, touched, None, "merge undone", gone or None, recount=True)
     more = len(rows) == AT_ONCE
     if not more:  # also the questions that were answered through other pairs
