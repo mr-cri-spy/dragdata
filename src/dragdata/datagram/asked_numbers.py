@@ -78,6 +78,8 @@ CURRENCY = {"rs", "inr", "rupee", "rupees"}  # "Budget (Rs.)" is the budget
 DONE = {w: {w} for w in ("paid", "closed", "resolved", "completed", "delivered", "returned", "cleared")}
 NOT_YET = {"open": {"closed", "resolved", "completed"}, "unpaid": {"paid"}, "unresolved": {"resolved"}, "incomplete": {"completed"},
            "undelivered": {"delivered"}, "uncleared": {"cleared"}}
+ENDS = {"close": "closed", "resolve": "resolved", "complete": "completed", "deliver": "delivered", "return": "returned", "clear": "cleared", "pay": "paid"}
+_TAKES = re.compile(r"\b(?:how (?:many days|long|much time)|(?:the )?(?:number of )?(?:days|time))\s+(?:(?:does|do|did) (?:it|we|they) take |(?:it|we|they) (?:takes?|took) |taken )?to (" + "|".join(ENDS) + r")\b")
 COUNTED = {"quantity": "qty", "units": "qty", "pieces": "qty", "qty": "qty"}
 
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
@@ -119,6 +121,7 @@ class _Asked:
     before: date | None = None
     period: str = ""
     beside: tuple[str, int, int] | None = None  # how a column is compared with another, and where the words for that stand
+    until: str = ""  # "days to close a ticket": what ends the days that are asked for
     plain: bool = True  # more is asked than that comparison
 
 
@@ -133,6 +136,7 @@ class _Read:
     notes: list[str] = field(default_factory=list)
     having: tuple[str, int | float] | None = None  # which groups are meant
     over: dict[str, _Over] = field(default_factory=dict)  # by name, the values of linked records that it can use
+    days: dict[str, str] = field(default_factory=dict)  # by name, the formula of the days that something took
     beside: dict[str, tuple[str, str, tuple[str, str]]] = field(default_factory=dict)  # by name, a comparison of two columns, the same in words, and the two
 
 
@@ -211,6 +215,10 @@ def _asked(question: str, today: date) -> _Asked | None:
     q = re.sub(r"\bpast (?:its |their )?due(?: date)?\b|\bover-due\b", " overdue ", q)
     a = _Asked([])
     a.since, a.before, q = _period(q, today)
+    if m := _TAKES.search(q):
+        a.until = m[1]
+        q = q[:m.start()] + " " + q[m.end():]
+        q = re.sub(r"\blongest\b", " highest ", re.sub(r"\bshortest\b", " lowest ", q))
     if (m := _DID.search(q)) and (not m[2].startswith("spen") or re.search(r"\b(?:hours?|days?)\b", q)):  # what was spent otherwise is money
         a.doing, q = m[2], q[:m.start(2)] + " " + q[m.end(2):]
     if m := _ABOVE.search(q):
@@ -252,6 +260,8 @@ def _asked(question: str, today: date) -> _Asked | None:
             a.words.append(w)
     if a.most and a.least or a.mean and a.add or a.top == 0:
         return None
+    if a.until and not (a.add or a.most or a.least):
+        a.mean = True  # how long it takes is how long it takes on average
     wants = a.add or a.mean or a.most or a.least or much or each or a.owes or a.overdue or a.since or a.compare
     a.plain = bool(wants or a.counts)
     return a if a.plain or a.beside else None
@@ -459,6 +469,26 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
         score += 2
         used |= {w for w in left if _one(COUNTED.get(w, w)) in _names(number)}
     notes: list[str] = []
+    began = ended = ""
+    counted = [p["name"] for p in figures if a.until in (n := _names(p["name"])) and n & {*TIME, "time"}] if a.until else []
+    if counted:  # a column of its own says it, such as Days to close
+        number = counted[0]
+        score += 4
+    elif a.until:
+        done = _told_by(props, {ENDS[a.until]})
+        starts = [p["name"] for p in props if p.get("type") in M.DATED and p["name"] not in done and "due" not in _names(p["name"])]
+        if not done or not starts:
+            return None
+        began, ended = starts[0], done[0]
+        if len(done) > 1 or len(starts) > 1:
+            r.either = f"the days {'until' if len(done) > 1 else 'since'} {' or '.join(map(_plainly, (done if len(done) > 1 else starts)[:3]))}"
+        number = f"days from {_plainly(began)} to {_plainly(ended)}".title().replace(" ", "")
+        number = number[0].lower() + number[1:]
+        while any(p["name"] == number for p in t.properties):
+            number += "2"
+        r.days[number] = f"days_between({L.written(began)}, {L.written(ended)})"
+        notes.append("Days by the calendar, so the same day is 0")
+        score += 4
     falls_due = None
     if a.owes or a.overdue:
         owed = [p["name"] for p in figures if _names(p["name"]) & OWED]
@@ -493,6 +523,12 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
     when = next((p["name"] for p in props if p.get("type") in M.DATED and "due" not in _names(p["name"])), None)
     if falls_due:
         when = falls_due
+    elif began:
+        said_of = [x for x in (began, ended) if (set(_words(x)) - {"on", "at", "date", "time", "day"}) & set(left)]
+        when = said_of[0] if said_of else began
+        used |= set(_words(when)) & set(left)
+        if len(said_of) != 1 and (a.since or any(w in EVERY for w in a.words)):
+            r.either = f"{_plainly(began)} or {_plainly(ended)} in that time"
     elif a.overdue and a.since and when:
         r.either = f"{_plainly(when)} or {_plainly(due or '')} in that time"
     ranks = a.most or a.least
@@ -574,7 +610,7 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
             number = could[0] if could else None
         if number is None and (a.add or a.mean or ranks or not split or a.compare):
             return None
-        how = "count" if number is None else "avg" if a.mean else "sum" if split or not ranks else "max" if a.most else "min"
+        how = "count" if number is None else "avg" if a.mean else "sum" if split and not (r.days and ranks) or not ranks else "max" if a.most else "min"
         if how == "sum" and number and M.running(number, row["properties"]):
             return None  # a balance after each entry: adding these up means nothing, also for who may not see the debits
         r.definition = {"aggregate": how, **({"property": number} if number else {})}
@@ -861,7 +897,7 @@ def _answer(conn: Connection, ws: str, question: str, a: _Asked, view: View, unt
     own = secrets.token_hex(8)  # so that keeping it never replaces a metric, also not one that was kept from this question and changed since
     d = M.MeasureDefinition(kind="metric", name=f"asked_{M._slug(title)[:32].rstrip('_')}_{own}", title=reading if len(reading) <= 120 else reading[:117] + "...",
                             object_type_id=r.about.id, **r.definition)
-    lent = {n: r.over[n].formula for n in d.properties() if n in r.over} | {n: f for n, (f, _, _) in r.beside.items()}
+    lent = {n: r.over[n].formula for n in d.properties() if n in r.over} | {n: f for n, (f, _, _) in r.beside.items()} | r.days
     try:
         with F.also({r.about.id: lent}):
             result = M.current(conn, ws, d, view, sample=0 if d.group_by else 50, every_group=bool(d.group_by))
@@ -955,5 +991,5 @@ def _told(a: _Asked, r: _Read, d: M.MeasureDefinition, reading: str, result: dic
     notes = [*([f"{lost} were left out because their value is missing or not a number"] if lost else []), *([result["warning"]] if result["warning"] else []), *r.notes]
     return {"answer": f"{text} Read as: {reading}." + "".join(f" {n}." for n in notes), "nodes": result.pop("objects", []),
             "plan": ["Read the question against the names and values in this workspace", f"Work out: {reading}"],
-            "worked_out": {"definition": d.model_dump(mode="json"), "object_type": r.about.name, "reading": reading, "can_keep": not r.having and not r.beside and not r.over.keys() & d.properties(), "split_by": _plainly(d.group_by) if d.group_by else None,
+            "worked_out": {"definition": d.model_dump(mode="json"), "object_type": r.about.name, "reading": reading, "can_keep": not r.having and not r.beside and not r.days and not r.over.keys() & d.properties(), "split_by": _plainly(d.group_by) if d.group_by else None,
                            "value": result["value"], "objects_used": result["objects_used"], "groups": groups[:M.MAX_GROUPS], "groups_hidden": max(0, len(groups) - M.MAX_GROUPS)}}

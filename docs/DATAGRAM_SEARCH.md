@@ -85,6 +85,9 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
   up what is owed. The number of a ticket or an order is its name and is never added up. "Who took the most leave" and "how many
   days of leave did Ravi take" add up the days. "Who" is the customer or the supplier, or the employee for work, leave and sales
   made. If a list has both and the question fits either, it asks.
+- **How long something took**: "average days to close a ticket", "how long does it take to deliver an order" or "which client has the
+  longest time to close a ticket". The list needs one date for the beginning and one such as `Closed` or `Delivered on`. Days are
+  counted by the calendar, not by working hours. Records that are open still are left out, and the answer says how many.
 - **What is missing can be asked**: "clients without tickets", "how many projects have no expenses", or "clients with tickets". The
   two kinds of record have to be linked. If they are not, the answer says so instead of calling every client one without invoices.
 - It works totals, averages, counts, highest and lowest out, split by one column or by day, week, month, quarter or
