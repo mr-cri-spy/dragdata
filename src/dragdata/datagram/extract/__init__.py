@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import zipfile
 from dataclasses import dataclass, field
+from functools import partial
 
 FORMATS = {
     "csv": {"label": "CSV", "extensions": [".csv", ".tsv"], "status": "supported"},
@@ -44,6 +45,7 @@ class Table:
     notes: list[str] = field(default_factory=list)
     as_on: str | None = None  # the day on which everything in it was so, if it says that
     series: str = ""  # the same for lists that differ only in their day
+    about: str | None = None  # what each row is, where the name of the table would say something else
 
 
 @dataclass
@@ -83,13 +85,16 @@ def check_zip_safety(data: bytes) -> None:
         raise ExtractionError("ENCRYPTED", "Password-protected Office files are not supported")
 
 
-def extract(fmt: str, data: bytes, filename: str, max_rows: int) -> Extraction:
+def extract(fmt: str, data: bytes, filename: str, max_rows: int, as_is: bool = False) -> Extraction:
+    """``as_is`` keeps a column for each month as it is. So a pull can work with the columns that its steps and checks name, and a table
+    that was made here keeps the columns of which it is known what they were worked out from, and so who may see them."""
     from . import documents, structured, tabular
 
     if not data:
         raise ExtractionError("EMPTY_FILE", "The file is empty")
     handlers = {
-        "csv": tabular.extract_csv, "xlsx": tabular.extract_xlsx, "xls": tabular.extract_xls,
+        "csv": partial(tabular.extract_csv, as_is=as_is), "xlsx": partial(tabular.extract_xlsx, as_is=as_is),
+        "xls": partial(tabular.extract_xls, as_is=as_is),
         "parquet": tabular.extract_parquet, "json": structured.extract_json,
         "jsonl": structured.extract_jsonl, "pdf": documents.extract_pdf,
         "docx": documents.extract_docx, "txt": documents.extract_text, "md": documents.extract_text,

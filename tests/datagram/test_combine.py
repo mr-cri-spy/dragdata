@@ -252,6 +252,17 @@ def test_a_hidden_property_stays_hidden_under_another_name(w):
     assert origins["total"] == 2 and "98765" not in str(origins)
 
 
+def test_months_that_are_hidden_stay_hidden_in_a_combined_table(w):
+    w.dg.upload(w.ws, [("plan.csv", b"plan_id,apr,may,jun\nP1,111222,333444,555666\nP2,111223,333445,555667\n")])
+    steps = [{"op": "calculate", "column": f"{m}-26", "formula": f"{m.lower()} * 1"} for m in ("Apr", "May", "Jun")]
+    for m in ("apr", "may", "jun"):
+        hide(w, "Plan", m)
+    c = viewer(w)
+    w.make(*steps, {"op": "drop", "columns": ["apr", "may", "jun"]}, name="Goals", table={"file": "plan.csv"})
+    _, rows = w.table("Goals", client=c)
+    assert len(rows) == 2 and "111222" not in str(rows) and "111222" in str(w.table("Goals")[1])
+
+
 def test_hiding_it_later_covers_the_result_and_what_was_made_from_that(w):
     w.make({**WITH_CUSTOMER, "take": ["region", "phone"]}, {"op": "calculate", "column": "call", "formula": 'concat(phone, "!")'}, {"op": "drop", "columns": ["phone"]}, name="Calls")
     w.make({"op": "calculate", "column": "again", "formula": 'concat(call, "?")'}, {"op": "drop", "columns": ["call"]}, name="Calls again", table={"file": "Calls.csv"})

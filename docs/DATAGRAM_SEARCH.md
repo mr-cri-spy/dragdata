@@ -64,8 +64,12 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
   short list of everyday words: customer, supplier, item, owe, paid, sold, bought.
 - **Every word must mean something, or there is no number.** "Total sales in Jupiter" is not answered with the total of
   all sales. The answer names the word that was not understood.
-- A question that only names a kind of record, such as "items below reorder level", lists such records and says which words it
-  found nothing for, so the list does not pass for the answer.
+- **Two columns can be compared**: "items below reorder level", "who is over the credit limit", "total closing qty of items below
+  minimum stock". The answer names the first records with both numbers. If only the level or the limit is named, the other side is the
+  quantity, or what is owed. If several columns fit, it asks which one. Records that lack one of the two numbers are not in the answer,
+  and it says how many there are. Both columns must be in the same list, and such an answer cannot be kept as a metric.
+- A question that only names a kind of record, such as "items below safety norm" where no column is called so, lists such records and
+  says which words it found nothing for, so the list does not pass for the answer.
 - What suppliers billed, as in a GSTR-2B, does not count as sales. "Total PF" finds the column PF under the heading Deductions.
 - If a question can mean two things, such as two amount columns or two customers called Asha, it asks which one.
 - The answer ends with how the question was read, for example "Gross total of sale records by particulars, where date
@@ -79,6 +83,10 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
   only if no sale is linked to two customers. Sales without a known city are a group of their own, and the answer says how many were passed
   over. Such an answer cannot be kept as a metric with one click: give the type a
   [formula over the link](DATAGRAM_METRICS_AND_RULES.md#split-by-a-value-of-a-linked-record) and split by that.
+- **If the link is missing, the answer says so.** "Total sales by city" with the city only in the list of customers, and nothing that links
+  the two: the answer names the column of the sales whose values are customers and how many of them were found, and sends an editor to
+  [Find links](DATAGRAM_MODELLING.md#links-hidden-in-the-values). It does not make the link, as equal values can be chance. Readers from whom
+  something is hidden are only told that the word was not understood.
 - A saved metric whose title is in the question still answers first.
 - Columns and values that a reader may not see are not used and not named.
 

@@ -1344,10 +1344,10 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
         hidden: set[str] = set()  # everyone sees a key, so a column that is hidden from some is none
         settled: set[str] = set()  # columns of codes that are read as their property holds them
         while True:
-            known = said.known_column(t)
-            plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats, plain=hidden, known=known, kept=kept) if plain is None \
+            known = None if t.about else said.known_column(t)
+            plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats, plain=hidden, known=known, kept=kept, about=t.about) if plain is None \
                 else plan_made(t, prof, concepts, repeats, plain | hidden, kept)
-            if said or said.view:  # what a person wrote down counts more than what the table looks like
+            if (said or said.view) and not t.about:  # what a person wrote down counts more than what the table looks like
                 about = said.concept_of(t.name)
                 if plain is None and ((key := said.key_column(t, prof)) or about != table_concept(t.name)):
                     plan = plan_own(t, prof, concepts, about, key, repeats, hidden, known, kept)
@@ -1502,10 +1502,11 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
 
 
 def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes: int, max_rows: int) -> str:
-    from .combine import changed
+    from .combine import changed, was_made
     with engine.connect() as conn:
         job = conn.execute(sa.select(T.jobs).where(T.jobs.c.id == job_id)).first()
         file_row = conn.execute(sa.select(T.files).where(T.files.c.id == job.file_id)).first()
+        made = was_made(conn, file_row.id)
     ws, fid = job.workspace_id, file_row.id
     with engine.begin() as conn:
         conn.execute(T.jobs.update().where(T.jobs.c.id == job_id).values(
@@ -1517,7 +1518,7 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
         if hashlib.sha256(data).hexdigest() != file_row.sha256:
             raise ExtractionError("CHECKSUM_MISMATCH", "Stored object no longer matches its recorded checksum")
         fmt = file_row.format or detect_format(file_row.filename) or ""
-        extraction = extract(fmt, data, file_row.filename, max_rows)
+        extraction = extract(fmt, data, file_row.filename, max_rows, as_is=made)
         emit(engine, ws, job_id, fid, "EXTRACTING", "Extraction finished",
              {"tables": [{"name": t.name, "rows": len(t.rows), "columns": len(t.columns)} for t in extraction.tables],
               "text_blocks": len(extraction.blocks), "warnings": extraction.warnings, "metadata": extraction.metadata})

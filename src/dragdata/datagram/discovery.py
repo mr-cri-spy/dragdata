@@ -201,7 +201,8 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     plain = plain or set()
     tconcept = about or table_concept(table_name, whole)
     short = table_concept(table_name)  # ticket_id in service_tickets is the id of a service ticket, if no Ticket is known
-    same = {short} if about and short not in existing_concepts else set()
+    # The months of a customer are a type of their own, and its customer_id is the id of the customer.
+    same = {short} if about and about != f"{short} month" and short not in existing_concepts else set()
     # Where such a number already has a type of its own, later files go on feeding it, and no other number takes its place.
     papers = [c for c in columns if is_paper(c)]
     papers = [] if any(id_concept(c) in existing_concepts for c in papers) else [c for c in papers if c not in plain]

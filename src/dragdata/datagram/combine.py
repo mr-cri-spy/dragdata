@@ -808,6 +808,11 @@ def closed_to_cashflow(mapping: dict[str, str], hidden: Iterable[str]) -> str | 
     return None
 
 
+def was_made(conn: Connection, file_id: str) -> bool:
+    """Whether this file is a combined table."""
+    return conn.execute(sa.select(T.made_files.c.file_id).where(T.made_files.c.file_id == file_id)).first() is not None
+
+
 def not_for_keys(conn: Connection, ws: str, file_id: str) -> set[str] | None:
     """The columns of a combined table that some people may not see. A key and a link show their value to everyone.
     None for a file that is no combined table."""

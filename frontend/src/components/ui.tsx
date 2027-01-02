@@ -144,6 +144,7 @@ export function describeLocation(location: unknown): string {
   if (l.page != null) parts.push(`page ${l.page}`);
   if (l.row != null) parts.push(`row ${l.row}`);
   if (l.line != null) parts.push(`line ${l.line}`);
+  if (l.column != null) parts.push(`column ${l.column}`);
   if (l.path) parts.push(String(l.path));
   if (l.paragraph != null) parts.push(`para ${l.paragraph}`);
   if (l.block != null && !parts.length) parts.push(`block ${l.block}`);
