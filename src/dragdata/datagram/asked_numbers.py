@@ -25,6 +25,7 @@ from . import graphops as G
 from . import interfaces as I
 from . import linked as L
 from . import measures as M
+from . import value_links
 from .actions import ActionError, _number, compare
 from .profiling import tokens
 from .visibility import View
@@ -676,6 +677,8 @@ def _answer(conn: Connection, ws: str, question: str, a: _Asked, view: View, unt
         return None
     r = reads[0]
     same = [x for x in reads[1:] if (len(x.unread), x.score) == (len(r.unread), r.score)]
+    if r.unread and not r.either and (until is None or monotonic() < until) and (missing := _not_linked(conn, ws, question, a, about, files, view, until)):
+        return {"answer": missing, "plan": ["Read the question against the names and values in this workspace", "Look for records that belong together and are not linked"]}
     if r.unread and r.score < 3:
         return None
     if r.unread and not r.either:
@@ -708,6 +711,39 @@ def _answer(conn: Connection, ws: str, question: str, a: _Asked, view: View, unt
     except ActionError:
         return None
     return _told(a, r, d, reading, result, named)
+
+
+def _not_linked(conn: Connection, ws: str, question: str, a: _Asked, about: list[tuple[dict, I.Target]], files: dict[str, set[str]], view: View,
+                until: float | None) -> str | None:
+    """Which link is missing, if the question could be read with one that the values speak for, such as sales by city where only the
+    list of customers has the city. The link is for a person to make, as equal values can be chance. That values are equal can tell
+    something of a hidden one, so this is only for those from whom nothing is hidden."""
+    if view:
+        return None
+    by_id, reads = {row["id"]: row for row, _ in about}, []
+    hints = [s for s in value_links.suggestions(conn, ws) if s["source_type_id"] in by_id and s["target_type_id"] in by_id]
+    for row, t in about:
+        for s in hints:
+            if s["source_type_id"] != row["id"]:
+                continue
+            kind, own = by_id[s["target_type_id"]], {p["name"] for p in row["properties"]}
+            lead, over = re.sub(r"\W", "", kind["name"]), {}
+            for p in kind["properties"]:
+                name = lead[:1].lower() + lead[1:] + p["name"][:1].upper() + p["name"][1:]
+                if p.get("type") in ("text", None) and name not in own:
+                    over[name] = _Over(name, kind["id"], kind["name"], p["name"], "")
+            if over and (r := _read(a, t, row, files.get(t.id, set()), view, over)):
+                reads.append((r, s))
+    for r, s in sorted(reads, key=lambda x: (len(x[0].unread), -x[0].score))[:3]:
+        r = _named(conn, ws, r, question, view, until) if r.unread and not r.either else r
+        said = [str(r.definition.get("group_by") or ""), *(str(c["property"]) for c in r.definition["conditions"])]
+        used = sorted({n for n in said if n in r.over})
+        if used and not r.unread and not r.either:
+            mine, other, asked = _plainly(s["source"]), _plainly(s["target"]), _plainly(r.over[used[0]].prop)
+            return (f"I cannot work this out yet: only {other} records have “{asked}”, and {mine} records are not linked to them. They seem to belong together, as "
+                    f"{s['found']} of {s['looked_at']} values of “{_plainly(s['property'])}” that I looked at name a {other} record. "
+                    "Someone who may edit can link them with “Find links” under Link types. Then ask again.")
+    return None
 
 
 def _called(conn: Connection, r: _Read, nodes: list[dict], view: View) -> list[str]:

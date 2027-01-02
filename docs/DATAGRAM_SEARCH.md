@@ -83,6 +83,10 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
   only if no sale is linked to two customers. Sales without a known city are a group of their own, and the answer says how many were passed
   over. Such an answer cannot be kept as a metric with one click: give the type a
   [formula over the link](DATAGRAM_METRICS_AND_RULES.md#split-by-a-value-of-a-linked-record) and split by that.
+- **If the link is missing, the answer says so.** "Total sales by city" with the city only in the list of customers, and nothing that links
+  the two: the answer names the column of the sales whose values are customers and how many of them were found, and sends an editor to
+  [Find links](DATAGRAM_MODELLING.md#links-hidden-in-the-values). It does not make the link, as equal values can be chance. Readers from whom
+  something is hidden are only told that the word was not understood.
 - A saved metric whose title is in the question still answers first.
 - Columns and values that a reader may not see are not used and not named.
 
