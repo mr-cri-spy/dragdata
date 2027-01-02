@@ -96,6 +96,7 @@ class Functions:
         return [out]
 
     def _answer(self, environ: dict[str, Any]) -> str:
+        question = self._question(environ)  # first, as a connection that closes with something unread is reset and the reason may not arrive
         said = environ.get("HTTP_AUTHORIZATION", "").encode("latin-1", "replace")
         if not hmac.compare_digest(said, b"Bearer " + self._key):
             raise _Refused("401 Unauthorized", "The key is wrong")
@@ -107,7 +108,7 @@ class Functions:
         if name not in self._functions:  # not 404: DataGram takes that for "nothing is known about this"
             raise _Refused("410 Gone", f"There is no function {name}")
         f, inputs, one, many, blank, _ = self._functions[name]
-        given = self._given(environ, inputs)
+        given = self._given(question, inputs)
         try:
             out = f(**given)
             return json.dumps({"gives": None}) if out is None and blank and not many else f'{{"gives": {_written(out, one, many, blank)}}}'
@@ -121,15 +122,20 @@ class Functions:
         return {"name": name, "about": about, "inputs": [{"name": n, "kind": _KINDS[t]} for n, t in inputs.items()], "gives": f"list[{gives}]" if many else gives}
 
     @staticmethod
-    def _given(environ: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
+    def _question(environ: dict[str, Any]) -> bytes | None:
+        """What was sent, or None if it is too long."""
         try:
             size = int(environ.get("CONTENT_LENGTH") or 0)
         except ValueError:
             size = -1
-        if not 0 <= size <= _MOST_BYTES:
+        return environ["wsgi.input"].read(size) if 0 < size <= _MOST_BYTES else None if size else b""
+
+    @staticmethod
+    def _given(question: bytes | None, inputs: dict[str, Any]) -> dict[str, Any]:
+        if question is None:
             raise _Refused("413 Content Too Large", "The question is too long")
         try:
-            doc = json.loads(environ["wsgi.input"].read(size), parse_float=Decimal)
+            doc = json.loads(question, parse_float=Decimal)
         except (ValueError, RecursionError, InvalidOperation) as exc:
             raise _Refused("400 Bad Request", "The question has to be JSON") from exc
         if not isinstance(doc, dict) or doc.keys() != inputs.keys():

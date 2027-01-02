@@ -16,6 +16,9 @@ No step uses an LLM, so the same input always gives the same proposal.
 """
 from __future__ import annotations
 
+import hashlib
+import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from .profiling import id_concept, is_id_like, norm_name, normalize_key, pascal, singular, table_concept, tokens
@@ -57,7 +60,16 @@ class TablePlan:
         return sorted({m.concept for m in self.mappings if m.kind == "link"})
 
 
+LONGEST = 80  # characters of a name that is kept as it is written
+
+
 def property_name(column: str) -> str:
+    """In words of Latin letters, or as it is written if it has none, as in Hindi. What stands in brackets does not decide that, but it
+    stays in the name, as it can be all that tells (Debit) from (Credit)."""
+    own = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", column)
+    if not re.search(r"[A-Za-z]", own) and any(unicodedata.category(ch)[0] == "L" for ch in own):
+        name = "_".join("".join(ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in unicodedata.normalize("NFC", column)).split())
+        return name if len(name) <= LONGEST else f"{name[:LONGEST - 9]}_{hashlib.sha256(name.encode()).hexdigest()[:8]}"
     toks = tokens(column)
     if not toks:
         return norm_name(column) or "value"

@@ -64,6 +64,7 @@ class NewProperty(_Strict):
 
 class AnyProperty(NewProperty):
     """One that may be there already, with a kind that only files give, such as a web address."""
+    name: str = Field(min_length=1, max_length=120)  # in any script, as files have it
     type: str = Field(default="text", max_length=2_000)
 
 
@@ -154,6 +155,8 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
     if (d.type in NO_NAME or fields(d.type)) and d.name == "name":
         raise ActionError(f"“name” is what a record is called, and a record is not called by {NO_NAME.get(d.type, 'groups of fields')}")
     if old is None:
+        if not re.fullmatch(_NAME, d.name):
+            raise ActionError("Use letters from A to Z, digits and underscores, and start with a letter")
         _name_free(conn, t, d.name)
         if sum(bool(p.get("declared")) for p in t["properties"]) >= MAX_PROPERTIES:
             raise ActionError(f"At most {MAX_PROPERTIES} properties of a type can be added by hand")

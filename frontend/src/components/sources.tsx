@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { del, patch, post, put } from "../api";
 import { num, stamp } from "../format";
@@ -130,8 +130,10 @@ function Add({ ws, tally, folder, onClose, onSaved }: { ws: string; tally: boole
   const every = f.all && (mail || f.path.includes("*"));
   const open = () => run(() => post<Door>(`/workspaces/${ws}/sources/push`, { name: f.name, key, every: f.every || null }), "Table added. It waits for the first rows.")
     .then((r) => { if (r) onSaved({ ...r, key }); });
-  /** Any change to the connection makes the last check out of date. */
-  const set = (c: Partial<typeof f>) => { setF({ ...f, ...c, ...("at" in c ? {} : { at: "" }) }); setSeen(null); setSkip([]); if (!("at" in c)) setTables([]); };
+  /** Any change to the connection makes the last check out of date, and also the one that is still on its way. */
+  const turn = useRef(0);
+  const set = (c: Partial<typeof f>) => { turn.current += 1; setF({ ...f, ...c, ...("at" in c ? {} : { at: "" }) }); setSeen(null); setSkip([]); if (!("at" in c)) setTables([]); };
+  const keyed = (v: string) => { turn.current += 1; setKeys(v); setSeen(null); };
   /** Another server has another key. */
   const moved = (c: Partial<typeof f>) => { set({ ...c, print: "" }); setPrints([]); };
   const config = (at: string, columns: string[]) => {
@@ -145,9 +147,10 @@ function Add({ ws, tally, folder, onClose, onSaved }: { ws: string; tally: boole
     if (f.kind === "mysql") return { kind: "mysql", host: f.host, port: Number(f.port), database: f.database, user: f.user, table, columns, ca_certificate: f.ca };
     return web ? { kind: "web", url: f.url } : { kind: "postgres", host: f.host, port: Number(f.port), database: f.database, user: f.user, schema, table, columns, ca_certificate: f.ca };
   };
-  const look = (at: string) => run(() => post<Seen>(`/workspaces/${ws}/sources/look`, { config: config(at, []), secret: sftp && !f.print ? "" : f.secret })).then((r) => {
+  const look = (at: string) => { const asked = turn.current; return run(() => post<Seen>(`/workspaces/${ws}/sources/look`, { config: config(at, []), secret: sftp && !f.print ? "" : f.secret }).catch((e) => { if (asked === turn.current) throw e; return null; })).then((r) => {
+    if (asked !== turn.current) return;
     if (r?.host_keys) setPrints(r.host_keys); else if (r?.companies) setCompanies(r.companies); else if (r?.tables) setTables(r.tables); else if (r) setSeen(r);
-  });
+  }); };
   const list = () => { run(() => post<Seen>(`/workspaces/${ws}/sources/look`, { config: { kind: "folder" } })).then((r) => { if (r?.names) setNames(r.names); }); };
   const save = () => run(() => post(`/workspaces/${ws}/sources`, {
     name: f.name, every: f.every || null, secret: f.secret,
@@ -199,7 +202,7 @@ function Add({ ws, tally, folder, onClose, onSaved }: { ws: string; tally: boole
           <Field label="Access key ID"><input className="input" autoComplete="off" value={f.user} onChange={(e) => set({ user: e.target.value })} /></Field>
           <Field label="Secret key"><input className="input" type="password" autoComplete="new-password" value={f.secret} onChange={(e) => set({ secret: e.target.value })} /></Field>
           {f.path.includes("*") && <Field label="Which files are read"><select className="input" value={f.all ? "all" : "newest"} onChange={(e) => set({ all: e.target.value === "all" })}><option value="newest">The newest, which holds all rows</option><option value="all">Every file, as each holds only some rows</option></select></Field>}
-          {every && <Field label="Columns that tell rows apart, with commas (optional)"><input className="input" placeholder="order_id" value={keys} onChange={(e) => { setKeys(e.target.value); setSeen(null); }} /></Field>}
+          {every && <Field label="Columns that tell rows apart, with commas (optional)"><input className="input" placeholder="order_id" value={keys} onChange={(e) => keyed(e.target.value)} /></Field>}
         </div>
         {every && <p className="small muted">With these columns, a row in a later file replaces the earlier one. Without them every row is kept.</p>}
         <p className="note-box">Use a key that can only read this bucket. It needs to list the files only if the path has a *.</p>
@@ -214,7 +217,7 @@ function Add({ ws, tally, folder, onClose, onSaved }: { ws: string; tally: boole
           <Field label="Words in the subject (optional)"><input className="input" value={f.subject} onChange={(e) => set({ subject: e.target.value })} /></Field>
           <Field label="Name of the file. A * stands for the part that changes"><input className="input" placeholder="orders-*.csv" value={f.path} onChange={(e) => set({ path: e.target.value })} /></Field>
           <Field label="Which files are read"><select className="input" value={f.all ? "all" : "newest"} onChange={(e) => set({ all: e.target.value === "all" })}><option value="newest">The newest, which holds all rows</option><option value="all">Every file, as each holds only some rows</option></select></Field>
-          {every && <Field label="Columns that tell rows apart, with commas (optional)"><input className="input" placeholder="order_id" value={keys} onChange={(e) => { setKeys(e.target.value); setSeen(null); }} /></Field>}
+          {every && <Field label="Columns that tell rows apart, with commas (optional)"><input className="input" placeholder="order_id" value={keys} onChange={(e) => keyed(e.target.value)} /></Field>}
         </div>
         {every && <p className="small muted">With these columns, a row in a later file replaces the earlier one. Without them every row is kept. The rows of a mail that is deleted go too.</p>}
         <p className="note-box">A sender can be forged. Use a mailbox that only receives such reports, and do not use your own: the app password opens all of it. Gmail gives app passwords to accounts with 2-Step Verification.</p>
@@ -226,7 +229,7 @@ function Add({ ws, tally, folder, onClose, onSaved }: { ws: string; tally: boole
           <Field label="User"><input className="input" autoComplete="off" value={f.user} onChange={(e) => set({ user: e.target.value })} /></Field>
           <Field label="Path of the file. A * stands for the part that changes"><input className="input" placeholder="out/orders-*.csv" value={f.path} onChange={(e) => set({ path: e.target.value })} /></Field>
           {f.path.includes("*") && <Field label="Which files are read"><select className="input" value={f.all ? "all" : "newest"} onChange={(e) => set({ all: e.target.value === "all" })}><option value="newest">The newest, which holds all rows</option><option value="all">Every file, as each holds only some rows</option></select></Field>}
-          {every && <Field label="Columns that tell rows apart, with commas (optional)"><input className="input" placeholder="order_id" value={keys} onChange={(e) => { setKeys(e.target.value); setSeen(null); }} /></Field>}
+          {every && <Field label="Columns that tell rows apart, with commas (optional)"><input className="input" placeholder="order_id" value={keys} onChange={(e) => keyed(e.target.value)} /></Field>}
         </div>
         {every && <p className="small muted">With these columns, a row in a later file replaces the earlier one. Without them every row is kept. The rows of a file that is deleted there go too.</p>}
         {f.print ? <>
@@ -247,7 +250,7 @@ function Add({ ws, tally, folder, onClose, onSaved }: { ws: string; tally: boole
         <div className="grid-2">
           <Field label="Name of the file. A * stands for the part that changes"><input className="input" placeholder="orders-*.csv" value={f.path} onChange={(e) => set({ path: e.target.value })} /></Field>
           {f.path.includes("*") && <Field label="Which files are read"><select className="input" value={f.all ? "all" : "newest"} onChange={(e) => set({ all: e.target.value === "all" })}><option value="newest">The newest, which holds all rows</option><option value="all">Every file, as each holds only some rows</option></select></Field>}
-          {every && <Field label="Columns that tell rows apart, with commas (optional)"><input className="input" placeholder="order_id" value={keys} onChange={(e) => { setKeys(e.target.value); setSeen(null); }} /></Field>}
+          {every && <Field label="Columns that tell rows apart, with commas (optional)"><input className="input" placeholder="order_id" value={keys} onChange={(e) => keyed(e.target.value)} /></Field>}
         </div>
         {later && <p className="small muted">Does the next file have another date or number in its name? <button className="btn sm" onClick={() => set({ path: later })}>Use {later}</button></p>}
         {every && <p className="small muted">With these columns, a row in a later file replaces the earlier one. Without them every row is kept. The rows of a file that is taken out of the folder go too.</p>}
