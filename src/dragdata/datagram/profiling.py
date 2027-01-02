@@ -289,11 +289,12 @@ def infer_kind(values: list, mark: str | None = None) -> str:
     return "mixed" if len(counts) > 1 and c < 0.8 * sample_n else kind
 
 
-def is_code(column: str, values: list) -> bool:
+def is_code(column: str, values: list, held: bool = False) -> bool:
     """Whether digits are a code by the name of their column, such as a mobile number, a bank account, an Aadhaar number or a PIN code.
 
     Nobody adds them up, and as a number 9876543210 is shown as 9,876,543,210. The name alone does not settle it: a column Mobile can
-    hold the sales of mobiles, so nearly all values need as many digits as such a code has, and no comma, sign or fraction.
+    hold the sales of mobiles, so nearly all values need as many digits as such a code has, and no comma, sign or fraction. How many
+    digits does not matter where the property already holds such codes as texts (``held``).
     """
     words = set(tokens(column))
     if words & _AMOUNTS:
@@ -305,7 +306,7 @@ def is_code(column: str, values: list) -> bool:
     else:
         return False
     texts = [whole(v) for v in values if not is_null(v)]
-    return all(re.fullmatch(r"\d+", t) for t in texts) and sum(least <= len(t) <= most for t in texts) >= 0.8 * len(texts)
+    return all(re.fullmatch(r"\d+", t) for t in texts) and (held or sum(least <= len(t) <= most for t in texts) >= 0.8 * len(texts))
 
 
 def whole(value) -> str:
@@ -315,13 +316,13 @@ def whole(value) -> str:
     return str(value).strip()
 
 
-def profile_column(name: str, values: list, codes: bool = True) -> dict:
-    """``codes=False`` reads digits as a number whatever the column is called."""
+def profile_column(name: str, values: list, code: bool | None = None) -> dict:
+    """``code`` says whether the property holds digits as texts or as numbers so far. Without it the column decides."""
     total = len(values)
     nonnull = [v for v in values if not is_null(v)]
     mark = marked_as(values)
     kind = infer_kind(values, mark)
-    if codes and kind in ("integer", "decimal") and is_code(name, nonnull):
+    if code is not False and kind in ("integer", "decimal") and is_code(name, nonnull, bool(code)):
         kind, mark = "text", CODE
     as_str = [whole(v) if mark == CODE else str(v).strip() for v in nonnull]
     distinct = len(set(as_str))
