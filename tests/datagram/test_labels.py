@@ -8,6 +8,7 @@ from dragdata.datagram import ai, content
 from dragdata.datagram import db as T
 from dragdata.datagram.mcp_server import DataGramMCP
 
+from .conftest import says
 from .test_visibility import SECRET, Seeded, _leaks
 
 PEOPLE = b"""employee_id,employee_name,city,monthly_salary,pan,reference,contact_number
@@ -101,7 +102,7 @@ def test_a_calculated_property_and_a_new_name_stay_covered(s):
     s.label(props=["creditLimit"])
     s.call("PUT", f"ontology/types/{s.type_id}/formulas", {"name": "twice", "formula": "creditLimit * 2"})
     assert "twice" in str(s.obj("C1")) and "96426" in str(s.obj("C1"))
-    assert "96426" not in str(s.get(f"objects/{s.ids['C1']}", viewer))
+    assert not says("96426", s.get(f"objects/{s.ids['C1']}", viewer))
     s.call("POST", f"ontology/types/{s.type_id}/rename-property", {"property": "creditLimit", "to": "ceiling"})
     d = s.get(f"objects/{s.ids['C1']}", viewer)
     assert "ceiling" in d["object"]["hidden_properties"]

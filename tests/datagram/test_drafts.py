@@ -6,7 +6,7 @@ import sqlalchemy as sa
 
 from dragdata.datagram import db as T
 
-from .conftest import H
+from .conftest import H, says
 from .test_proposals import _measure, _open, w  # noqa: F401
 
 BALANCE = {"name": "balance", "formula": "amount - first(paid, 0)"}
@@ -488,7 +488,7 @@ def test_the_format_of_a_hidden_property_stays_hidden_under_a_new_name(w):  # no
     _in(w, d, "PUT", f"{at}/format", {**red, "property": "paid"}, client=w.c)
     titles = [c["title"] for c in _show(w, d)["changes"]]
     assert titles[1] == "A change to how a property is shown" and "paid" in titles[2] and _show(w, d)["changes"][2]["rows"]
-    assert "12345" in str(_show(w, d)["changes"][2]) and "12345" not in str(_show(w, d)["changes"][1]), "what is not hidden is told"
+    assert "12345" in str(_show(w, d)["changes"][2]) and not says("12345", _show(w, d)["changes"][1]), "what is not hidden is told"
     assert "12345" in str(_show(w, d, w.c)["changes"][1]), "an owner sees it"
     billed = next(p for t in _in(w, d, "GET", "ontology")["object_types"] for p in t["properties"] if p["name"] == "billed")
     assert "format" not in billed
