@@ -91,7 +91,7 @@ function Ask({ ws }: { ws: string }) {
               <div className="xs faint" style={{ marginTop: 6 }}>Engine: {res.engine}</div>
             </div>
             <div className="row wrap">
-              {canEdit && made?.can_keep && <button className="btn sm" disabled={keeping} onClick={() => run(() => put(`/workspaces/${ws}/measures`, made.definition), "Kept as a metric")}><Plus size={13} /> Keep as a metric</button>}
+              {canEdit && made?.can_keep && <button className="btn sm" disabled={keeping} onClick={() => run(async () => { const saved = await put(`/workspaces/${ws}/measures`, made.definition); setRes((r) => r?.worked_out === made ? { ...r, worked_out: { ...made, can_keep: false } } : r); return saved; }, "Kept as a metric")}><Plus size={13} /> Keep as a metric</button>}
               {owner && <button className="btn sm" onClick={() => setKeep("answer")}><ListChecks size={13} /> Keep as a checked question</button>}
             </div>
             {made?.split_by && made.groups.length > 0 && <div className="table-wrap"><table className="data" aria-label="Worked out">

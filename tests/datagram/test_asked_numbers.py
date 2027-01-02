@@ -178,7 +178,9 @@ ORDERS = [("O1", "C1", "2026-10-05", 100), ("O2", "C2", "2026-10-06", 400), ("O3
 
 
 @pytest.fixture
-def linked(dg):
+def linked(dg, monkeypatch):
+    real = T.now()
+    monkeypatch.setattr(T, "now", lambda: real.replace(year=TODAY.year, month=TODAY.month, day=TODAY.day))
     ws = dg.workspace()
     dg.upload(ws, [table("Customers.csv", "Customer ID,Customer Name,City,Segment", CUSTOMERS)])
     dg.upload(ws, [table("Orders.csv", "Order ID,Customer ID,Order Date,Amount", ORDERS)])
@@ -244,3 +246,87 @@ def test_a_customer_with_many_orders_has_no_one_value_of_them(linked):
 def test_lines_of_a_sale_by_its_customer(w):
     assert w.groups("total quantity by customer") == [("Balaji Traders", 30), ("Chetan Electricals", 20), ("Asha Stores", 15)]
     assert w.groups("total quantity of copper wire by customer") == [("Asha Stores", 15)]
+
+
+# --------------------------------------------------------------------------- what could be read wrongly
+def asker(dg, *files):
+    ws = dg.workspace()
+    for f in files:
+        dg.upload(ws, [table(*f)])
+    return Asker(dg, ws)
+
+
+def test_links_to_two_types_can_have_the_same_name(dg):
+    w = asker(dg, ("Customers.csv", "Customer ID,Customer Name,City", [("C1", "Asha", "Pune")]), ("Agents.csv", "Agent ID,Agent Name,City", [("A1", "Ravi", "Goa")]),
+              ("Orders.csv", "Order ID,Customer ID,Agent ID,Amount", [("O1", "C1", "A1", 10)]))
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.link_types.update().where(T.link_types.c.workspace_id == w.ws).values(name="belongs to"))
+    assert w.groups("total orders by customer city") == [("Pune", 10)]
+    assert w.groups("total orders by agent city") == [("Goa", 10)]
+
+
+def test_two_columns_that_fit_as_well_are_asked_about(dg):
+    w = asker(dg, ("Sales.csv", "Sale ID,Billing City,Shipping City,Amount", [("S1", "Pune", "Goa", 10), ("S2", "Goa", "Goa", 20)]))
+    got = w.ask("total sales by city")
+    assert "worked_out" not in got and "billing city or shipping city" in got["answer"]
+    assert sorted(w.groups("total sales by billing city")) == [("Goa", 20), ("Pune", 10)]
+
+
+INVOICES = [("I1", "2026-10-05", "2026-11-04", 100, 18, 100), ("I2", "2026-09-20", "2026-10-20", 400, 72, 400), ("I3", "2026-10-09", "2026-10-30", 50, 9, 0)]
+
+
+@pytest.fixture
+def invoices(dg, monkeypatch):
+    real = T.now()
+    monkeypatch.setattr(T, "now", lambda: real.replace(year=TODAY.year, month=TODAY.month, day=TODAY.day))
+    return asker(dg, ("Invoices.csv", "Invoice ID,Invoice Date,Due Date,Amount,GST,Pending Amount", INVOICES))
+
+
+def test_due_in_a_month_is_about_the_day_when_it_is_due(invoices):
+    assert invoices.value("total invoices due in October 2026") == 400
+    assert invoices.value("total pending of invoices in October 2026") == 100
+    assert "invoice date or due date" in invoices.ask("total overdue invoices in October 2026")["answer"]
+
+
+def test_a_number_that_the_question_names_is_the_one_that_is_added(invoices):
+    assert invoices.value("total GST on overdue invoices") == 90
+    assert invoices.value("total amount of overdue invoices") == 500
+
+
+@pytest.mark.parametrize("debit, credit", [("Debit", "Credit"), ("Debits", "Credits")])
+def test_balances_after_each_entry_are_never_added_up(dg, debit, credit):
+    w = asker(dg, ("Entries.csv", f"Entry ID,{debit},{credit},Balance", [("E1", 0, 150, 150), ("E2", 20, 0, 130)]))
+    assert "worked_out" not in w.ask("total balance of entries")
+
+
+def test_who_may_not_see_the_debits_gets_no_total_of_balances_either(dg):
+    w = asker(dg, ("Entries.csv", "Entry ID,Debit,Credit,Balance", [("E1", 0, 150, 150), ("E2", 20, 0, 130)]))
+    tid = w.c.get(f"/api/dg/workspaces/{w.ws}/ontology").json()["object_types"][0]["id"]
+    for name in ("debit", "credit"):
+        r = w.c.put(f"/api/dg/workspaces/{w.ws}/ontology/types/{tid}/visibility", json={"property": name, "visible_to": "owner"}, headers=H)
+        assert r.status_code == 200, r.text
+    viewer = dg.new_user("viewer@example.com")
+    r = w.c.post(f"/api/dg/workspaces/{w.ws}/members", json={"email": "viewer@example.com", "role": "viewer"}, headers=H)
+    assert r.status_code == 200, r.text
+    got = w.ask("total balance of entries", viewer)
+    assert "worked_out" not in got and not says(280, got["answer"])
+
+
+def test_a_word_of_a_name_does_not_ask_for_a_total(dg):
+    w = asker(dg, ("Customers.csv", "Customer ID,Customer Name", [("C1", "Total Supplies"), ("C2", "Acme Traders")]),
+              ("Orders.csv", "Order ID,Customer ID,Customer Name,Amount", [("O1", "C1", "Total Supplies", 10), ("O2", "C1", "Total Supplies", 20), ("O3", "C2", "Acme Traders", 5)]))
+    assert "worked_out" not in w.ask("orders for Total Supplies")
+    assert w.value("total orders for Total Supplies") == 30
+    assert w.value("how many orders for Total Supplies") == 2
+
+
+def test_long_numbers_stay_exact(dg):
+    w = asker(dg, ("Orders.csv", "Order ID,Amount", [("O1", 9007199254740993), ("O2", 9007199254740995)]))
+    got = w.ask("how many orders above 9007199254740993")
+    assert got["worked_out"]["value"] == 1 and "9,007,199,254,740,993" in got["answer"]
+    assert "worked_out" not in w.ask("sales above " + "9" * 310)
+
+
+def test_keeping_an_answer_never_replaces_a_metric(w):
+    first, second = (w.ask("total sales in October")["worked_out"]["definition"]["name"] for _ in range(2))
+    assert first != second

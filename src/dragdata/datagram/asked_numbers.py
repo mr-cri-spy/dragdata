@@ -7,11 +7,12 @@ keep it as a metric. No model is called.
 """
 from __future__ import annotations
 
-import hashlib
 import re
+import secrets
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from decimal import Decimal
 from time import monotonic
 from typing import Any
 
@@ -31,6 +32,7 @@ from .visibility import View
 FIRST = 5  # groups that are said; the table has the others
 MAX_TEXTS = 12  # properties in which a name from the question is looked for
 NUMBERS = ("integer", "decimal")
+TOO_MUCH = 10 ** 18  # no amount is that large, and a database could not compare it
 
 ADD = {"total", "sum", "overall", "altogether"}
 MEAN = {"average", "avg", "mean"}
@@ -169,9 +171,10 @@ def _asked(question: str, today: date) -> _Asked | None:
     a = _Asked([])
     a.since, a.before, q = _period(q, today)
     if m := _ABOVE.search(q):
-        n: int | float = float(m[2].replace(",", ""))
-        n = n * _BIG.get(m[3] or "", 1)
-        n = int(n) if n == int(n) else n
+        exact = Decimal(m[2].replace(",", "")) * _BIG.get(m[3] or "", 1)  # a float would change a long number
+        if exact >= TOO_MUCH:
+            return None
+        n: int | float = int(exact) if exact == int(exact) else float(exact)
         if m[4]:
             if "overdue" not in q or _OPS[m[1]] != "gt" or n > 36_500 or n != int(n):
                 return None
@@ -199,13 +202,13 @@ def _asked(question: str, today: date) -> _Asked | None:
 
 
 # --------------------------------------------------------------------------- what it is about
-def _pick(props: Iterable[dict], words: set[str], floor: float = -1) -> str | None:
-    """The property that one of the words names, rather its name than its number."""
+def _pick(props: Iterable[dict], words: set[str], floor: float = -1) -> list[str]:
+    """The property that one of the words names, rather its name than its number. Several if they fit as well, as a billing and a shipping city do."""
     marks = {"id", "no", "number", "code", "gstin", "uin", "phone", "email", "type", "city", "address"} - words
     fits = [(("name" in (n := _names(p["name"]))) * 2 - len(n & marks) * 3 - len(n) / 10, p["name"])
             for p in props if _names(p["name"]) & words and p.get("type") not in (*NUMBERS, *M.DATED)]
-    best = max(fits, key=lambda f: f[0], default=None)
-    return best[1] if best and best[0] > floor else None
+    best = max((f[0] for f in fits), default=floor)
+    return [name for fit, name in fits if fit == best] if best > floor else []
 
 
 def _money(props: list[dict]) -> list[str]:
@@ -224,10 +227,10 @@ def _over_links(conn: Connection, ws: str, row: dict, view: View) -> dict[str, _
     """The text properties of linked records, where no record of this type is linked to two: then there is one value to tell."""
     types, links = G._type_map(conn, ws), list(G._link_type_map(conn, ws).values())
     every, out = L.ends(types, links, row["id"]), {}
-    said = {n["link"]: n["use"] for n in L.names(every)}
+    said = {(n["link"], n["type_id"]): n["use"] for n in L.names(every)}  # links to two types can have the same name
     own, k = {p["name"] for p in row["properties"]}, T.links.c
     for e in every:
-        if e.link not in said or e.type_id in view.closed:
+        if (e.link, e.type_id) not in said or e.type_id in view.closed:
             continue
         mine = k.source_id if e.own == "source" else k.target_id
         if conn.execute(sa.select(mine).where(k.workspace_id == ws, k.link_type_id == e.link_type_id, k.status == "active")
@@ -242,8 +245,17 @@ def _over_links(conn: Connection, ws: str, row: dict, view: View) -> dict[str, _
             full = lead[:1].lower() + lead[1:] + prop[:1].upper() + prop[1:]
             short = prop if alone and _names(e.type_name) <= _names(prop) else full
             if name := next((n for n in (short, full) if n not in own and n not in out), None):
-                out[name] = _Over(name, e.type_id, e.type_name, prop, f"value_of({said[e.link]}, {L.written(prop)})")
+                out[name] = _Over(name, e.type_id, e.type_name, prop, f"value_of({said[e.link, e.type_id]}, {L.written(prop)})")
     return out
+
+
+def _in_full(a: _Asked, props: list[dict]) -> tuple[list[str], set[str]]:
+    """A property of several words that "by billing city" names in full, and the words that do."""
+    found = [(len(name), p["name"], a.words[i:i + len(name)]) for p in props if p.get("type") not in (*NUMBERS, *M.DATED)
+             and len(name := [_one(w) for w in _words(p["name"])]) > 1
+             for i in range(1, len(a.words)) if a.words[i - 1] in EACH | {"which", "what"} and [_one(w) for w in a.words[i:i + len(name)]] == name]
+    _, prop, words = max(found, default=(0, "", []))
+    return [prop] if prop else [], set(words)
 
 
 def _spelled(a: _Asked, over: dict[str, _Over]) -> tuple[list[str], set[str]]:
@@ -301,30 +313,41 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
         used |= {w for w in left if _one(COUNTED.get(w, w)) in _names(number)}
     notes: list[str] = []
     conditions: list[dict] = []
+    falls_due = None
     if a.owes or a.overdue:
         owed = [p["name"] for p in props if p.get("type") in NUMBERS and _names(p["name"]) & OWED]
         due = next((p["name"] for p in props if p.get("type") in M.DATED and "due" in _names(p["name"])), None)
-        if a.owes and not owed or a.overdue and not due:
+        # "Due in October" is about the day when it is due. "Pending in October" is about what was sold then.
+        falls_due = due if "due" in a.words and (a.since or any(w in EVERY for w in a.words)) else None
+        if a.owes and not owed and not falls_due or a.overdue and not due:
             return None
         if owed:
-            number = number if number in owed else owed[0]
-            conditions.append({"property": number, "op": "gt", "value": 0})
-            if len(owed) > 1 and not best:
+            left_of = number if number in owed else owed[0]
+            conditions.append({"property": left_of, "op": "gt", "value": 0})
+            if len(owed) > 1 and number not in owed:
                 r.either = f"{' or '.join(_plainly(p) for p in owed[:3])} of a {_plainly(t.name)}"
+            if number is None or _names(number) <= MONEY.keys():
+                number = left_of  # the amount of what is overdue is what is left of it, but its GST is its GST
         if a.overdue:
             conditions.append({"property": due, "op": "lt", "days_from_today": -a.late})
-            if not owed:
-                notes.append("Those that are settled already are not left out")
+        if not owed:
+            notes.append("Those that are settled already are not left out")
         score += 4
         used |= {w for w in left if w in OWE}
     # What it is split by.
     split: dict[str, Any] = {}
     when = next((p["name"] for p in props if p.get("type") in M.DATED and "due" not in _names(p["name"])), None)
+    if falls_due:
+        when = falls_due
+    elif a.overdue and a.since and when:
+        r.either = f"{_plainly(when)} or {_plainly(due or '')} in that time"
     ranks = a.most or a.least
     each = [w for w in left if w in EACH]
     parts = [w for w in left if w in EVERY]
     who = "who" in a.words or "whom" in a.words
-    spelled, words_of = _spelled(a, over)
+    spelled, words_of = _in_full(a, props)
+    if not spelled:
+        spelled, words_of = _spelled(a, over)
     if spelled:
         split = {"group_by": spelled[0]}
         used |= words_of
@@ -344,20 +367,24 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
             if w in SMALL or w in EACH or w in used or asked.get(w, {one}) & own and own <= asked.get(w, {one}):
                 continue
             by = _pick(props, {one}) or _pick(props, kin) or _pick(props, {one}, -99)
-            if by is None and (by := _pick(beyond, {one}) or _pick(beyond, kin) or _pick(beyond, {one}, -99)):
+            if not by and (by := _pick(beyond, {one}) or _pick(beyond, kin) or _pick(beyond, {one}, -99)):
                 same = [n for n, o in over.items() if one in _names(o.prop)]
                 if len({over[n].formula.split(",")[0] for n in same}) > 1:
                     r.either = " or ".join(_plainly(n) for n in same[:3])
             if by:
-                split = {"group_by": by}
+                split = {"group_by": by[0]}
                 used.add(w)
+                if len(by) > 1:
+                    r.either = " or ".join(map(_plainly, by[:3]))
                 break
         else:  # "the biggest sale", "which customer owes the most" of the customers themselves
-            by = row["title_property"] or row["key_property"]
-            if (ranks or a.owes) and named and not who and len(own) == 1 and by in {p["name"] for p in props}:
-                split = {"group_by": by}
+            own_name = row["title_property"] or row["key_property"]
+            if (ranks or a.owes) and named and not who and len(own) == 1 and own_name in {p["name"] for p in props}:
+                split = {"group_by": own_name}
         if not split and who and (by := _pick(props, BUYER | SELLER | ANYONE) or _pick(beyond, BUYER | SELLER | ANYONE)):
-            split = {"group_by": by}
+            split = {"group_by": by[0]}
+            if len(by) > 1:
+                r.either = " or ".join(map(_plainly, by[:3]))
     if each and split:
         used |= set(each)
     if who and not split:
@@ -375,8 +402,8 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
         if number is None and (a.add or a.mean or ranks or not split or a.compare):
             return None
         how = "count" if number is None else "avg" if a.mean else "sum" if split or not ranks else "max" if a.most else "min"
-        if how == "sum" and number and M.running(number, props):
-            return None  # a balance after each entry: adding these up means nothing
+        if how == "sum" and number and M.running(number, row["properties"]):
+            return None  # a balance after each entry: adding these up means nothing, also for who may not see the debits
         r.definition = {"aggregate": how, **({"property": number} if number else {})}
         used |= {w for w in left if w in ("amount", "value", "worth")}
     if a.top and not split:
@@ -513,11 +540,29 @@ def _without(conn: Connection, ws: str, r: _Read, view: View) -> list[str]:
     return out
 
 
+def _without_names(question: str, r: _Read) -> tuple[str, list[str]]:
+    """The question without the values that it names, and their words."""
+    q, words = question.casefold(), []
+    for c in r.definition["conditions"]:
+        for v in c["value"] if c["op"] == "in" else ():
+            said = tokens(str(v).casefold())
+            if said and (m := re.search(r"(?<![^\W_])" + r"[\W_]+".join(map(re.escape, said)) + r"(?![^\W_])", q)):
+                q, words = q[:m.start()] + " " + q[m.end():], words + said
+                break
+    return q, words
+
+
+def _meant(a: _Asked) -> tuple:
+    return a.most, a.least, a.add, a.mean, a.owes, a.overdue, a.since, a.before
+
+
 def answer(conn: Connection, ws: str, question: str, view: View, until: float | None = None) -> dict | None:
     """The number, or what was not understood. None if the question is not about a number or not about anything here."""
     a = _asked(question, T.now().date())
-    if a is None:
-        return None
+    return _answer(conn, ws, question, a, view, until) if a else None
+
+
+def _answer(conn: Connection, ws: str, question: str, a: _Asked, view: View, until: float | None, again: bool = False) -> dict | None:
     files: dict[str, set[str]] = {}
     for tid, name in conn.execute(sa.select(T.datasets.c.object_type_id, T.datasets.c.name).where(
             T.datasets.c.workspace_id == ws, T.datasets.c.object_type_id.is_not(None), T.datasets.c.id.not_in(view.tables or [""]))):
@@ -543,12 +588,19 @@ def answer(conn: Connection, ws: str, question: str, view: View, until: float | 
                           "Use the names of types, columns and values as they are in your files.", "plan": ["Read the question against the names and values in this workspace"]}
     if same and not r.either:
         r.either = " or ".join(f"{_plainly(x.about.name)} records" for x in (r, *same[:2]))
+    rest, called = _without_names(question, r)
+    if called and not again:  # "orders for Total Supplies" asks for orders and not for a total
+        b = _asked(rest, T.now().date())
+        if b is None:
+            return None
+        if _meant(b) != _meant(a):
+            b.words += called
+            return _answer(conn, ws, question, b, view, until, again=True)
     if r.either:
         return {"answer": f"I did not work this out, because it can mean {r.either}. Say which one.", "plan": ["Read the question against the names and values in this workspace"]}
     title, only = _title(r), list(_only(r))
     reading = title + (f", where {' and '.join(only)}" if only else "")
-    # The name is its own, so that keeping it never replaces a metric that somebody else made.
-    own = hashlib.sha256(repr((r.about.id, r.definition)).encode()).hexdigest()[:8]
+    own = secrets.token_hex(4)  # so that keeping it never replaces a metric, also not one that was kept from this question and changed since
     d = M.MeasureDefinition(kind="metric", name=f"asked_{M._slug(title)[:40].rstrip('_')}_{own}", title=reading if len(reading) <= 120 else reading[:117] + "...",
                             object_type_id=r.about.id, **r.definition)
     lent = {n: r.over[n].formula for n in d.properties() if n in r.over}

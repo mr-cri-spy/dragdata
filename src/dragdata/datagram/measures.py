@@ -1128,7 +1128,7 @@ def _words(name: str) -> str:
     return _slug(name).replace("_", " ")
 
 
-MOVES = {"debit", "credit", "withdrawal", "withdrawals", "deposit", "deposits"}
+MOVES = {"debit", "debits", "credit", "credits", "withdrawal", "withdrawals", "deposit", "deposits"}
 
 
 def running(prop: str, properties: Iterable[dict]) -> bool:
