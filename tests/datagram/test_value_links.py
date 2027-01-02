@@ -5,6 +5,7 @@ import pytest
 import sqlalchemy as sa
 
 from dragdata.datagram import db as T
+from dragdata.datagram import valid_time as V
 
 from .test_actions import Client
 from .test_drafts import _in
@@ -340,3 +341,74 @@ def test_a_column_that_comes_to_be_something_else_at_the_other_end(g):
     m = next(m for m in g.get("ontology")["mappings"] if m["source_column"] == "gstin" and m["dataset"].startswith("old"))
     g.call("PATCH", f"ontology/mappings/{m['id']}", {"property_name": "formerGstin"}, client=g.ed)
     assert joined(g) == BUY
+
+
+def test_a_long_value_counts_as_a_whole(g):
+    by_gstin(g)
+    long = "a" * 300
+    g.dg.upload(g.ws, [("more parties.csv", f"name,gstin,city\nDev,{long}1,Pune\nEla,{long}2,Pune\n".encode()),
+                       ("more buys.csv", f"invoice_no,supplier_gstin,amount\nINV-201,{long}2,5\nINV-202,{long}3,5\n".encode())])
+    assert joined(g) == BUY | {("inv-201", "ela")}
+
+
+def test_a_property_with_a_long_name(w):
+    name = "a" * 110
+    up(w, parties=PARTIES.replace(b"gstin", name.encode()), buys=BUYS)
+    (s,) = found(w).values()
+    assert s["target_property"] == name
+    w.call("PUT", "ontology/links", {k: s[k] for k in (*NAMES, "target_property")}, client=w.ed)
+    assert joined(w, s["name"]) == BUY
+
+
+def test_a_number_that_went_to_another_party(w, monkeypatch):
+    """The first had it until 2021 and the second has it now, and next year a third one will."""
+    monkeypatch.setattr(V, "today", lambda: "2026-12-22")
+    up(w, buys=BUYS, parties=("party_id,gstin,valid_from,valid_to\nP-11,%s,2018-01-01,2021-12-31\nP-11,%s,2022-01-01,\n"
+                              "P-12,%s,2022-01-01,2026-12-31\nP-13,%s,2027-01-01,\n" % (GST[0], GST[1], GST[0], GST[0])).encode())
+    (s,) = found(w).values()
+    assert s["target_property"] == "gstin" and s["found"] == 2
+    w.call("PUT", "ontology/links", {k: s[k] for k in (*NAMES, "target_property")}, client=w.ed)
+    assert joined(w, s["name"]) == {("inv-101", "p-12"), ("inv-102", "p-11"), ("inv-103", "p-12")}
+    monkeypatch.setattr(V, "today", lambda: "2027-01-01")
+    V.turn_the_page(w.dg.rt.engine)
+    assert joined(w, s["name"]) == {("inv-101", "p-13"), ("inv-102", "p-11"), ("inv-103", "p-13")}
+
+
+@pytest.mark.parametrize("how", ["file", "merge", "merge the other way"])
+def test_a_link_of_a_changed_record_comes_back_once_the_value_is_one_partys_again(g, how):
+    by_gstin(g)
+    with g.dg.rt.engine.begin() as conn:  # as a person who changes the number on the invoice leaves it
+        buy = conn.execute(sa.select(T.objects.c.id).where(T.objects.c.key_value == "inv-101")).scalar_one()
+        conn.execute(T.assertions.update().where(T.assertions.c.object_id == buy, T.assertions.c.property == "supplierGstin").values(active=False))
+    g.dg.upload(g.ws, [("more parties.csv", f"name,gstin,city\nAsha Store,{GST[0]},Pune\n".encode())])
+    assert joined(g) == {("inv-102", "bharat kirana")}
+    ids = {o["key"]: o["id"] for o in g.get("objects?size=50")["items"]}
+    if how == "file":
+        g.call("DELETE", f"files/{next(f['id'] for f in g.get('files')['items'] if f['filename'] == 'more parties.csv')}")
+        assert joined(g) == BUY
+        return
+    one, other = ("asha stores", "asha store") if how == "merge" else ("asha store", "asha stores")
+    g.call("POST", f"objects/{ids[one]}/merge", {"other_id": ids[other]})
+    assert joined(g) == {("inv-101", one), ("inv-102", "bharat kirana"), ("inv-103", one)}
+
+
+def test_a_link_that_was_never_there_does_not_come_from_a_changed_record(g):
+    with g.dg.rt.engine.begin() as conn:
+        buy = conn.execute(sa.select(T.objects.c.id).where(T.objects.c.key_value == "inv-101")).scalar_one()
+        conn.execute(T.assertions.update().where(T.assertions.c.object_id == buy, T.assertions.c.property == "supplierGstin").values(active=False))
+    by_gstin(g)
+    assert joined(g) == BUY - {("inv-101", "asha stores")}
+
+
+def test_what_was_cut_while_two_were_one_stays_cut(g):
+    by_gstin(g)
+    ids = {o["key"]: o["id"] for o in g.get("objects?size=50")["items"]}
+    merge = g.call("POST", f"objects/{ids['chetan traders']}/merge", {"other_id": ids["asha stores"]})["merge_id"]
+    g.dg.upload(g.ws, [("more buys.csv", f"invoice_no,supplier_gstin,amount\nINV-401,{GST[0]},5\nINV-402,{GST[0]},5\n".encode())])
+    assert ("inv-401", "chetan traders") in joined(g)
+    with g.dg.rt.engine.begin() as conn:
+        buy = conn.execute(sa.select(T.objects.c.id).where(T.objects.c.key_value == "inv-401")).scalar_one()
+        conn.execute(T.links.update().where(T.links.c.source_id == buy).values(status="cut"))
+    g.call("POST", f"merges/{merge}/undo")
+    assert joined(g) == BUY | {("inv-402", "asha stores")}
+    assert _status(g, "inv-401", "asha stores") == "cut"

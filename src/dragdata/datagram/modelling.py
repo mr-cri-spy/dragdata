@@ -99,8 +99,8 @@ class NewLink(_Strict):
     target_type_id: str = Field(max_length=40)
     description: str = Field(default="", max_length=1000)
     column: str | None = Field(default=None, min_length=1, max_length=100)  # of a file about the first type
-    property: str | None = Field(default=None, min_length=1, max_length=100)  # of the first type, whose values identify the second
-    target_property: str | None = Field(default=None, min_length=1, max_length=100)  # of the second type, where that is not its key
+    property: str | None = Field(default=None, min_length=1, max_length=value_links.LONGEST)  # of the first type, whose values identify the second
+    target_property: str | None = Field(default=None, min_length=1, max_length=120)  # of the second type, where that is not its key
 
 
 # --------------------------------------------------------------------------- saying it

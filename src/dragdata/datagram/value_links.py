@@ -37,6 +37,7 @@ VALUES = "values:"  # how a link says which property of its first type names the
 LOOKED_AT = 400     # records of each type
 ENOUGH = 0.3        # of the values looked at have to be there, as a list of dues goes further back than the bills of one month
 SHOWN = 30
+LONGEST = 113       # letters of the name of a property that a link goes by, as it is kept with the word above in 120
 MOSTLY = 0.9        # of the values of a property have to be there once, if it is to say which record is meant
 OB, L, OT, A = T.objects.c, T.link_types.c, T.object_types.c, T.assertions.c
 
@@ -124,20 +125,24 @@ def tie(conn: Connection, ws: str, job_id: str | None = None, touched: set[str] 
 
 def _by_goal(conn: Connection, w: Any, lt: Any, prop: str, goal: str, dated: bool) -> set[str]:
     """Work out one link whose values are not the key of the second type. A new file can say that two records have the value, or
-    another one, so what no longer holds goes. Returns the records it starts from."""
+    another one, so what no longer holds goes. Returns the records it starts from. A key is kept shortened, but this is the whole value."""
     now: dict[str, set[str]] = defaultdict(set)   # a value -> the records that have it
     ever: dict[str, set[str]] = defaultdict(set)  # also those whose value a person changed since, and dated rows that are over
-    for r in _said(conn, lt.target_type_id, goal, None, every=True):
-        if key := (normalize_key(r.value) or "")[:300]:
+    there = list(_said(conn, lt.target_type_id, goal, None, every=True))
+    holds = _today(conn, [r for r in there if r.active], dated)
+    for r in there:
+        if key := normalize_key(r.value):
             ever[key].add(r.object_id)
-            if r.active:
+            if r.id in holds:
                 now[key].add(r.object_id)
     called, sources = {}, set()
-    for r in _said(conn, lt.source_type_id, prop, None, every=True):
-        if not (key := (normalize_key(r.value) or "")[:300]):
+    mine = list(_said(conn, lt.source_type_id, prop, None, every=True))
+    before = _once_joined(conn, lt.id, {r.object_id for r in mine if not r.active})
+    for r in mine:
+        if not (key := normalize_key(r.value)):
             continue
         called[r.record_id, r.source_column] = key
-        if r.active and len(now[key]) == 1:
+        if len(now[key]) == 1 and (r.active or (r.object_id, *now[key]) in before):
             sources.add(r.object_id)
             w.link(lt.id, r.object_id, next(iter(now[key])), {"file_id": r.file_id, "record_id": r.record_id, "column": r.source_column,
                                                               "location": r.location, **({"dated": True} if dated else {})})
@@ -157,13 +162,33 @@ def _by_goal(conn: Connection, w: Any, lt: Any, prop: str, goal: str, dated: boo
     return sources
 
 
+def _today(conn: Connection, rows: list[Any], dated: bool) -> set[str]:
+    """Which of these values hold today. That of a dated row stays in use when its time is over, as the past is asked about too."""
+    if not dated:
+        return {r.id for r in rows}
+    return {r["id"] for r in V.true_rows(conn, [r._mapping for r in rows], {}, V.today())}
+
+
+def _once_joined(conn: Connection, link_type_id: str, sources: set[str]) -> set[tuple[str, str]]:
+    """What this link joined once and does not now. Where a person changed the value of a record since, its link stays, so it also
+    comes back if it went only because two records had that value. A merge forgets such a link, and the history still knows it."""
+    from .pipeline import _resolve_owner_object
+    out = set()
+    for c in (T.links.c, T.link_states.c):
+        for part in _parts(sources):
+            out |= {(a, b) for a, b in conn.execute(sa.select(c.source_id, c.target_id).where(
+                c.link_type_id == link_type_id, c.source_id.in_(part), c.status == "removed"))}
+    return {(a, _resolve_owner_object(conn, "", b)) for a, b in out}
+
+
 def _said(conn: Connection, type_id: str, prop: str, among: set[str] | None, every: bool = False) -> Iterator[Any]:
     """What files say for the property. A record that a person deleted counts, as its links wait for it. ``every`` also gives
     what a file in use says but does not count now."""
     f = T.files.c
     counts = A.active.is_(True) if not every else sa.or_(A.active.is_(True), A.file_id.in_(
         sa.select(f.id).where(f.workspace_id == A.workspace_id, f.deleted_at.is_(None), f.status != "SUPERSEDED")))
-    q = sa.select(A.object_id, A.value, A.file_id, A.record_id, A.source_column, A.location, A.active).join(T.objects, OB.id == A.object_id).where(
+    q = sa.select(A.id, A.property, A.original_object_id, A.object_id, A.value, A.file_id, A.record_id, A.source_column, A.location, A.active).join(
+        T.objects, OB.id == A.object_id).where(
         OB.object_type_id == type_id, OB.status.in_(("active", "deleted")), A.property == prop, counts, A.file_id.is_not(None))
     for part in [None] if among is None else _parts(among):
         yield from conn.execute(q if part is None else q.where(A.object_id.in_(part)))
@@ -212,7 +237,10 @@ def parted(conn: Connection, ws: str, left: set[str], back: set[str]) -> None:
     links = {lt.id: lt for lt in conn.execute(sa.select(T.link_types).where(L.workspace_id == ws, L.via_property.startswith(VALUES, autoescape=True)))}
     if not links:
         return
-    links = {i: lt for i, lt in links.items() if i not in goals(conn, ws)}
+    by = goals(conn, ws)
+    apart = [x for part in _parts(left) for x in conn.execute(sa.select(k.link_type_id, k.source_id, k.evidence).where(
+        k.link_type_id.in_(list(by)), k.target_id.in_(part), k.status == "cut"))]
+    links = {i: lt for i, lt in links.items() if i not in by}
     w, emptied, cut = GraphWriter(conn, ws, None, "", ""), [], []
     for part in _parts(left):
         rows = conn.execute(sa.select(T.links).where(
@@ -244,6 +272,12 @@ def parted(conn: Connection, ws: str, left: set[str], back: set[str]) -> None:
         for lid, source, to in cut:  # a person said that it does not belong there, and nobody took that back
             conn.execute(T.links.update().where(k.link_type_id == lid, k.source_id == source, k.target_id == to, k.status.in_(("active", "dormant"))).values(status="cut"))
     tie(conn, ws, touched=back)  # one that named the other while they were one had no link, as it would have led to itself
+    for c in apart:  # a link by another value than the key was made anew just now, and what a person cut stays cut there too
+        rows_of = {(e["record_id"], e.get("column")) for e in c.evidence or [] if e.get("file_id") and e.get("record_id")}
+        for x in conn.execute(sa.select(k.id, k.evidence).where(k.link_type_id == c.link_type_id, k.source_id == c.source_id,
+                                                                k.target_id.in_(list(back)), k.status.in_(("active", "dormant", "ended")))).all():
+            if rows_of & {(e.get("record_id"), e.get("column")) for e in x.evidence or []}:
+                conn.execute(T.links.update().where(k.id == x.id).values(status="cut"))
 
 
 def taken_back(conn: Connection, link_id: str) -> bool:
@@ -266,7 +300,7 @@ def _telling(key: str) -> bool:
 def _only_one_has(key: str) -> bool:
     """Whether a value looks like one that is given to one party or thing, such as a GSTIN, a PAN, a phone number or an e-mail
     address. A postcode or a year is not, although each may be there once in a short list."""
-    return len(key) >= 6 and ("@" in key or bool(re.search(r"\d", key)) and bool(re.search(r"[^\W\d_]", key))) or len(re.sub(r"\D", "", key)) >= 8
+    return len(key) < 300 and (len(key) >= 6 and ("@" in key or bool(re.search(r"\d", key)) and bool(re.search(r"[^\W\d_]", key))) or len(re.sub(r"\D", "", key)) >= 8)
 
 
 def suggestions(conn: Connection, ws: str) -> list[dict]:
@@ -276,20 +310,22 @@ def suggestions(conn: Connection, ws: str) -> list[dict]:
     keyed = {i: t for i, t in types.items() if t.key_property}
     there = conn.execute(sa.select(L.name, L.source_type_id, L.target_type_id, L.via_property, L.status).where(L.workspace_id == ws)).all()
     have = {(x.source_type_id, x.target_type_id, p) for x in there if (p := property_of(x.via_property))}
-    found, values, marks = [], {}, defaultdict(list)
+    found, values, marks, dated = [], {}, defaultdict(list), V.in_use(conn, ws)
     for t in types.values():
         if t.origin in FIXED:
             continue
-        names = [p["name"] for p in t.properties if plain(p.get("type")) and p.get("type") not in ("date", "datetime", "decimal") and not view.hides(t.id, p["name"])]
+        names = [p["name"] for p in t.properties if len(p["name"]) <= LONGEST and plain(p.get("type")) and p.get("type") not in ("date", "datetime", "decimal") and not view.hides(t.id, p["name"])]
         held: dict[str, dict[str, str]] = {n: {} for n in names}
         times: dict[str, set[tuple[str, str]]] = {n: set() for n in names}
         some = set(conn.execute(sa.select(OB.id).where(OB.object_type_id == t.id, OB.status == "active").order_by(OB.id).limit(LOOKED_AT)).scalars())
         for part in _parts(some):  # what files say, as only that is linked
-            for prop, value, oid in conn.execute(sa.select(A.property, A.value, A.object_id).where(
-                    A.object_id.in_(part), A.property.in_(names), A.active.is_(True), A.file_id.is_not(None)).order_by(A.object_id, A.id)):
-                if key := normalize_key(value):
-                    held[prop].setdefault(key[:300], str(value))
-                    times[prop].add((key[:300], oid))
+            rows = conn.execute(sa.select(A.id, A.property, A.value, A.object_id, A.original_object_id, A.record_id).where(
+                A.object_id.in_(part), A.property.in_(names), A.active.is_(True), A.file_id.is_not(None)).order_by(A.object_id, A.id)).all()
+            holds = _today(conn, list(rows), dated)
+            for r in rows:
+                if r.id in holds and (key := normalize_key(r.value)):
+                    held[r.property].setdefault(key[:300], str(r.value))
+                    times[r.property].add((key[:300], r.object_id))
         values[t.id] = held
         for n, keys in held.items():  # what may say which record it is, without being the key
             if n != t.key_property and len(keys) >= 2 and len(keys) >= MOSTLY * len(times[n]) and sum(map(_only_one_has, keys)) >= MOSTLY * len(keys):
@@ -309,7 +345,7 @@ def suggestions(conn: Connection, ws: str) -> list[dict]:
                 if len(hits) >= 2 and len(hits) >= ENOUGH * len(keys):
                     found.append({"source_type_id": t.id, "source": t.name, "property": n, "target_type_id": tid, "target": goal.name,
                                   "key": goal.key_property, "target_property": None, "found": len(hits), "looked_at": len(keys), "examples": [keys[k] for k in sorted(hits)[:3]]})
-    found += _by_marks(conn, types, values, marks, {(x.source_type_id, x.target_type_id) for x in there if x.status != "rejected"}
+    found += _by_marks(conn, dated, types, values, marks, {(x.source_type_id, x.target_type_id) for x in there if x.status != "rejected"}
                        | {(f["source_type_id"], f["target_type_id"]) for f in found})
     # Two keys that are the same number are found from both sides. The link goes from the one of which more is there.
     both = {(f["source_type_id"], f["property"], f["target_type_id"], f["key"]): f for f in found}
@@ -332,7 +368,7 @@ def suggestions(conn: Connection, ws: str) -> list[dict]:
     return out[:SHOWN]
 
 
-def _by_marks(conn: Connection, types: dict[str, Any], values: dict[str, dict[str, dict[str, str]]], marks: dict[str, list[str]],
+def _by_marks(conn: Connection, dated: bool, types: dict[str, Any], values: dict[str, dict[str, dict[str, str]]], marks: dict[str, list[str]],
               linked: set[tuple[str, str]]) -> list[dict]:
     """The same for values that are not the key of the other type, but that only one of its records has. Kinds of records that are
     linked already need no second way."""
@@ -340,10 +376,13 @@ def _by_marks(conn: Connection, types: dict[str, Any], values: dict[str, dict[st
     asked = {k for held in values.values() for keys in held.values() for k in keys if _only_one_has(k)}
     for tid, names in marks.items():
         has: dict[str, dict[str, set[str]]] = {n: defaultdict(set) for n in names}
-        for prop, value, oid in conn.execute(sa.select(A.property, A.value, A.object_id).join(T.objects, OB.id == A.object_id).where(
-                OB.object_type_id == tid, OB.status == "active", A.property.in_(names), A.active.is_(True), A.file_id.is_not(None))):
-            if (key := (normalize_key(value) or "")[:300]) in asked:  # all records, but only the values that somebody else has
-                has[prop][key].add(oid)
+        rows = [r for r in conn.execute(sa.select(A.id, A.property, A.value, A.object_id, A.original_object_id, A.record_id).join(
+            T.objects, OB.id == A.object_id).where(OB.object_type_id == tid, OB.status == "active", A.property.in_(names), A.active.is_(True),
+                                                   A.file_id.is_not(None))) if normalize_key(r.value) in asked]  # of all records, what somebody else has
+        holds = _today(conn, rows, dated)
+        for r in rows:
+            if r.id in holds:
+                has[r.property][normalize_key(r.value) or ""].add(r.object_id)
         for sid, held in values.items():
             if sid == tid or {(sid, tid), (tid, sid)} & linked:
                 continue
