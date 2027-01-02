@@ -64,6 +64,9 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
   short list of everyday words: customer, supplier, item, owe, paid, sold, bought.
 - **Every word must mean something, or there is no number.** "Total sales in Jupiter" is not answered with the total of
   all sales. The answer names the word that was not understood.
+- A question that only names a kind of record, such as "items below reorder level", lists such records and says which words it
+  found nothing for, so the list does not pass for the answer.
+- What suppliers billed, as in a GSTR-2B, does not count as sales. "Total PF" finds the column PF under the heading Deductions.
 - If a question can mean two things, such as two amount columns or two customers called Asha, it asks which one.
 - The answer ends with how the question was read, for example "Gross total of sale records by particulars, where date
   from 2026-10-01 to 2026-10-31". Check this line: another column may be the one you meant.

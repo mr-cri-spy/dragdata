@@ -104,8 +104,26 @@ def leave_out_footer(table: Table) -> Table:
     return table
 
 
+def leave_out_signatures(table: Table) -> Table:
+    """Take out the lines below a last total that hold only a few words, such as "Prepared by" and "Checked by" under a salary sheet."""
+    few = max(1, len(table.columns) // 3)
+
+    def filled(row: dict) -> list[str]:
+        return [str(v).strip() for v in row.values() if not is_null(v)]
+
+    total = next((i for i in range(len(table.rows) - 1, 0, -1) if (f := filled(table.rows[i])) and _TOTAL.fullmatch(f[0])), None)
+    below = table.rows[total + 1:] if total else []
+    if not below or any(len(filled(r)) <= few for r in table.rows[:total]) or any(
+            len(f := filled(r)) > few or any(read_number(v) is not None or parse_date(v) for v in f) for r in below):
+        return table
+    assert total is not None
+    table.notes.append(f"{len(below)} line(s) below the total were left out, because they hold only a few words")
+    table.rows, table.locations = table.rows[:total + 1], table.locations[:total + 1]
+    return table
+
+
 def _finished(table: Table) -> Table:
-    return leave_out_totals(leave_out_footer(table))
+    return leave_out_totals(leave_out_signatures(leave_out_footer(table)))
 
 
 def decode_text(data: bytes) -> tuple[str, str]:
@@ -234,10 +252,16 @@ def _two_lines(top, below, values) -> list | None:
             group = over if under and under != over else ""  # with nothing below, it is the name of one column
         if under and group:
             parts.setdefault(group, []).append(under)
-        out.append(f"{group} {under}" if group and under else under or over)
-    # Two groups with the same name in both are no chance. Anything less can be a title, such as "Period, Jan 2026", or names above a record.
+        # "Invoice Details" over "Invoice number" says nothing that "Invoice number" does not
+        repeats = group and under and {*group.lower().split()} & {*under.lower().split()} and b.count(under) == 1 and under not in a
+        out.append(f"{group} {under}" if group and under and not repeats else under or over)
+    # Two groups with the same name in both are no chance. Nor are lines that fit together: each name of the upper one stands over several
+    # names, or over nothing, and both occur. Anything less can be a title, such as "Period, Jan 2026", or names above a record.
     wide = [set(p) for p in parts.values() if len(p) > 1]
-    return out if any(p & q for i, p in enumerate(wide) for q in wide[:i]) else None
+    alone = [c for c, under in zip(a, b) if c and under in ("", c)]
+    fits = wide and len(wide) == len(parts) and alone and all(out) and all(len(p) == len({*p}) for p in parts.values()) and not any(
+        over and under and over != under and i + 1 < len(a) and a[i + 1] for i, (over, under) in enumerate(zip(a, b)))
+    return out if fits or any(p & q for i, p in enumerate(wide) for q in wide[:i]) else None
 
 
 def _heading(rows: list, h: int) -> tuple[list, int, list[str]]:

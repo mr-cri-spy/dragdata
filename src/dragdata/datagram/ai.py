@@ -204,6 +204,10 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
                                                        T.objects.c.status == "active").limit(50)).all()
         result["nodes"] = [G.node_view(r, types) for r in rows]
         result["answer"] = f"Showing {len(rows)} {target_type['name']} object(s)."
+        if terms:  # without this, all items would pass for the items below their reorder level
+            unused = ", ".join(f"“{t}”" for t in dict.fromkeys(terms))
+            result["answer"] = (f"I did not find anything for {unused}, so this is not an answer to the whole question. "
+                                f"These are {target_type['name']} objects of any kind: {len(rows)} shown.")
     else:
         plan.append("Keyword search across objects")
         result["answer"] = "No stored object matches this question. Try a name, an identifier, or 'how many <type>'."
