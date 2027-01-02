@@ -15,6 +15,9 @@ model, which Splink also uses.
 - Amounts and yes/no values are not evidence.
 - A pair is suggested when it is more likely than not the same thing. A rare name that appears
   twice is also suggested, unless a nearly unique value such as a tax number differs.
+- Records that are called after something else are not compared. Lines of bills are called by their item, so most of their names come
+  several times, and two lines for the same item are two sales of it. That holds for a type without a key, from 10 records on, if
+  there are fewer than half as many names as records. A rule of the owners that judges pairs is always asked.
 
 The review queue shows the reasons, such as "Same phone, Similar address, Different city".
 

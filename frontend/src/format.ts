@@ -73,6 +73,7 @@ export function show(v: unknown): string {
   if (typeof v === "object") return JSON.stringify(v);
   const s = typeof v === "string" && shapeOf(v);
   if (s) return `${s.filled ? "Area" : "Line"} with ${num(s.lines.reduce((n, l) => n + l.length - (s.filled ? 1 : 0), 0))} corners`;
+  if (typeof v === "string" && /^\d{4}-\d\d-\d\dT00:00:00$/.test(v)) return v.slice(0, 10); // a day, as Excel writes it
   return String(v).replace(/(.) \[at_[0-9a-f]{20}\]$/s, "$1"); // the number of an attached file, see attached.tsx
 }
 

@@ -29,7 +29,7 @@ from . import small_python as P
 from .actions import ActionError, _Strict
 from .duplicates import ANY, Judge, Match, Matcher, Tuning, fit, weigh
 from .formulas import _typed, kind_of
-from .pipeline import DOCUMENT_CONCEPT, LESS_LIKELY, ask_about_all, matcher, type_id_for
+from .pipeline import DOCUMENT_CONCEPT, LESS_LIKELY, ask_about_all, matcher, named_after_others, type_id_for
 from .visibility import View
 
 S = T.matching
@@ -379,22 +379,33 @@ def _compare(engine: Engine, ws: str, tid: str, row: Any, now: datetime) -> tupl
         t, d = _type(conn, ws, tid), Matching.model_validate(row["definition"])
         learned = {**lesson(decisions(conn, ws, t, d.ignore), SURE[d.ask]), "at": now.isoformat()} if d.learn else None
         compared = matcher(conn, tid, t["key_property"], _tuning({**row, "learned": learned}, d.judge and _judge(conn, ws, tid, d.judge)))
+        apart = t["key_property"] is None and not compared.tuning.judge and named_after_others(conn, tid)
         tasks = T.review_tasks.c
         pair = [tasks.payload[("object_ids", i)].as_string() for i in (0, 1)]  # not all of the payload, as there can be 100,000
-        waiting = [(task_id, *sorted(ids)) for task_id, *ids in conn.execute(sa.select(tasks.id, *pair).where(
-            tasks.workspace_id == ws, tasks.kind == "duplicate", tasks.status == "open")) if all(i in compared.records for i in ids)]
+        asked = [(task_id, *sorted(ids)) for task_id, *ids in conn.execute(sa.select(tasks.id, *pair).where(
+            tasks.workspace_id == ws, tasks.kind == "duplicate", tasks.status == "open"))]
+        # Records that are named after something else are not compared at all, so what was asked about them before is closed.
+        ours = _of_type(conn, tid, {i for _, *ids in asked for i in ids}) if apart else compared.records
+        waiting = [x for x in asked if all(i in ours for i in x[1:])]
         asked_about = sorted({i for _, *ids in waiting for i in ids})
         before = _changed_at(conn, asked_about)
     found, floor = {(m.a, m.b): m for m in compared.matches()}, math.log2(compared.tuning.sure / (1 - compared.tuning.sure))
     gone = []
     for task_id, a, b in waiting:
-        if (a, b) not in found:
+        if apart:
+            gone.append((task_id, a, b))
+        elif (a, b) not in found:
             m = compared.compare(compared.records[a], compared.records[b], floor)
             if m is not None and m.probability >= compared.tuning.sure:
                 found[a, b] = m  # it shares nothing rare any more, and still holds
             else:
                 gone.append((task_id, a, b))
     return learned, compared, before, found, gone
+
+
+def _of_type(conn: Connection, tid: str, ids: set[str]) -> set[str]:
+    o, every = T.objects.c, sorted(ids)
+    return {i for n in range(0, len(every), 500) for i in conn.execute(sa.select(o.id).where(o.object_type_id == tid, o.id.in_(every[n:n + 500]))).scalars()}
 
 
 def _changed_at(conn: Connection, ids: list[str], hold: bool = False) -> dict[str, datetime]:

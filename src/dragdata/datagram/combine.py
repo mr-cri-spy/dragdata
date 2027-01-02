@@ -816,13 +816,14 @@ def not_for_keys(conn: Connection, ws: str, file_id: str) -> set[str] | None:
     return set(hidden_columns(row.columns, row.conditions, View.load(conn, ws))) if row else None
 
 
-def plan_made(t: Any, profiles: dict[str, dict], concepts: set[str], repeats: set[str], plain: set[str]) -> TablePlan:
+def plan_made(t: Any, profiles: dict[str, dict], concepts: set[str], repeats: set[str], plain: set[str],
+              kept: dict[str, set[str]] | None = None) -> TablePlan:
     """Rows that carry the key of a type that exists say more about its objects. Other rows are something new, so Region
     totals and Month totals do not end up in one type Total."""
     known = P.table_concept(t.name) in concepts
-    plan = plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, repeats=repeats, plain=plain, whole=not known)
+    plan = plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, repeats=repeats, plain=plain, whole=not known, kept=kept)
     if known and plan.key_column is None:
-        plan = plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, repeats=repeats, plain=plain, whole=True)
+        plan = plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, repeats=repeats, plain=plain, whole=True, kept=kept)
     if plan.key_column is None and plan.title_column is None:
         plan.title_column = next((m.column for m in plan.mappings if m.kind == "property" and m.column not in plain
                                   and profiles[m.column]["type"] == "text"), None)
