@@ -88,6 +88,10 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
 - **How long something took**: "average days to close a ticket", "how long does it take to deliver an order" or "which client has the
   longest time to close a ticket". The list needs one date for the beginning and one such as `Closed` or `Delivered on`. Days are
   counted by the calendar, not by working hours. Records that are open still are left out, and the answer says how many.
+- **The latest and the first**: "latest invoice", "when was the last invoice to Kora" or "oldest unpaid invoice" gives the day and names
+  the records of that day. Of several dates it takes the first column that is no due date, and says which. "Last paid invoice" is asked
+  back, as it can mean the day of the invoice or of the payment. Records without a date are left out, and the answer says how many.
+- **The most expensive and the cheapest** go by the column for a price, a cost or a budget, and never add prices up.
 - **What is missing can be asked**: "clients without tickets", "how many projects have no expenses", or "clients with tickets". The
   two kinds of record have to be linked. If they are not, the answer says so instead of calling every client one without invoices.
 - It works totals, averages, counts, highest and lowest out, split by one column or by day, week, month, quarter or
