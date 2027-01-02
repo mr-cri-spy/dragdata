@@ -167,3 +167,42 @@ def test_questions_about_them(w):  # noqa: F811
     assert "177,000" not in ask("total sales"), "what suppliers billed is no sale"
     assert "not an answer to the whole question" in ask("employees below reorder level")
     assert "not an answer" not in ask("show all employees")
+
+
+def workbook(**sheets):
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    for name, rows in sheets.items():
+        page = book.create_sheet(name.replace("_", " "))
+        for r in rows:
+            page.append(r)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+ABOUT = [["Goods and Services Tax"], ["Financial Year", "2026-27"], ["Tax Period", "October"]]
+BILLS = [["Bill No", "Amount"], ["B1", 10], ["B2", 20]]
+
+
+@pytest.mark.parametrize("name", ["Read_me", "README", "Instructions", "Cover_Page"])
+def test_a_sheet_that_explains_the_file_is_no_list(name):
+    tables = extract_xlsx(workbook(**{name: ABOUT, "Bills": BILLS}), "x.xlsx", 1000).tables
+    assert [t.part for t in tables] == ["Bills"] and any(name.replace("_", " ") in n for n in tables[0].notes)
+
+
+@pytest.mark.parametrize("sheets", [{"Read_me": BILLS}, {"Credit_Notes": BILLS, "Bills": BILLS}, {"Help_Desk": BILLS, "Bills": BILLS}])
+def test_other_sheets_and_the_only_one_are_read(sheets):
+    assert len(extract_xlsx(workbook(**sheets), "x.xlsx", 1000).tables) == len(sheets)
+
+
+def test_a_file_loaded_before_loses_the_type_of_its_read_me(dg, monkeypatch):
+    from dragdata.datagram.extract import tabular
+    ws, data = dg.workspace(), workbook(Read_me=ABOUT, Bills=BILLS)
+    counts = lambda: {t["name"]: t["object_count"] for t in dg.client.get(f"/api/dg/workspaces/{ws}/ontology").json()["object_types"] if t["object_count"]}  # noqa: E731
+    with monkeypatch.context() as m:
+        m.setattr(tabular, "leave_out_explanations", lambda tables: tables)
+        dg.upload(ws, [("GST.xlsx", data)])
+    assert len(counts()) == 2
+    dg.upload(ws, [("GST.xlsx", workbook(Read_me=ABOUT, Bills=[*BILLS, ["B3", 30]]))])
+    assert counts() == {"Bill": 3}

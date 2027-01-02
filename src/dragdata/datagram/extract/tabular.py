@@ -528,6 +528,19 @@ def _header_index(rows: list[tuple]) -> int:
     return 0
 
 
+_EXPLAINS = {"readme", "instruction", "instructions", "help", "cover", "coverpage", "aboutthisfile", "howtouse", "disclaimer", "guidelines"}
+
+
+def leave_out_explanations(tables: list[Table]) -> list[Table]:
+    """A sheet called Read me or Instructions tells about the others, and its lines are no records. A file with nothing else keeps it."""
+    told = [t for t in tables if re.sub(r"[^a-z]", "", t.part.lower()) in _EXPLAINS]
+    if not told or len(told) == len(tables):
+        return tables
+    rest = [t for t in tables if t not in told]
+    rest[0].notes.append(f"Not read as a list, because the name says that it explains the file: {', '.join(t.part for t in told)}")
+    return rest
+
+
 def extract_xlsx(data: bytes, filename: str, max_rows: int, as_is: bool = False) -> Extraction:
     check_zip_safety(data)
     import openpyxl
@@ -588,6 +601,7 @@ def extract_xlsx(data: bytes, filename: str, max_rows: int, as_is: bool = False)
             rows=table_rows, locations=locs, notes=notes), [r for _, r in numbered[:h]], max_rows, as_is))
     if not out.tables:
         raise ExtractionError("EMPTY_FILE", "The workbook has no data")
+    out.tables = out.tables if as_is else leave_out_explanations(out.tables)
     return out
 
 
@@ -631,6 +645,7 @@ def extract_xls(data: bytes, filename: str, max_rows: int, as_is: bool = False) 
             rows=table_rows, locations=locs, notes=notes), [r for _, r in rows[:h]], max_rows, as_is))
     if not out.tables:
         raise ExtractionError("EMPTY_FILE", "The workbook has no data")
+    out.tables = out.tables if as_is else leave_out_explanations(out.tables)
     return out
 
 
