@@ -20,7 +20,7 @@ from sqlalchemy.engine import Connection
 from . import code_functions as CF
 from . import db as T
 from . import graphops as G
-from . import labels
+from . import labels, value_links
 from .actions import ActionError, _Strict
 from .areas import KIND as AREA
 from .areas import shape
@@ -99,6 +99,7 @@ class NewLink(_Strict):
     target_type_id: str = Field(max_length=40)
     description: str = Field(default="", max_length=1000)
     column: str | None = Field(default=None, min_length=1, max_length=100)  # of a file about the first type
+    property: str | None = Field(default=None, min_length=1, max_length=100)  # of the first type, whose values identify the second
 
 
 # --------------------------------------------------------------------------- saying it
@@ -293,7 +294,11 @@ def add_link(conn: Connection, ws: str, d: NewLink, user: dict) -> dict:
     if any(lt["target_type_id"] == target["id"] and lt["name"].casefold() == name.casefold() for lt in links):
         raise ActionError(f"{source['name']} already has a link {name} to {target['name']}", 409)
     via = f"manual:{name}"
-    if d.column:
+    if d.column and d.property:
+        raise ActionError("A link goes by a column of a file or by a property, not both")
+    if d.property:
+        via = value_links.VALUES + _names_another(conn, ws, source, target, links, d.property, user)
+    elif d.column:
         if source["origin"] in FIXED or not target["key_property"]:
             raise ActionError(f"No column can fill in a link from {source['name']} to {target['name']}")
         via = COLUMN + property_name(d.column)
@@ -305,7 +310,28 @@ def add_link(conn: Connection, ws: str, d: NewLink, user: dict) -> dict:
         if View.load(conn, ws).hides(source["id"], held):  # a link shows the value to everyone, as the key of a record
             raise ActionError(f"Not everyone may see {held}, and a link would show it, so {d.column} cannot fill in a link", 409)
     lid = ensure_link_type(conn, ws, source["id"], target["id"], via[:120], name, d.description.strip() or "Added by hand", status="approved")
-    return {"id": lid}
+    return {"id": lid, **({"linked": value_links.tie(conn, ws, only=lid)} if d.property else {})}
+
+
+def _names_another(conn: Connection, ws: str, source: dict, target: dict, links: list[dict], name: str, user: dict) -> str:
+    """The property, if its values can say which record of ``target`` is meant."""
+    for tid in sorted({source["id"], target["id"]}):  # held, so that a file that is being loaded is there before this or sees the link
+        _type(conn, ws, tid)
+    p = next((p for p in source["properties"] if p["name"] == name), None)
+    if p is None:
+        raise ActionError(f"{source['name']} has no property {name}", 404)
+    _may_see(conn, ws, source, name, user)
+    if source["origin"] in FIXED or not target["key_property"]:
+        raise ActionError(f"No property can link {source['name']} to {target['name']}")
+    if not value_links.plain(p.get("type")):
+        raise ActionError(f"{name} does not hold one plain value, so it cannot name a record")
+    if source["id"] == target["id"] and name == source["key_property"]:
+        raise ActionError(f"{name} says which {source['name']} it is, so it would link each one to itself")
+    if old := next((lt for lt in links if lt["target_type_id"] == target["id"] and lt["via_property"] == value_links.VALUES + name), None):
+        raise ActionError(f"{name} already fills in the link {old['name']}", 409)
+    if View.load(conn, ws).hides(source["id"], name):  # a link shows the value to everyone, as the key of a record
+        raise ActionError(f"Not everyone may see {name}, and a link would show it, so it cannot fill in a link", 409)
+    return name
 
 
 # --------------------------------------------------------------------------- taking it back
@@ -360,6 +386,8 @@ def delete_property(conn: Connection, ws: str, type_id: str, name: str, user: di
         raise ActionError(f"{name} says {'which' if name == t['key_property'] else 'what'} {t['name']} it is, so it stays", 409)
     _unfilled(conn, ws, t, name, "so it stays")
     _unused(conn, ws, t, name, "so it stays", user)
+    if by := value_links.of_type(conn, ws, type_id, [name]):
+        raise ActionError(f"The link {by[0].name} goes by {name}, so it stays", 409)
     conn.execute(T.object_types.update().where(T.object_types.c.id == type_id).values(
         properties=[p for p in t["properties"] if p["name"] != name], version=t["version"] + 1, updated_at=T.now()))
     _record_ontology_change(conn, ws, {"op": "delete_property", "type": t["name"], "property": name}, actor=user["email"])
@@ -396,7 +424,8 @@ def delete_type(conn: Connection, ws: str, type_id: str, user: dict) -> None:
 
 def _link_unused(conn: Connection, ws: str, lt: dict) -> None:
     so = "so it stays"
-    if any(conn.execute(sa.select(x.c.id).where(x.c.link_type_id == lt["id"]).limit(1)).first() for x in (T.links, T.link_states)):
+    by_values = value_links.property_of(lt["via_property"]) is not None  # what these joined is found again, so it can go
+    if not by_values and any(conn.execute(sa.select(x.c.id).where(x.c.link_type_id == lt["id"]).limit(1)).first() for x in (T.links, T.link_states)):
         raise ActionError(f"Records are or were linked by {lt['name']}, {so}", 409)
     if conn.execute(sa.select(T.mappings.c.id).where(T.mappings.c.link_type_id == lt["id"]).limit(1)).first():
         raise ActionError(f"A file has a column for {lt['name']}, {so}", 409)
@@ -426,12 +455,14 @@ def _link_unused(conn: Connection, ws: str, lt: dict) -> None:
 
 
 def delete_link(conn: Connection, ws: str, link_id: str, user: dict) -> None:
-    """Take away a link that never joined two records."""
+    """Take away a link that never joined two records, or one that only the values of a property made."""
     _one_at_a_time(conn, ws)
     lt = conn.execute(sa.select(T.link_types).where(T.link_types.c.workspace_id == ws, T.link_types.c.id == link_id).with_for_update()).mappings().first()
     if lt is None:
         raise ActionError("Link type not found", 404)
     _link_unused(conn, ws, dict(lt))
+    if value_links.property_of(lt["via_property"]) and not value_links.taken_back(conn, link_id):
+        raise ActionError(f"Somebody linked or unlinked records of {lt['name']} by hand, so it stays", 409)
     conn.execute(T.link_types.delete().where(T.link_types.c.id == link_id))
     _record_ontology_change(conn, ws, {"op": "delete_link_type", "name": lt["name"]}, actor=user["email"])
 

@@ -40,6 +40,25 @@ if nobody wrote that down.
 
 Files that are here already keep how they were read. **Reprocess** on the Uploads page reads one again.
 
+## Links hidden in the values
+
+Office programs name the same thing differently. A sales register calls it *Vch/Bill No*, a list of dues *Ref. No.* and a ledger
+*Vch No.*, so the names of the columns do not say that they belong together. The values do. **Find links** under Link types looks at
+up to 400 records of each type and lists the properties whose values are what identifies the records of another type, with how many
+of the values are there and some examples. Nothing is linked until an editor chooses **Link**.
+
+- The property stays what it was, and it can be the key of its own type. So metrics and dashboards that use it go on working.
+- The records that are here are linked at once, and those of later files when they are loaded, whichever of the two files comes first.
+- No record is made. A receipt in a ledger has a voucher number as well, and no bill is missing because of it. A column that was
+  named for a link by hand, as [above](#how-a-file-follows-it), does make the record that it names.
+- Values have to be the same but for capitals and spaces. `SG/001` and `SG-001` are not, and neither are two spellings of a name.
+- Short numbers such as 1, 2 and 3 are in every file, so they count only where the property and the other type share a word.
+- At least two values and 30% of those looked at have to be there, or it is not suggested.
+- The link follows what files say. If a person changes the value of one record, its link stays until a person changes that too.
+- Deleting the link takes away what it joined, unless a person linked or unlinked records of it by hand.
+- A property that not everyone may see is neither suggested nor accepted, and one that a link goes by cannot be hidden before
+  the link is deleted, because the link would show its value.
+
 ## Choosing the key later
 
 Some files have no column that DataGram can tell is a key. Each record is then known by all that its row says, so a row that
@@ -207,8 +226,9 @@ All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.
 | `DELETE /types/{id}/properties/{name}` | Deletes one that never had a value |
 | `PUT /types/{id}/property-groups` | Makes a group, or changes the one with this name: `name` and `properties`, in order. With `was`, what the group had when it was opened (`[]` for a new one), it is refused if someone changed it meanwhile |
 | `DELETE /types/{id}/property-groups/{name}` | Takes a group apart |
-| `PUT /links` | Adds a link: `name`, `source_type_id`, `target_type_id`, `description` and `column` |
-| `DELETE /links/{id}` | Deletes one that never joined two records |
+| `PUT /links` | Adds a link: `name`, `source_type_id`, `target_type_id`, `description`, and `column` of a file or `property` of the first type. With `property` the answer says how many were `linked` |
+| `GET /links/suggestions` | Properties whose values identify records of another type |
+| `DELETE /links/{id}` | Deletes one that never joined two records, or that only values made |
 
 Files attached to a record are under `/api/dg/workspaces/{ws}/objects/{id}/attachments`:
 
@@ -232,4 +252,4 @@ Files attached to a record are under `/api/dg/workspaces/{ws}/objects/{id}/attac
 - An attached file has up to 10 MB, is not checked for viruses, and only a picture is shown in place: no PDF, video or sound. A file is not deleted with its record, as a deletion can be undone.
 - An address is not turned into a place. Distances are along a round earth, up to half a percent off.
 - A saved query in SQL cannot compare distances.
-- The code is in `modelling.py`, `lists.py`, `places.py`, `areas.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_groups_of_fields.py`, `test_places.py`, `test_areas.py` and `test_together.py`.
+- The code is in `modelling.py`, `lists.py`, `places.py`, `areas.py`, `together.py` and `value_links.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_groups_of_fields.py`, `test_places.py`, `test_areas.py`, `test_together.py` and `test_value_links.py`.

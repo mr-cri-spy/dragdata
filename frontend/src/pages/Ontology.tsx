@@ -15,7 +15,7 @@ import { DraftButton } from "../components/drafts";
 import { UsageModal } from "../components/impact";
 import { SharedPropertiesPanel, type SharedProperty } from "../components/shared";
 import { MatchingForm } from "../components/matching";
-import { ChooseKey, DeleteLink, DeleteType, FIXED, NewLink, NewType, PropertyForm } from "../components/modelling";
+import { ChooseKey, DeleteLink, DeleteType, FIXED, FindLinks, NewLink, NewType, PropertyForm } from "../components/modelling";
 import { InterfacesPanel, type Interface } from "../components/interfaces";
 import { GroupForm, groupsOf, type InGroup } from "../components/together";
 import { num, stamp } from "../format";
@@ -243,7 +243,7 @@ export function Ontology() {
               {tab === "interfaces" && <InterfacesPanel ws={ws} items={d.interfaces} types={d.object_types} links={d.link_types} canEdit={canEdit} onChanged={state.reload} />}
               {tab === "shared" && <SharedPropertiesPanel ws={ws} items={d.shared_properties} types={d.object_types} canEdit={canEdit} onChanged={state.reload} />}
               {tab === "links" && (
-                <div className="stack"><div className="panel">
+                <div className="stack">{canEdit && d.object_types.length > 1 && <FindLinks ws={ws} onAdded={state.reload} />}<div className="panel">
                   {d.link_types.length === 0 ? <Empty title="No link types yet" /> : (
                     <div className="table-wrap"><table className="data">
                       <thead><tr><th>Link</th><th>From</th><th>To</th><th>Via</th><th className="num">Links</th><th>How many</th><th>Why</th><th>Status</th></tr></thead>
@@ -253,11 +253,11 @@ export function Ontology() {
                             <td style={{ fontWeight: 500 }}>{l.name}</td>
                             <td><TypeChip name={names.get(l.source_type_id)} /></td>
                             <td><TypeChip name={names.get(l.target_type_id)} /></td>
-                            <td className="mono xs">{l.via_property?.startsWith("manual:") ? "by hand" : l.via_property?.replace("column:", "") ?? "–"}</td>
+                            <td className="mono xs">{l.via_property?.startsWith("manual:") ? "by hand" : l.via_property?.replace(/^(column|values):/, "") ?? "–"}</td>
                             <td className="num">{num(l.link_count)}</td>
                             <td><LinkLimit ws={ws} link={l} source={names.get(l.source_type_id) ?? "record"} target={names.get(l.target_type_id) ?? "record"} canEdit={mine.has(l.source_type_id) && mine.has(l.target_type_id)} onChanged={state.reload} /></td>
                             <td className="small" style={{ maxWidth: 380 }}>{l.rationale ?? "–"}</td>
-                            <td><span className="row nowrap"><StatusPill state={l.status} />{mine.has(l.source_type_id) && mine.has(l.target_type_id) && l.link_count === 0 && /^(manual|column):/.test(l.via_property ?? "") && <DeleteLink link={l} onDeleted={state.reload} />}</span></td>
+                            <td><span className="row nowrap"><StatusPill state={l.status} />{mine.has(l.source_type_id) && mine.has(l.target_type_id) && (l.link_count === 0 ? /^(manual|column|values):/ : /^values:/).test(l.via_property ?? "") && <DeleteLink link={l} onDeleted={state.reload} />}</span></td>
                           </tr>
                         ))}
                       </tbody>

@@ -33,7 +33,7 @@ from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
 from . import dashboards as DB
-from . import attached, attached_text, code_functions, detailed_links, file_checks, folders, formulas, impact, knowledge, labels, link_limits, linked, matching, merging, own_pages, row_limits, shared_properties, working
+from . import attached, attached_text, code_functions, detailed_links, file_checks, folders, formulas, impact, knowledge, labels, link_limits, linked, matching, merging, own_pages, row_limits, shared_properties, value_links, working
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -1659,6 +1659,13 @@ def build_router(rt: Runtime) -> APIRouter:
     def add_link_type(ws: str, body: P.MD.NewLink, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Write down that records of two types can be linked, and which column of a file says so."""
         return P.ask(engine, ws, user, "save_link", body, draft=draft)
+
+    @router.get("/workspaces/{ws}/ontology/links/suggestions")
+    def suggested_links(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Properties whose values are what identifies the records of another type, for a person to make links of."""
+        with DR.reading(engine, ws, user, draft) if draft else engine.connect() as conn:
+            ws_guard(conn, ws, user, "editor")
+            return {"items": value_links.suggestions(conn, ws)}
 
     @router.delete("/workspaces/{ws}/ontology/links/{lid}")
     def delete_link_type(ws: str, lid: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:

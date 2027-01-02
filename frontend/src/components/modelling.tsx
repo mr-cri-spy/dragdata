@@ -1,8 +1,8 @@
 /** Object types, properties and links that a person writes down. Files that come later follow them. */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { Plus, Trash2 } from "lucide-react";
-import { del, draftOf, patch, post, put } from "../api";
+import { Plus, Search, Trash2 } from "lucide-react";
+import { del, draftOf, get, patch, post, put } from "../api";
 import type { LinkType, ObjectType } from "../pages/Ontology";
 import { KINDS as ONE } from "./interfaces";
 import { FieldsEditor, GROUPS, fieldsOf, isGroups, lacks } from "./groups";
@@ -146,7 +146,39 @@ export function NewLink({ types, onClose, onSaved }: { types: ObjectType[]; onCl
   );
 }
 
-/** Deletes a link type that never joined two records. */
+interface Suggested { name: string; source_type_id: string; source: string; property: string; target_type_id: string; target: string; key: string; found: number; looked_at: number; examples: string[] }
+
+/** Looks for properties whose values are what identifies other records, such as the bill number in a list of dues. */
+export function FindLinks({ ws, onAdded }: { ws: string; onAdded: () => void }) {
+  const [found, setFound] = useState<Suggested[] | null>(null);
+  const turn = useRef(0);  // only the newest answer counts
+  const { run, busy } = useAction();
+  const look = () => { const mine = ++turn.current; return get<{ items: Suggested[] }>(`/workspaces/${ws}/ontology/links/suggestions`).then((r) => { if (mine === turn.current) setFound(r.items); return r; }); };
+  const add = (s: Suggested) => run(async () => {
+    const done = await put<{ linked?: number }>(`/workspaces/${ws}/ontology/links`, { name: s.name, source_type_id: s.source_type_id, target_type_id: s.target_type_id, property: s.property, description: `The ${s.property} of a ${s.source} is the ${s.key} of a ${s.target}` });
+    await look().catch(() => setFound(null));
+    return done;
+  }, `${s.name} added`).then((r) => { if (r) onAdded(); });
+  return (
+    <div className="panel">
+      <div className="panel-head"><h2>Links hidden in the values</h2><button className="btn sm" disabled={busy} onClick={() => run(look)}><Search size={13} /> Find links</button></div>
+      {found === null ? <p className="small muted" style={{ padding: "0 16px 14px" }}>Files often name the same bill or party differently. This looks for values that identify records of another type.</p>
+        : found.length === 0 ? <p className="small muted" style={{ padding: "0 16px 14px" }} role="status">No values that match the records of another type.</p>
+        : <div className="table-wrap"><table className="data">
+          <thead><tr><th>This value</th><th>Names this record</th><th>How sure</th><th>Examples</th><th><span className="sr-only">Add</span></th></tr></thead>
+          <tbody>{found.map((s) => <tr key={`${s.source_type_id} ${s.property} ${s.target_type_id}`}>
+            <td>{s.source} <span className="mono xs">{s.property}</span></td>
+            <td>{s.target} <span className="mono xs">{s.key}</span></td>
+            <td className="small">{s.found} of {s.looked_at} values are there</td>
+            <td className="small muted">{s.examples.join(", ")}</td>
+            <td><button className="btn sm primary" disabled={busy} aria-label={`Link ${s.source} ${s.property} to ${s.target}`} onClick={() => add(s)}><Plus size={13} /> Link</button></td>
+          </tr>)}</tbody>
+        </table></div>}
+    </div>
+  );
+}
+
+/** Deletes a link type that never joined two records, or one that only values made. */
 export function DeleteLink({ link, onDeleted }: { link: LinkType; onDeleted: () => void }) {
   const { ws = "" } = useParams();
   const { run, busy } = useAction();

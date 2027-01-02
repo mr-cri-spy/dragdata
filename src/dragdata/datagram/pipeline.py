@@ -25,7 +25,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import EXTRACTION_VERSION
 from . import bulk, carry, content
 from . import db as T
-from . import knowledge, labels, link_history, lists
+from . import knowledge, labels, link_history, lists, value_links
 from . import valid_time as V
 from .discovery import TablePlan, is_own_key, plan_table, property_name
 from .renames import current_names
@@ -222,7 +222,7 @@ class Rules:
 class GraphWriter:
     conn: Connection
     ws: str
-    job_id: str
+    job_id: str | None  # none when a person asked for it
     file_id: str
     filename: str
     stats: dict = field(default_factory=lambda: defaultdict(int))
@@ -1427,6 +1427,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
     w.stats["objects_updated"] = max(rstats["objects_updated"] + len(w.settled) - w.stats["objects_created"] - w.stats["stubs_created"], 0)
     w.stats["conflicts"] = rstats["conflicts"]
     w.stats["objects_retired"] = rstats["objects_retired"]
+    w.stats["links_created"] += value_links.tie(conn, ws, job_id, w.touched)
     w.stats["objects_touched"] = len(w.touched)
     return w
 
