@@ -68,7 +68,7 @@ def unchanged(conn: Connection, old_id: str, table: Table, plan: TablePlan, prof
     none = Carried(set(), file_id, dataset_id, old_id)
     found = conn.execute(sa.select(T.datasets).where(T.datasets.c.file_id == old_id)).all()
     old_file = conn.execute(sa.select(T.files).where(T.files.c.id == old_id)).first()
-    if not plan.key_column or plan.period or len(found) != 1 or not _same_reading(conn, old_file, found[0], table, profile, mapped):
+    if not plan.key_column or plan.period or table.as_on or len(found) != 1 or not _same_reading(conn, old_file, found[0], table, profile, mapped):
         return none
     times = Counter(keys)
     at = {k: i for i, k in enumerate(keys) if k and times[k] == 1}

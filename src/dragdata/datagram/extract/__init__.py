@@ -42,6 +42,8 @@ class Table:
     rows: list[dict]
     locations: list[dict]
     notes: list[str] = field(default_factory=list)
+    as_on: str | None = None  # the day on which everything in it was so, if it says that
+    series: str = ""  # the same for lists that differ only in their day
 
 
 @dataclass

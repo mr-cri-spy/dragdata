@@ -72,8 +72,8 @@ industry knowledge on top. The IRS tax model is the first pack.
 - **Sheets for one month.** A line above the list such as "Salary Sheet for the month of October 2026" becomes a column Month, unless the
   rows have a date of their own. In a list that is for one month, a code that is unique does not identify a row, as it comes again next month.
   So each salary is a record of its own that is linked to the employee, November's sheet adds to October's, and totals by month and by
-  employee work. A list of the employees themselves keeps its key. Limits: a sheet "as on" a day, such as stock or dues, still updates the same
-  records; a corrected sheet has to replace the earlier one under the same file name, or both count; and a sheet that was loaded before this
+  employee work. A list of the employees themselves keeps its key. A sheet "as on" a day, such as stock or dues, takes the place of the
+  [earlier day](DATAGRAM_VALID_TIME.md#lists-for-one-day). Limits: a corrected sheet has to replace the earlier one under the same file name, or both count; and a sheet that was loaded before this
   has to be processed again.
 - **One name.** `Employee Name` in a salary sheet and in the list of employees is one property, called as in the file that came first. A type
   that already has both keeps both.

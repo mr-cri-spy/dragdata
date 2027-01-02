@@ -23,7 +23,7 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Connection, Engine
 
 from . import EXTRACTION_VERSION
-from . import bulk, carry, content
+from . import bulk, carry, content, day_sheets
 from . import db as T
 from . import knowledge, labels, link_history, lists, value_links
 from . import valid_time as V
@@ -629,6 +629,9 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
         elsewhere = ref_keys.get(plan.concept, set())
         w.alone = {object_id_for(ws, type_id, k) for k, n in Counter(k for k in row_keys if k).items() if n == 1 and k not in elsewhere}
 
+    day = None if plan.period else day_sheets.starts(table)
+    if day:
+        day_sheets.note(conn, ws, dataset_id, w.file_id, type_id, table, day)
     title_col = plan.title_column
     if title_col and View.load(conn, ws).hides(type_id, property_name(title_col)):
         title_col = None  # everyone sees a title, so the key is the name
@@ -650,8 +653,8 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                               "row_number": idx, "location": location, "data": jsonable(row),
                               "normalized": jsonable(normalized), "object_id": oid, "job_id": w.job_id,
                               "created_at": T.now()})
-        if plan.period and oid:
-            start, end = (V.day(normalized.get(c)) if c else None for c in plan.period)
+        if (plan.period or day) and oid:
+            start, end = (V.day(normalized.get(c)) if c else None for c in plan.period) if plan.period else (day, None)
             w.period_rows.append({"record_id": rec_id, "workspace_id": ws, "file_id": w.file_id, "object_id": oid,
                                   "valid_from": start, "valid_to": end, "due": V.next_change(start, end, V.today())})
         linked_objects: dict[str | None, str] = {}  # by the column that links to it
@@ -667,7 +670,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                         "normalize_key", location)
                 if oid:
                     w.link(lt, oid, tid, {"file_id": w.file_id, "record_id": rec_id, "column": m.column,
-                                          "location": location, **({"dated": True} if plan.period else {})})
+                                          "location": location, **({"dated": True} if plan.period or day else {})})
         if oid:
             for m in plan.mappings:
                 if m.kind in ("key", "property"):
@@ -895,10 +898,12 @@ def remove_file(conn: Connection, ws: str, file_id: str, reason: str) -> set[str
     knowledge.file_forgotten(conn, file_id)
     link_history.file_forgotten(conn, ws, file_id)
     conn.execute(T.value_periods.delete().where(T.value_periods.c.file_id == file_id))
+    day_sheets.forget(conn, file_id)
     conn.execute(T.assertions.delete().where(T.assertions.c.file_id == file_id))
     conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == file_id))
     conn.execute(T.records.delete().where(T.records.c.file_id == file_id))
     conn.execute(T.files.update().where(T.files.c.id == file_id).values(deleted_at=T.now(), status="DELETED"))
+    touched |= {_resolve_owner_object(conn, ws, o) for o in day_sheets.settle(conn, ws)}
     recompute_objects(conn, ws, touched, None, reason, touched)
     value_links.tie(conn, ws, touched=touched, goal=True)
     tell_again(conn, ws)
@@ -990,7 +995,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     for i in range(0, len(ids), 300):
         chunk = ids[i:i + 300]
         objs = {r.id: r for r in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(chunk)))}
-        rows, merged_in, quiet = what_counts(conn, ws, said, chunk, {o.id: {"name", *(p for p in type_props.get(o.object_type_id, ()) if p)}
+        rows, merged_in, quiet = what_counts(conn, ws, said, chunk, {o.id: set() if o.key_value.startswith("row:") else {"name", *(p for p in type_props.get(o.object_type_id, ()) if p)}
                                                               for o in objs.values()}, dated)
         by_obj: dict[str, list] = defaultdict(list)
         for r in rows:
@@ -1387,6 +1392,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
     knowledge.file_forgotten(conn, fid)
     link_history.file_forgotten(conn, ws, fid)
     conn.execute(T.value_periods.delete().where(T.value_periods.c.file_id == fid))
+    day_sheets.forget(conn, fid)
     conn.execute(T.assertions.delete().where(T.assertions.c.file_id == fid))
     conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == fid))
     conn.execute(T.records.delete().where(T.records.c.file_id == fid))
@@ -1396,7 +1402,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
         m.dataset_id.in_([d["id"] for d in old_ds]), m.object_type_id.is_not(None), m.property_name.is_not(None)))])
     old_by_part = {d["source_part"] or d["name"]: d for d in old_ds}
     settle(conn, ws, fid, plans)
-    w = GraphWriter(conn, ws, job_id, fid, file_row.filename, quick=not any(p.period for p in plans) and not V.in_use(conn, ws),
+    w = GraphWriter(conn, ws, job_id, fid, file_row.filename, quick=not any(p.period for p in plans) and not any(t.as_on for t in extraction.tables) and not V.in_use(conn, ws),
                     settles=len(extraction.tables) == 1 and not extraction.blocks)
     dataset_ids = []
     for t, prof, plan in zip(extraction.tables, profiles, plans):
@@ -1444,7 +1450,9 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
                     source_part="document", object_type_id=type_id_for(ws, DOCUMENT_CONCEPT),
                     row_count=len(extraction.blocks), columns=[], profile={}, quality=[],
                     schema_version=1, created_at=T.now(), updated_at=T.now()))
-    w.touched |= withdrawn
+    over = day_sheets.settle(conn, ws)
+    withdrawn |= day_sheets.only_rows(conn, over)
+    w.touched |= withdrawn | over
     # New identities may be mentioned in documents uploaded earlier.
     if w.created and not doc_oid:
         keys, titles = mention_index(conn, ws, only_ids=w.created)

@@ -24,6 +24,28 @@ A table whose identifier does not repeat, such as contracts with a valid-to date
 ordinary table and its dates stay ordinary properties. The dataset's Mappings tab says which reading
 was used and why. Files loaded before this existed change when they are reprocessed or replaced.
 
+## Lists for one day
+
+A list with a line above it such as "Ageing as on 31-Oct-2026" or "Stock as at 31st October 2026" tells how things stood on that day.
+The list of November does not disagree with it. It takes its place from its own day on, whichever of the two is loaded first. So:
+
+- Who is not in the newest list owes nothing, or is not in stock. The record stays, with what other files say about it.
+- The "Over time" tab answers for an earlier day, such as what a customer owed on 15 November.
+- When the newest list is deleted, the one before it counts again.
+- A row without an identifier, such as an item in one of two godowns, goes with its list.
+
+**Which lists.** Those that name what is owed, in stock or left: outstanding, pending, overdue, receivable, payable, ageing, unpaid, dues, stock,
+inventory, balance or closing, in the line above, the name of the file or a column. A list with the dates of events, such as a register
+or a statement, tells what happened until that day and stays true. It is only read this way if it is about what is owed.
+
+**Which list follows which.** Lists of the same kind: the lines above, the names of the file and the sheet, and the columns are the same but for dates and
+numbers. "Stock Bhosari" and "Stock Main" never end each other. A list with another name or another column does not end the earlier one
+either, and where the two differ that is a question for a person, as between any two files. Two lists for the same day are such a question too.
+
+A list that is loaded again under the same file name replaces the earlier version, as every file does. The "Over time" tab then no longer shows
+the day of the earlier version, so give each list its own name to keep the days. A list for a day that is still to come is read as an ordinary one.
+Lists in PDF files, and lists loaded before this existed, are read as ordinary ones too. Process such a list again to change that.
+
 ## The rules
 
 - On a given day, the row that started last wins, among those that have started and not ended.
