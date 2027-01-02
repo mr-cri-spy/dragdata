@@ -20,6 +20,7 @@ from time import monotonic
 
 import sqlalchemy as sa
 
+from . import asked_numbers as N
 from . import db as T
 from . import graphops as G
 from . import interfaces as I
@@ -115,6 +116,11 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
             except ActionError as exc:
                 result["answer"] += f" Its past cannot be shown: {exc}."
         result["nodes"] = (saved["result"] or {}).get("objects", [])
+        result["sources"] = _sources(conn, ws, [n["id"] for n in result["nodes"]][:25])
+        return result
+
+    if not day and not _TREND.search(ql) and (number := N.answer(conn, ws, q, view, until)):
+        result.update(number)
         result["sources"] = _sources(conn, ws, [n["id"] for n in result["nodes"]][:25])
         return result
 

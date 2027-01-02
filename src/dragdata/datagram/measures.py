@@ -1128,6 +1128,14 @@ def _words(name: str) -> str:
     return _slug(name).replace("_", " ")
 
 
+MOVES = {"debit", "credit", "withdrawal", "withdrawals", "deposit", "deposits"}
+
+
+def running(prop: str, properties: Iterable[dict]) -> bool:
+    """Whether a column says what was left after each entry, as in a bank statement. Adding these up means nothing."""
+    return "balance" in _words(prop).split() and any(MOVES & set(_words(p["name"]).split()) for p in properties)
+
+
 def suggest(conn: Connection, ws: str, view: View, limit: int = 12) -> list[dict]:
     """Useful starting points read off the ontology. Deterministic, and saved only if a person picks one."""
     have = set(conn.execute(sa.select(T.measures.c.name).where(T.measures.c.workspace_id == ws)).scalars())
@@ -1145,7 +1153,7 @@ def suggest(conn: Connection, ws: str, view: View, limit: int = 12) -> list[dict
             words = set(_words(p["name"]).split())
             if p["name"] == t["key_property"] or view.hides(t["id"], p["name"]):
                 continue
-            if p.get("type") in ("integer", "decimal") and words & {"amount", "total", "balance", "value", "outstanding"}:
+            if p.get("type") in ("integer", "decimal") and words & {"amount", "total", "balance", "value", "outstanding"} and not running(p["name"], t["properties"]):
                 ranked.append((0, {"kind": "metric", "title": f"{'' if 'total' in words else 'total '}{_words(p['name'])} of {label}s".capitalize(), "aggregate": "sum",
                                    "property": p["name"]}, t, "It adds up a money or amount column"))
                 if when := next((q["name"] for q in t["properties"] if q.get("type") in ("date", "datetime") and not view.hides(t["id"], q["name"])

@@ -1,0 +1,172 @@
+"""Questions about numbers that nobody saved a metric for. All names and numbers are made up."""
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+import pytest
+
+from dragdata.datagram import asked_numbers as N
+from dragdata.datagram import db as T
+from tests.datagram.conftest import says
+
+H = {"x-datagram-client": "web"}
+TODAY = date(2026, 12, 15)
+SALES = [("2026-10-05", "Asha Stores", "S/1", 1000, 180, 1180), ("2026-10-20", "Balaji Traders", "S/2", 3000, 540, 3540),
+         ("2026-11-02", "Asha Stores", "S/3", 500, 90, 590), ("2026-11-30", "Chetan Electricals", "S/4", 2000, 360, 2360)]
+LINES = [("S/1", "Copper Wire", 6, 100, 600), ("S/1", "Copper Wire", 4, 100, 400), ("S/2", "LED Bulb", 30, 100, 3000), ("S/3", "Copper Wire", 5, 100, 500), ("S/4", "LED Bulb", 20, 100, 2000)]
+RECEIPTS = [("2026-10-25", "Asha Stores", "R/1", 1180), ("2026-11-10", "Balaji Traders", "R/2", 40)]
+BUYS = [("2026-10-01", "Mehta Metals", "INV-77", 700), ("2026-10-09", "Noor Lamps", "INV-12", 900)]
+
+
+def table(name, head, rows):
+    return name, ("\n".join([head, *(",".join(map(str, r)) for r in rows)]) + "\n").encode()
+
+
+def days(n):
+    return (TODAY - timedelta(n)).isoformat()
+
+
+DUES = [("S/2", "Balaji Traders", 3500, days(40)), ("S/3", "Asha Stores", 590, days(5)), ("S/4", "Chetan Electricals", 2360, days(-10)), ("S/9", "Asha Stores", 0, days(90))]
+
+
+@pytest.fixture
+def w(dg, monkeypatch):
+    real = T.now()
+    monkeypatch.setattr(T, "now", lambda: real.replace(year=TODAY.year, month=TODAY.month, day=TODAY.day))
+    ws = dg.workspace()
+    dg.upload(ws, [table("Sales Register.csv", "Date,Particulars,Vch No.,Taxable Value,GST,Gross Total", SALES),
+                   table("Item wise sales.csv", "Vch No.,Item Name,Qty,Rate,Amount", LINES),
+                   table("Receipts.csv", "Date,Particulars,Vch No.,Amount", RECEIPTS),
+                   table("Purchase Register.csv", "Date,Particulars,Supplier Invoice No.,Gross Total", BUYS),
+                   table("Bills Receivable.csv", "Ref. No.,Party's Name,Pending Amount,Due on", DUES)])
+    return Asker(dg, ws)
+
+
+class Asker:
+    def __init__(self, dg, ws):
+        self.dg, self.c, self.ws = dg, dg.client, ws
+
+    def ask(self, question, client=None):
+        r = (client or self.c).post(f"/api/dg/workspaces/{self.ws}/ask", json={"question": question}, headers=H)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def value(self, question):
+        return self.ask(question)["worked_out"]["value"]
+
+    def groups(self, question):
+        return [(g["group"], g["value"]) for g in self.ask(question)["worked_out"]["groups"]]
+
+
+@pytest.mark.parametrize("question, value", [
+    ("Total sales", 7670), ("total sales in October", 4720), ("Total sales in October 2026?", 4720), ("sales last month", 2950),
+    ("Total sales to Asha Stores", 1770), ("How much did Asha Stores pay?", 1180), ("how much does asha owe", 590),
+    ("total GST on sales", 1170), ("total taxable value of sales in FY 2026-27", 6500), ("How many sales in November", 2),
+    ("average sale", 1917.5), ("sales above 2,000", 5900), ("how many sales above 2 thousand", 2), ("Total purchases", 1600),
+    ("Which bills are overdue?", 4090), ("bills overdue by more than 30 days", 3500), ("how much is overdue", 4090),
+    ("total quantity of LED Bulb sold", 50), ("Total sales in May", 0)])
+def test_a_number(w, question, value):
+    got = w.ask(question)
+    assert (got["worked_out"]["value"] or 0) == value, got["answer"]
+    assert "Read as: " in got["answer"]
+    assert not value or says(f"{value:,}", got["answer"])
+
+
+@pytest.mark.parametrize("question, groups", [
+    ("Who owes the most?", [("Balaji Traders", 3500), ("Chetan Electricals", 2360), ("Asha Stores", 590)]),
+    ("Which customers have not paid?", [("Balaji Traders", 3500), ("Chetan Electricals", 2360), ("Asha Stores", 590)]),
+    ("Who owes the least", [("Asha Stores", 590), ("Chetan Electricals", 2360), ("Balaji Traders", 3500)]),
+    ("total sales by customer", [("Balaji Traders", 3540), ("Chetan Electricals", 2360), ("Asha Stores", 1770)]),
+    ("top 2 customers by sales", [("Balaji Traders", 3540), ("Chetan Electricals", 2360), ("Asha Stores", 1770)]),
+    ("Which item sold the most?", [("LED Bulb", 5000), ("Copper Wire", 1500)]),
+    ("sales per month", [("2026-10", 4720), ("2026-11", 2950)]),
+    ("Which month had the lowest sales?", [("2026-11", 2950), ("2026-10", 4720)]),
+    ("Who paid the most", [("Asha Stores", 1180), ("Balaji Traders", 40)]),
+    ("who did we buy the most from", [("Noor Lamps", 900), ("Mehta Metals", 700)]),
+    ("purchases by supplier", [("Noor Lamps", 900), ("Mehta Metals", 700)]),
+    ("how many sales by customer", [("Asha Stores", 2), ("Balaji Traders", 1), ("Chetan Electricals", 1)]),
+    ("which customers owe more than 2,000", [("Balaji Traders", 3500), ("Chetan Electricals", 2360)]),
+    ("biggest sale", [("S/2", 3540), ("S/4", 2360), ("S/1", 1180), ("S/3", 590)])])
+def test_a_number_for_each(w, question, groups):
+    assert w.groups(question) == groups
+
+
+@pytest.mark.parametrize("question, words", [
+    ("Total sales in Jupiter", ["jupiter"]), ("sales not in October", ["not"]), ("total sales without GST", ["without"]),
+    ("total sales and purchases", ["and"]), ("total sales by colour", ["colour"])])
+def test_a_word_that_means_nothing_here_gives_no_number(w, question, words):
+    got = w.ask(question)
+    assert "worked_out" not in got
+    assert got["answer"].startswith("I did not work this out")
+    assert all(f"“{x}”" in got["answer"] for x in words)
+
+
+def test_two_customers_are_not_added_up(w):
+    got = w.ask("total sales to Asha Stores and Balaji Traders")
+    assert "worked_out" not in got and "Asha Stores or Balaji Traders" in got["answer"]
+
+
+def test_a_question_with_two_meanings_is_asked_back(dg):
+    ws = dg.workspace()
+    dg.upload(ws, [table("Sales.csv", "Sale ID,Customer,Amount,Total", [("S1", "Asha One", 5, 6), ("S2", "Asha Two", 7, 8)])])
+    w = Asker(dg, ws)
+    got = w.ask("sales by customer")
+    assert "can mean" in got["answer"] and "amount" in got["answer"] and "total" in got["answer"]
+    assert w.value("total amount of sales") == 12
+    got = w.ask("how many sales to Asha")
+    assert "Asha One or Asha Two" in got["answer"] and "worked_out" not in got
+
+
+def test_balances_after_each_entry_are_not_added_up(dg):
+    ws = dg.workspace()
+    dg.upload(ws, [table("Bank statement.csv", "Entry ID,Txn Date,Narration,Debit,Credit,Balance",
+                         [("E1", "2026-10-01", "From A", "", 50, 150), ("E2", "2026-10-02", "To B", 20, "", 130)])])
+    w = Asker(dg, ws)
+    assert "worked_out" not in w.ask("total balance of statements")
+    titles = [s["definition"]["title"] for s in w.c.get(f"/api/dg/workspaces/{ws}/measures/suggestions").json()["items"]]
+    assert not [t for t in titles if "balance" in t.lower()]
+
+
+def test_what_is_hidden_is_neither_used_nor_named(w):
+    types = {t["name"]: t for t in w.c.get(f"/api/dg/workspaces/{w.ws}/ontology").json()["object_types"]}
+    for prop in ("pendingAmount", "partySName"):
+        r = w.c.put(f"/api/dg/workspaces/{w.ws}/ontology/types/{types['Receivable']['id']}/visibility", json={"property": prop, "visible_to": "owner"}, headers=H)
+        assert r.status_code == 200, r.text
+    viewer = w.dg.new_user("viewer@example.com")
+    r = w.c.post(f"/api/dg/workspaces/{w.ws}/members", json={"email": "viewer@example.com", "role": "viewer"}, headers=H)
+    assert r.status_code == 200, r.text
+    got = w.ask("who owes the most", viewer)
+    assert "worked_out" not in got and not says("3,500", str(got)) and "pending" not in str(got)
+    assert w.groups("who owes the most")[0] == ("Balaji Traders", 3500)
+
+
+def test_an_answer_can_be_kept_as_a_metric_of_its_own(w):
+    made = w.ask("total sales in October")["worked_out"]
+    other = w.ask("total sales in November")["worked_out"]
+    assert made["can_keep"] and made["definition"]["name"] != other["definition"]["name"]
+    r = w.c.put(f"/api/dg/workspaces/{w.ws}/measures", json=made["definition"], headers=H)
+    assert r.status_code == 200, r.text
+    kept = w.c.get(f"/api/dg/workspaces/{w.ws}/measures").json()["items"]
+    assert [(m["title"], m["result"]["value"]) for m in kept] == [("Gross total of sale records, where date from 2026-10-01 to 2026-10-31", 4720)]
+    assert not w.ask("which customers owe more than 2,000")["worked_out"]["can_keep"]  # a metric has no limit on its groups
+
+
+def test_questions_about_records_are_answered_as_before(w):
+    assert w.ask("how many sales")["answer"].startswith("4 Sale object(s)")
+    assert w.ask("tell me about Asha Stores").get("worked_out") is None
+
+
+@pytest.mark.parametrize("text, since, before", [
+    ("in january", "2026-01-01", "2026-02-01"), ("in dec", "2026-12-01", "2027-01-01"), ("last month", "2026-11-01", "2026-12-01"),
+    ("this year", "2026-01-01", "2027-01-01"), ("last 7 days", "2026-12-09", "2026-12-16"), ("yesterday", "2026-12-14", "2026-12-15"),
+    ("december 2025", "2025-12-01", "2026-01-01"), ("fy 2025-26", "2025-04-01", "2026-04-01")])
+def test_periods(text, since, before):
+    assert N._period(text, TODAY) == (date.fromisoformat(since), date.fromisoformat(before), " ")
+
+
+def test_last_month_in_january():
+    assert N._period("last month", date(2027, 1, 2))[:2] == (date(2026, 12, 1), date(2027, 1, 1))
+
+
+def test_a_financial_year_of_two_parts_that_do_not_follow_is_not_read():
+    assert N._period("fy 2026-29", TODAY)[0] is None

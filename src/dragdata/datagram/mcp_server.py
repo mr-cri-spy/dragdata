@@ -106,8 +106,8 @@ TOOLS: list[dict] = [
      "description": "File -> row or page -> mapping -> property chain for an object's values, optionally one property.",
      "inputSchema": _schema({"object_id": _STR, "property": _STR}, ["object_id"]), "annotations": _RO},
     {"name": "datagram_ask", "title": "Ask",
-     "description": "Deterministic question answering over the graph: paths between things, counts by type, "
-                    "conflicts, and neighbourhoods. Returns the answer, the plan it followed and cited sources.",
+     "description": "Deterministic question answering over the graph: paths between things, counts by type, totals such as "
+                    "'total sales by customer in October' or 'who owes the most', conflicts, and neighbourhoods. Returns the answer, the plan it followed and cited sources.",
      "inputSchema": _schema({"question": {**_STR, "minLength": 2, "maxLength": 500}}, ["question"]),
      "annotations": _RO},
     {"name": "datagram_reviews", "title": "Review queue",
