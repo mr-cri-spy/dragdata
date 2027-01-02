@@ -9,6 +9,7 @@ Integrations, "Scheduled pulls". It uses no paid service.
 | MySQL, MariaDB | One table or view of a database, in the same way. Days written as `0000-00-00` become empty cells, and bytes come as hexadecimal digits |
 | A file on the web | A CSV, JSON or Excel file at an HTTPS address, with an optional access token |
 | A storage bucket | The [newest file that fits a path](#the-newest-file-of-a-bucket), in Amazon S3, Cloudflare R2, Backblaze B2, MinIO or another store with the same protocol |
+| An email | The file that one sender [attaches to mails](#a-file-that-comes-by-email), such as the daily report of a shop or a branch |
 | A web API | The rows that another system answers with as JSON, [page by page](#rows-from-a-web-api) |
 | Google Sheet | One tab, through its share link. The sheet must be open to anyone with the link |
 | Tally | Sales, orders, receipts or ledgers of a company that is [open in TallyPrime](#tally-on-the-same-computer), on the same computer only |
@@ -55,6 +56,29 @@ fit the path and joins their rows, those of the oldest file first:
 - All of them are read again each time: 400 files at most, which together have to stay within the limits of one file for
   size and rows, and within the 3 minutes of a pull. Files whose columns differ so much that the table would be very wide
   are refused.
+
+## A file that comes by email
+
+Many systems can only send their report by email, as an attachment. Give the mail server (IMAP, such as `imap.gmail.com`), the user
+and password of the mailbox, who sends it, and the name of the file:
+
+- **Sent by** is one address, such as `reports@shop.com`, or `@shop.com` for anybody there. Words in the subject can be asked for too.
+- A `*` in the name stands for the part that changes: `orders-*.csv` fits `orders-2027-01-02.csv`. Capitals do not matter. The kinds of
+  file are those of a [bucket](#the-newest-file-of-a-bucket), also packed as `.gz`. A `.zip` is not opened.
+- The newest mail with such a file is read, of the last 50 from that sender. A mail without one, such as a reply, is passed over. Every pull
+  says which file it was and the day of its mail, so a report that stopped coming can be seen.
+- Or choose "Every file, as each holds only some rows". Then the rows of all mails are joined, as with
+  [every file of a bucket](#every-file-of-a-bucket), for 400 mails at most. All of them may have the same file name. The rows of a mail that is
+  deleted or moved leave with the next pull.
+- Nothing changes in the mailbox: it is opened read only, and no mail is marked as read.
+
+**Use a mailbox that only receives such reports, not your own.** The password opens all of it, and a sender can be forged: whoever can get a
+mail into that folder under the sender's name can put rows into the table. A pull that [looks wrong](#a-bad-pull-does-not-replace-good-data) is held,
+but one with believable numbers is not.
+
+Gmail needs an [app password](https://support.google.com/accounts/answer/185833), which accounts with 2-Step Verification can make. Microsoft 365 and
+Outlook.com [take no passwords from other programs any more](https://learn.microsoft.com/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online),
+so they cannot be read yet. A rule there can forward the report to another mailbox. The sender that counts is then the one that the forwarded mail shows.
 
 ## Rows from a web API
 
@@ -289,7 +313,7 @@ Good to know:
 - The server must be on the public internet and its TLS certificate must be valid. A provider that
   signs its own certificate needs its CA certificate pasted in. A database that offers no TLS is refused before the login is sent.
 - Addresses are checked and pinned as for [webhooks](DATAGRAM_ACTIONS.md), also at every redirect. An
-  access token is never sent on to another host. The secret key of a bucket is not sent at all: it signs each request,
+  access token is never sent on to another host. A mailbox is read over TLS only, on port 993. The secret key of a bucket is not sent at all: it signs each request,
   for one minute.
 - Passwords and tokens are stored encrypted, and never shown again.
 - Only owners can see or change sources. Each change and check is in the audit log.
@@ -333,6 +357,7 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
   open invoices only.
 - Reading a real Google Sheet has not been tested, because the test environment cannot reach Google.
   PostgreSQL, MariaDB 10.11 and MySQL 8.0 were tested over verified TLS against a local server, not at a provider.
+- Mailboxes were tested over verified TLS against a stand-in and against a local Dovecot server, not at Gmail or another provider.
 - Buckets were tested against a local store that checks signatures (Versity S3 Gateway) and with the example that Amazon
   publishes for them, not at Amazon or another provider.
 

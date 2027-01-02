@@ -10,6 +10,7 @@
 * **Cleaned on the way in, and only what changed is read,** if an owner says so: see ``source_reading``.
 * **Or the other system sends its rows**, and the pull reads the table they change: see ``intake``.
 * **Or the newest file of a bucket is read**, where another system leaves one every night: see ``buckets``.
+* **Or a file that comes by email**, from a sender that the owner names: see ``mailbox``.
 * **Or a web API is asked for its rows**, page by page: see ``web_pages``.
 * **Or Tally is asked**, when it is open on the same computer: see ``tally``.
 * **Or a folder of this computer is read**, the one that was chosen at the computer itself: see ``drop_folder``.
@@ -185,6 +186,27 @@ class Bucket(_Config):
         return self
 
 
+class Mail(_Config):
+    """A file that one sender attaches to mails. The newest one, or every one."""
+    kind: Literal["mail"]
+    host: str = Field(min_length=3, max_length=253, pattern=r"^[A-Za-z0-9.-]+$")
+    user: str = Field(min_length=1, max_length=200, pattern=r"^[\x21-\x7e]+$")
+    folder: str = Field(default="INBOX", min_length=1, max_length=200, pattern=r"^[\x20-\x7e]+$")
+    sender: str = Field(min_length=4, max_length=254, pattern=r"^[A-Za-z0-9._%+'=/-]*@[A-Za-z0-9.-]+$")  # without a name: anybody of that domain
+    subject: str = Field(default="", max_length=200, pattern=r"^[^\x00-\x1f]*$")  # has to be in it
+    path: str = Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f/\\]+$")  # the name of the file
+    every_file: bool = False  # also without a *, as many senders use the same name each day
+    key: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(default_factory=list, max_length=3)
+    _file: str = PrivateAttr(default="")
+    _files: int = PrivateAttr(default=1)
+
+    @model_validator(mode="after")
+    def _complete(self) -> Mail:
+        if self.key and not self.every_file:
+            raise ValueError("Columns that tell rows apart are only needed when every file is read")
+        return self
+
+
 class Folder(_Config):
     """Files in the one folder that was chosen at the computer itself (drop_folder.py). Without a path, only to see what is there."""
     kind: Literal["folder"]
@@ -234,8 +256,8 @@ class Pushed(_Config):
 
 
 Database = Postgres | MySQL
-Config = Annotated[Postgres | MySQL | WebFile | WebApi | Bucket | Folder | Tally, Field(discriminator="kind")]
-Outside = Postgres | MySQL | WebFile | WebApi | Bucket | Folder | Tally | Pushed
+Config = Annotated[Postgres | MySQL | WebFile | WebApi | Bucket | Mail | Folder | Tally, Field(discriminator="kind")]
+Outside = Postgres | MySQL | WebFile | WebApi | Bucket | Mail | Folder | Tally | Pushed
 
 
 def csv_link(url: str) -> str:
@@ -253,7 +275,7 @@ def host_of(c: Outside) -> str:
         return ""
     if isinstance(c, Tally | Folder):
         return "localhost"
-    return c.host if isinstance(c, Database) else urllib.parse.urlsplit(c.url).hostname or ""
+    return c.host if isinstance(c, Database | Mail) else urllib.parse.urlsplit(c.url).hostname or ""
 
 
 # --------------------------------------------------------------------------- reading
@@ -503,6 +525,9 @@ def read(c: Outside, secret: str, settings: Settings) -> tuple[bytes, str]:
     if isinstance(c, Bucket):
         from . import buckets  # it builds on this module
         return buckets.read(c, secret, settings)
+    if isinstance(c, Mail):
+        from . import mailbox  # it builds on this module
+        return mailbox.read(c, secret, settings)
     if isinstance(c, Tally):
         from . import tally  # it builds on this module
         return tally.read(c, settings)
@@ -535,7 +560,7 @@ def look(c: Outside, secret: str, settings: Settings) -> dict:
     body, fmt = read(c, secret, settings)
     t = _table(body, fmt, settings)
     seen = {"columns": t.columns, "rows": [[cell(r.get(n)) for n in t.columns] for r in t.rows[:5]]}
-    return seen | {"file": c._file, "files": c._files} if isinstance(c, Bucket | Folder) else seen
+    return seen | {"file": c._file, "files": c._files} if isinstance(c, Bucket | Mail | Folder) else seen
 
 
 def cell(value: object) -> str:
@@ -561,7 +586,7 @@ def _table(body: bytes, fmt: str, settings: Settings, pages: bool = False, whole
 def _load(row, settings: Settings) -> tuple[Outside, str]:
     from .assistant import _fernet
     c = row["config"]
-    config: Outside = {"postgres": Postgres, "mysql": MySQL, "push": Pushed, "api": WebApi, "bucket": Bucket,
+    config: Outside = {"postgres": Postgres, "mysql": MySQL, "push": Pushed, "api": WebApi, "bucket": Bucket, "mail": Mail,
                        "folder": Folder, "tally": Tally}.get(c["kind"], WebFile).model_validate(c)
     try:
         return config, _fernet(settings).decrypt(row["ciphertext"].encode()).decode()
@@ -674,7 +699,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                     if isinstance(config, Pushed):
                         I.fill(conn, row["id"], config)
             got = R.obtain(engine, store, settings, row, config, secret, reader or read)
-            if isinstance(config, Bucket | Folder) and config._file:
+            if isinstance(config, Bucket | Mail | Folder) and config._file:
                 got.message = ". ".join(filter(None, [f"Read {config._file}" if config._files == 1 else f"Read {config._files:,} files, the newest is {config._file}", got.message]))
             if isinstance(config, Tally) and config._left:
                 got.message = ". ".join(filter(None, [f"{config._left:,} {'voucher' if config._left == 1 else 'vouchers'} without a readable number or amount left out", got.message]))
