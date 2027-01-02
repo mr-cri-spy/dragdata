@@ -109,6 +109,9 @@ def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str,
     m = T.mappings
     conn.execute(m.update().where(m.c.workspace_id == ws, m.c.object_type_id == type_id, m.c.property_name == old)
                  .values(property_name=new))
+    lt = T.link_types
+    conn.execute(lt.update().where(lt.c.workspace_id == ws, lt.c.source_type_id == type_id, lt.c.via_property == f"values:{old}")
+                 .values(via_property=f"values:{new}"))
     rename_limit(conn, type_id, old, new)
     row_limits.renamed(conn, ws, type_id, old, new)
     in_matching(conn, type_id, old, new)

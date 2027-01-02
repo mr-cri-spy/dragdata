@@ -154,25 +154,26 @@ def open_types(conn: Connection, ws: str, user_id: str | None, role: str = "view
     return set() if ALL in gone else set(conn.execute(sa.select(OT.id).where(OT.workspace_id == ws, OT.status != "rejected")).scalars()) - gone
 
 
-def _of_whole(conn: Connection, ws: str) -> dict[str, set[tuple[str, str]]]:
+def _of_whole(conn: Connection, ws: str, without: str | None = None) -> dict[str, set[tuple[str, str]]]:
     """The (type, property) pairs of those records, and of the values of other records that say which of them they are linked to.
-    Not what names a record: ``closed_types`` decides who reads those."""
+    Not what names a record: ``closed_types`` decides who reads those. So where a link goes by the key of its own type, as from a
+    due to the bill of the same number, that number is still read there. It is what the due is called in its own file."""
     if not (by_label := whole(conn, ws)):
         return {}
     types = {t.id: t for t in conn.execute(sa.select(OT.id, OT.key_property, OT.title_property, OT.properties).where(OT.workspace_id == ws))}
     lt = T.link_types.c
-    via = conn.execute(sa.select(lt.source_type_id, lt.via_property, lt.target_type_id).where(lt.workspace_id == ws, lt.via_property.is_not(None))).all()
+    via = conn.execute(sa.select(lt.source_type_id, lt.via_property, lt.target_type_id).where(lt.workspace_id == ws, lt.via_property.is_not(None), lt.id != without if without else sa.true())).all()
     out: dict[str, set[tuple[str, str]]] = {}
     for lid, ids in by_label.items():
         pairs = {(tid, p["name"]) for tid in ids if tid in types for p in types[tid].properties}
-        pairs |= {(tid, prop) for tid, prop, to in via if to in ids and tid in types}
+        pairs |= {(tid, prop.removeprefix("values:")) for tid, prop, to in via if to in ids and tid in types}
         out[lid] = {(tid, n) for tid, prop in pairs if prop not in (types[tid].key_property, types[tid].title_property, "name")
                     for n in (prop, *_former(types[tid].properties).get(prop, ()))}
     return out
 
 
-def covered(conn: Connection, ws: str) -> dict[str, set[tuple[str, str]]]:
-    """The (type, property) pairs behind each label, with the former names."""
+def covered(conn: Connection, ws: str, without: str | None = None) -> dict[str, set[tuple[str, str]]]:
+    """The (type, property) pairs behind each label, with the former names. ``without`` is a link that is left out of it."""
     found = conn.execute(sa.select(L.id, L.kinds).where(L.workspace_id == ws)).all()
     if not found:
         return {}
@@ -188,10 +189,17 @@ def covered(conn: Connection, ws: str) -> dict[str, set[tuple[str, str]]]:
                     for r in found:
                         if holds & set(r.kinds):
                             out[r.id] |= {(t.id, n) for n in (p["name"], *former[p["name"]])}
-    for part in (_filled(conn, ws), _of_whole(conn, ws)):
+    for part in (_filled(conn, ws), _of_whole(conn, ws, without)):
         for lid, pairs in part.items():
             out[lid] |= pairs
     return out
+
+
+def outlast(conn: Connection, ws: str, link_id: str) -> None:
+    """Before a link goes: what a label covers only because the link goes by it gets the label itself, or everybody could read it."""
+    left = covered(conn, ws, link_id)
+    if rows := [{"label_id": lid, "object_type_id": tid, "property": prop} for lid, pairs in covered(conn, ws).items() for tid, prop in sorted(pairs - left[lid])]:
+        conn.execute(T.label_properties.insert(), rows)
 
 
 def keepers(conn: Connection, ws: str) -> dict[str, set[str]]:
@@ -345,6 +353,13 @@ def not_shown_by_a_link(conn: Connection, ws: str, type_id: str, names: set[str]
         if property_name(column) in names:
             raise ValueError(f"{column} in {file} links to records of {target}, which are called by its values, so hiding the property would not "
                              "hide them. Delete that file, hide the property and upload the file again: the column is then no link")
+
+
+    lt = T.link_types.c
+    for name, target in conn.execute(sa.select(lt.name, OT.name).join(T.object_types, OT.id == lt.target_type_id).where(
+            lt.workspace_id == ws, lt.source_type_id == type_id, lt.via_property.in_([f"values:{n}" for n in names]), lt.status != "rejected").order_by(lt.name)):
+        raise ValueError(f"The link {name} goes by this property, and the records of {target} it leads to are called by its values, so hiding "
+                         "the property would not hide them. Delete the link first")
 
 
 def may_change(conn: Connection, ws: str, lid: str, by: str) -> bool:

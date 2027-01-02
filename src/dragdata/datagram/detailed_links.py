@@ -167,7 +167,7 @@ def on_object(conn: Connection, ws: str, oid: str, type_id: str, view: View, row
         shown = pairs[:SHOWN]
         t = types[w.through]
         # Not what only says which records it joins: the page names those already.
-        plain = {t["key_property"], *(links[x]["via_property"] for x, own in ((w.near, w.near_own), (w.far, w.far_own)) if own == "source")}
+        plain = {t["key_property"], *((links[x]["via_property"] or "").removeprefix("values:") for x, own in ((w.near, w.near_own), (w.far, w.far_own)) if own == "source")}
         values = {m: view.props(w.through, found[m].properties) for m, _ in shown}
         columns = [p["name"] for p in t["properties"] if p["name"] not in plain and not view.hides(w.through, p["name"])
                    and any(v.get(p["name"]) not in (None, "") for v in values.values())][:COLUMNS]

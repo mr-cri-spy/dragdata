@@ -1,0 +1,254 @@
+"""Links between records that name the same thing differently.
+
+A sales register calls it ``Vch/Bill No``, a list of dues ``Ref. No.`` and a ledger ``Vch No.``. The names say nothing, but the values
+do. ``suggestions`` finds properties whose values are what identifies the records of another type, and a person accepts the ones that
+are right. Such a link knows the property instead of a column of a file, so the property stays what it was, and it can be the key
+of its own type too.
+
+Unlike a column that links, this never makes a record: a receipt in the ledger has a voucher number as well, and no bill is missing
+because of it. So a link is made when both records are there, whichever file comes first.
+"""
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+
+from . import bulk, link_history
+from . import db as T
+from . import valid_time as V
+from .areas import KIND as AREA
+from .attached import KIND as FILE
+from .attached import MANY
+from .lists import element, fields
+from .profiling import normalize_key, tokens
+from .renames import FIXED
+from .visibility import View
+
+VALUES = "values:"  # how a link says which property of its first type names the record of the second
+LOOKED_AT = 400     # records of each type
+ENOUGH = 0.3        # of the values looked at have to be there, as a list of dues goes further back than the bills of one month
+SHOWN = 30
+OB, L, OT, A = T.objects.c, T.link_types.c, T.object_types.c, T.assertions.c
+
+
+def _parts(ids: Iterable[str]) -> Iterator[list[str]]:
+    listed = sorted(ids)
+    for i in range(0, len(listed), 500):
+        yield listed[i:i + 500]
+
+
+def property_of(via: str | None) -> str | None:
+    """The property that a link goes by, if it is one of these."""
+    return via.removeprefix(VALUES) if via and via.startswith(VALUES) else None
+
+
+def of_type(conn: Connection, ws: str, type_id: str, names: Iterable[str]) -> list[Any]:
+    """The links that go by one of these properties of a type."""
+    return list(conn.execute(sa.select(T.link_types).where(
+        L.workspace_id == ws, L.source_type_id == type_id, L.via_property.in_([VALUES + n for n in names])).order_by(L.id)))
+
+
+def plain(kind: str | None) -> bool:
+    """Whether a property of this kind holds one value that can name a record."""
+    return not (element(kind) or fields(kind) or kind in (FILE, MANY, AREA, "boolean"))
+
+
+# --------------------------------------------------------------------------- making the links
+def tie(conn: Connection, ws: str, job_id: str | None = None, touched: set[str] | None = None, only: str | None = None) -> int:
+    """Link the records whose values name each other: those in ``touched`` with all others, or without it every one.
+    Call it once the records are worked out. Returns how many links are new."""
+    from .pipeline import GraphWriter  # it calls this
+    links = conn.execute(sa.select(T.link_types).where(
+        L.workspace_id == ws, L.status != "rejected", L.via_property.startswith(VALUES, autoescape=True),
+        L.id == only if only else sa.true()).order_by(L.id)).all()
+    if not links or touched is not None and not touched:
+        return 0
+    mine: dict[str, set[str]] = defaultdict(set)  # what was touched, by its type
+    for part in _parts(touched or ()):
+        for oid, tid in conn.execute(sa.select(OB.id, OB.object_type_id).where(OB.id.in_(part))):
+            mine[tid].add(oid)
+    links = [lt for lt in links if touched is None or mine.keys() & {lt.source_type_id, lt.target_type_id}]
+    view, w, dated = View.load(conn, ws), GraphWriter(conn, ws, job_id, "", ""), V.in_use(conn, ws)
+    sources = set()
+    for lt in links:  # one load at a time, or the two files of a link that come together would each miss the other
+        T.hold(conn, T.link_types, L.id == lt.id)
+    for lt in links:
+        prop = property_of(lt.via_property) or ""
+        if view.hides(lt.source_type_id, prop) and lt.target_type_id not in view.closed:
+            continue  # the link would show the value to everybody
+        near = None if touched is None else _keys_of(conn, mine[lt.target_type_id])
+        said: dict[str, list[Any]] = defaultdict(list)
+        for r in _said(conn, lt.source_type_id, prop, None if touched is None or near else mine[lt.source_type_id]):
+            key = normalize_key(r.value)
+            if key and (near is None or key[:300] in near or r.object_id in mine[lt.source_type_id]):
+                said[key[:300]].append(r)
+        for key, oid in _called(conn, lt.target_type_id, said):
+            for r in said[key]:
+                sources.add(r.object_id)
+                w.link(lt.id, r.object_id, oid, {"file_id": r.file_id, "record_id": r.record_id, "column": r.source_column,
+                                                 "location": r.location, **({"dated": True} if dated else {})})
+    w.flush()
+    if dated:
+        for part in _parts(sources):
+            V.settle_links(conn, part)
+    return w.stats["links_created"]
+
+
+def _said(conn: Connection, type_id: str, prop: str, among: set[str] | None) -> Iterator[Any]:
+    """What files say for the property. A record that a person deleted counts, as its links wait for it."""
+    q = sa.select(A.object_id, A.value, A.file_id, A.record_id, A.source_column, A.location).join(T.objects, OB.id == A.object_id).where(
+        OB.object_type_id == type_id, OB.status.in_(("active", "deleted")), A.property == prop, A.active.is_(True), A.file_id.is_not(None))
+    for part in [None] if among is None else _parts(among):
+        yield from conn.execute(q if part is None else q.where(A.object_id.in_(part)))
+
+
+def _keys_of(conn: Connection, ids: set[str]) -> set[str]:
+    """What these records are called, also those that were merged into them."""
+    return {k for part in _parts(ids) for k in conn.execute(sa.select(OB.key_value).where(sa.or_(OB.id.in_(part), OB.merged_into.in_(part)))).scalars()}
+
+
+def _called(conn: Connection, type_id: str, keys: Iterable[str]) -> list[tuple[str, str]]:
+    """The record that each of these keys names, if it is there."""
+    from .pipeline import _resolve_owner_object
+    found = [r for part in _parts(keys) for r in conn.execute(sa.select(OB.id, OB.key_value, OB.status, OB.merged_into).where(
+        OB.object_type_id == type_id, OB.key_value.in_(part)))]
+    out = [(r.key_value, r.id) for r in found if r.status in ("active", "deleted") and not r.merged_into]
+    for r in found:
+        if r.merged_into:
+            oid = _resolve_owner_object(conn, "", r.id)
+            if conn.execute(sa.select(OB.status).where(OB.id == oid)).scalar() in ("active", "deleted"):
+                out.append((r.key_value, oid))
+    return out
+
+
+def anew(conn: Connection, ws: str, links: Iterable[Any], records: set[str], column: str) -> None:
+    """Make these links again, after this column of these records came to fill another property. What a person linked or cut stays,
+    and so does what other files say: a record that somebody changed since would not find its link again."""
+    k = T.links.c
+    for lt in links:
+        changed = []
+        for x in conn.execute(sa.select(k.id, k.status, k.evidence).where(k.link_type_id == lt.id, k.status != "removed")):
+            kept = [e for e in x.evidence or [] if e.get("column") != column or e.get("record_id") not in records]
+            if len(kept) != len(x.evidence or []):
+                changed.append({"id": x.id, "evidence": kept, "updated_at": T.now(), "status": x.status if kept or x.status == "cut" else "removed"})
+        if changed:
+            link_history.changing_ids(conn, [c["id"] for c in changed])
+            bulk.update(conn, T.links, changed)
+        tie(conn, ws, only=lt.id)
+
+
+def parted(conn: Connection, ws: str, left: set[str], back: set[str]) -> None:
+    """A merge was undone: what was linked to the records in ``left`` while they were one, but names one in ``back``, goes there.
+    The undo itself knows only the links of before the merge."""
+    from .pipeline import GraphWriter
+    k = T.links.c
+    links = {lt.id: lt for lt in conn.execute(sa.select(T.link_types).where(L.workspace_id == ws, L.via_property.startswith(VALUES, autoescape=True)))}
+    if not links:
+        return
+    w, emptied, cut = GraphWriter(conn, ws, None, "", ""), [], []
+    for part in _parts(left):
+        rows = conn.execute(sa.select(T.links).where(
+            k.link_type_id.in_(list(links)), k.target_id.in_(part), k.status.not_in(("removed", "merged"))).order_by(k.id)).all()
+        said: dict[tuple[str, str, str], str] = {}  # also what somebody changed since, as that leaves the link where it was
+        for some in _parts({x.source_id for x in rows}):
+            for r in conn.execute(sa.select(A.record_id, A.source_column, A.property, A.value).where(
+                    A.object_id.in_(some), A.record_id.is_not(None), A.file_id.is_not(None))):
+                said[r.record_id, r.source_column, r.property] = (normalize_key(r.value) or "")[:300]
+        for lt in links.values():
+            prop, mine = property_of(lt.via_property) or "", [x for x in rows if x.link_type_id == lt.id]
+            named = {(x.id, i): key for x in mine for i, e in enumerate(x.evidence or [])
+                     if e.get("file_id") and (key := said.get((e.get("record_id"), e.get("column"), prop)))}
+            owner = dict(_called(conn, lt.target_type_id, set(named.values())))
+            for x in mine:
+                goes = {i: to for i in range(len(x.evidence or [])) if (to := owner.get(named.get((x.id, i), ""), x.target_id)) in back and to != x.target_id}
+                if not goes:
+                    continue
+                for i, to in goes.items():
+                    w.link(lt.id, x.source_id, to, {**x.evidence[i], "dated": True})
+                    if x.status == "cut":
+                        cut.append((lt.id, x.source_id, to))
+                kept = [e for i, e in enumerate(x.evidence or []) if i not in goes]
+                emptied.append({"id": x.id, "evidence": kept, "updated_at": T.now(), "status": x.status if kept or x.status == "cut" else "removed"})
+    if emptied:
+        link_history.changing_ids(conn, [x["id"] for x in emptied])
+        bulk.update(conn, T.links, emptied)
+        w.flush()
+        for lid, source, to in cut:  # a person said that it does not belong there, and nobody took that back
+            conn.execute(T.links.update().where(k.link_type_id == lid, k.source_id == source, k.target_id == to, k.status.in_(("active", "dormant"))).values(status="cut"))
+    tie(conn, ws, touched=back)  # one that named the other while they were one had no link, as it would have led to itself
+
+
+def taken_back(conn: Connection, link_id: str) -> bool:
+    """Forget the links that values alone made. False, and nothing is forgotten, where a person had a hand in one of them."""
+    k = T.links.c
+    for x in conn.execute(sa.select(k.status, k.evidence).where(k.link_type_id == link_id)):
+        if x.status == "cut" or any(not e.get("file_id") for e in x.evidence or []):
+            return False
+    conn.execute(T.links.delete().where(k.link_type_id == link_id))
+    conn.execute(T.link_states.delete().where(T.link_states.c.link_type_id == link_id))
+    return True
+
+
+# --------------------------------------------------------------------------- finding them
+def _telling(key: str) -> bool:
+    """Whether two records that share this value are likely to mean the same by it. 1, 2 and 3 are in every file."""
+    return len(key) >= 3 and bool(re.search(r"[^\W\d_]", key)) or len(re.sub(r"\D", "", key)) >= 5
+
+
+def suggestions(conn: Connection, ws: str) -> list[dict]:
+    """Properties whose values are what identifies the records of another type, the surest first."""
+    view = View.load(conn, ws)  # what not everybody may see is not looked at, as a link would show it
+    types = {t.id: t for t in conn.execute(sa.select(T.object_types).where(OT.workspace_id == ws, OT.status != "rejected")) if t.id not in view.closed}
+    goals = {i: t for i, t in types.items() if t.key_property}
+    there = conn.execute(sa.select(L.name, L.source_type_id, L.target_type_id, L.via_property).where(L.workspace_id == ws)).all()
+    have = {(x.source_type_id, x.target_type_id, p) for x in there if (p := property_of(x.via_property))}
+    found = []
+    for t in types.values():
+        if t.origin in FIXED:
+            continue
+        names = [p["name"] for p in t.properties if plain(p.get("type")) and p.get("type") not in ("date", "datetime", "decimal") and not view.hides(t.id, p["name"])]
+        held: dict[str, dict[str, str]] = {n: {} for n in names}
+        some = set(conn.execute(sa.select(OB.id).where(OB.object_type_id == t.id, OB.status == "active").order_by(OB.id).limit(LOOKED_AT)).scalars())
+        for part in _parts(some):  # what files say, as only that is linked
+            for prop, value in conn.execute(sa.select(A.property, A.value).where(
+                    A.object_id.in_(part), A.property.in_(names), A.active.is_(True), A.file_id.is_not(None)).order_by(A.object_id, A.id)):
+                if key := normalize_key(value):
+                    held[prop].setdefault(key[:300], str(value))
+        named: dict[str, set[str]] = defaultdict(set)  # a key -> the types with such a record
+        for part in _parts({k for keys in held.values() for k in keys}):
+            for tid, key in conn.execute(sa.select(OB.object_type_id, OB.key_value).where(
+                    OB.workspace_id == ws, OB.object_type_id.in_(list(goals)), OB.status == "active", OB.key_value.in_(part))):
+                named[key].add(tid)
+        for n, keys in held.items():
+            for tid in {x for k in keys for x in named.get(k, ())}:
+                goal = goals[tid]
+                if (t.id, tid, n) in have or tid == t.id and n == t.key_property:
+                    continue
+                alike = bool(set(tokens(n)) & {*tokens(goal.name), *tokens(goal.key_property)} - {"no", "id", "number", "code", "name"})
+                hits = [k for k in keys if tid in named.get(k, ()) and (alike or _telling(k))]
+                if len(hits) >= 2 and len(hits) >= ENOUGH * len(keys):
+                    found.append({"source_type_id": t.id, "source": t.name, "property": n, "target_type_id": tid, "target": goal.name,
+                                  "key": goal.key_property, "found": len(hits), "looked_at": len(keys), "examples": [keys[k] for k in sorted(hits)[:3]]})
+    # Two keys that are the same number are found from both sides. The link goes from the one of which more is there.
+    both = {(f["source_type_id"], f["property"], f["target_type_id"], f["key"]): f for f in found}
+    out = []
+    for f in found:
+        back = both.get((f["target_type_id"], f["key"], f["source_type_id"], f["property"]))
+        mine, other = (f["found"] / f["looked_at"], f["source"]), (back["found"] / back["looked_at"], back["source"]) if back else (-1.0, "")
+        if (f["target_type_id"], f["source_type_id"], f["key"]) in have and types[f["source_type_id"]].key_property == f["property"] or mine < other:
+            continue
+        out.append(f)
+    out.sort(key=lambda f: (-f["found"] / f["looked_at"], -f["found"], f["source"], f["property"], f["target"]))
+    taken = {(x.source_type_id, x.target_type_id, x.name.casefold()) for x in there}
+    for f in out[:SHOWN]:
+        name = f"{f['source']} → {f['target']}"
+        if (f["source_type_id"], f["target_type_id"], name.casefold()) in taken:
+            name += f" by {f['property']}"
+        taken.add((f["source_type_id"], f["target_type_id"], name.casefold()))
+        f["name"] = name[:100]
+    return out[:SHOWN]

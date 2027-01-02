@@ -397,7 +397,7 @@ CLEARED = {
     *(("GET", _WS + p) for p in ("", "/members", "/labels/mine", "/work/mine", "/notices/email", "/overview", "/batches", "/files", "/files/{fid}", "/folders", "/jobs", "/events",
                                  "/events/stream", "/merges", "/graph", "/graph/neighbors/{oid}", "/graph/path",
                                  "/graph/stats", "/actions", "/ontology", "/functions",
-                                 "/ontology/interfaces/suggestion", "/ontology/types/{tid}/usage", "/ontology/links/{lid}/over")),
+                                 "/ontology/interfaces/suggestion", "/ontology/types/{tid}/usage", "/ontology/links/suggestions", "/ontology/links/{lid}/over")),
     *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/work/choose", "/batches", "/uploads", "/folders/files", "/folders/dashboards", "/folders/types", "/folders/measures", "/folders/actions", "/files/{fid}/finalize", "/files/{fid}/cancel",
                                   "/files/{fid}/retry", "/files/{fid}/reprocess", "/links", "/links/{lid}/remove", "/objects/{oid}/delete", "/objects/{oid}/merge",
                                   "/merges/{mid}/undo", "/notices/read", "/domain-packs/{pack}/import")),
