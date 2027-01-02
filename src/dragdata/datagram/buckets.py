@@ -81,6 +81,23 @@ def _moment(text: str) -> datetime:
         raise S.SourceError("The store did not say when its files were changed") from exc
 
 
+def fits(pieces: list[str], name: str) -> bool:
+    """Whether the name is made of the pieces in this order, with anything between two. Piece by piece from the left: the time stays short
+    however many there are, which a regular expression does not promise."""
+    first, *middle = pieces
+    if not middle:
+        return name == first
+    last, n = middle.pop(), len(first)
+    if not name.startswith(first):
+        return False
+    for piece in middle:
+        found = name.find(piece, n)
+        if found < 0:
+            return False
+        n = found + len(piece)
+    return len(name) - len(last) >= n and name.endswith(last)
+
+
 class _Store:
     """One pull, which has the time of one."""
 
@@ -101,7 +118,7 @@ class _Store:
 
     def fitting(self) -> list[str]:
         """The files that fit, the one that was changed last at the end. Of two from the same moment, the later name comes later."""
-        fits = re.compile("[^/]*".join(map(re.escape, self.c.path.split("*"))))
+        parts = [part.split("*") for part in self.c.path.split("/")]
         query = {"list-type": "2", "prefix": self.c.path.split("*")[0]}
         out: list[tuple[datetime, str]] = []
         for _ in range(MAX_LISTS):
@@ -114,7 +131,7 @@ class _Store:
                 raise S.SourceError("The store did not answer with a list of files. Check the address")
             for e in found.iter(f"{space}Contents"):
                 key = e.findtext(f"{space}Key") or ""
-                if fits.fullmatch(key):
+                if key.count("/") == len(parts) - 1 and all(map(fits, parts, key.split("/"))):
                     out.append((_moment(e.findtext(f"{space}LastModified") or ""), key))
             token = found.findtext(f"{space}NextContinuationToken") or ""
             if found.findtext(f"{space}IsTruncated") != "true" or not token:
@@ -170,7 +187,7 @@ def read(c: S.Bucket, secret: str, settings: Settings, opener: S.Opener | None =
     return _together(c, settings, ((key, one(key, packed), ext) for key, (ext, packed) in zip(keys, kinds))), "json"
 
 
-def _together(c: S.Bucket, settings: Settings, files: Iterable[tuple[str, bytes, str]]) -> bytes:
+def _together(c: S.Bucket | S.Folder, settings: Settings, files: Iterable[tuple[str, bytes, str]]) -> bytes:
     """The rows of all files, those of the oldest first. A row with the same key as an earlier one takes its place.
 
     They are written as JSON: in a CSV file a row without a key could be taken for the totals of those above it, and a file whose

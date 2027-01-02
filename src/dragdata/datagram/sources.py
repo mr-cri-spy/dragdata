@@ -12,7 +12,8 @@
 * **Or the newest file of a bucket is read**, where another system leaves one every night: see ``buckets``.
 * **Or a web API is asked for its rows**, page by page: see ``web_pages``.
 * **Or Tally is asked**, when it is open on the same computer: see ``tally``.
-* **Public internet only**, except for Tally, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
+* **Or a folder of this computer is read**, the one that was chosen at the computer itself: see ``drop_folder``.
+* **Public internet only**, except for these two, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
   every redirect. Passwords and tokens are stored encrypted and never returned.
 """
 from __future__ import annotations
@@ -59,10 +60,11 @@ if TYPE_CHECKING:
     from .combine import Made, Tables
 
 log = logging.getLogger("datagram.sources")
-ARRIVAL = "arrival"  # soon after rows were sent
+ARRIVAL = "arrival"  # soon after rows were sent, or a file came
 EVERY = {"hour": timedelta(hours=1), "day": timedelta(days=1), "week": timedelta(days=7)}
 LEASE = timedelta(minutes=10)
 SOON = timedelta(seconds=10)
+A_WHILE = timedelta(minutes=5)
 MAX_SECONDS = 180  # for one pull, whatever the other side does
 MAX_CELL = 20_000
 MAX_PER_WORKSPACE = 20
@@ -75,6 +77,10 @@ _TYPES = {"text/csv": "csv", "application/json": "json",
 
 class SourceError(ValueError):
     pass
+
+
+class NotNow(SourceError):
+    """It will pass by itself, so it is tried again before the next pull is due."""
 
 
 class _Config(BaseModel):
@@ -179,6 +185,27 @@ class Bucket(_Config):
         return self
 
 
+class Folder(_Config):
+    """Files in the one folder that was chosen at the computer itself (drop_folder.py). Without a path, only to see what is there."""
+    kind: Literal["folder"]
+    path: str = Field(default="", max_length=500, pattern=r"^[^\x00-\x1f]*$")
+    every_file: bool = False
+    key: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(default_factory=list, max_length=3)
+    _file: str = PrivateAttr(default="")
+    _files: int = PrivateAttr(default=1)
+
+    @model_validator(mode="after")
+    def _within(self) -> Folder:
+        self.path = self.path.strip().replace("\\", "/")
+        if self.path and (":" in self.path or any(p in ("", ".", "..") for p in self.path.split("/"))):
+            raise ValueError("Say the file as it is called inside the folder, such as orders-*.csv or exports/orders-*.csv")
+        if self.every_file and "*" not in self.path:
+            raise ValueError("To read every file, put a * where their names differ")
+        if self.key and not self.every_file:
+            raise ValueError("Columns that tell rows apart are only needed when every file is read")
+        return self
+
+
 class Tally(_Config):
     """TallyPrime on this same computer, so there is no host to say. Which day is the first stays the same, so that rows do not fall out."""
     kind: Literal["tally"]
@@ -207,8 +234,8 @@ class Pushed(_Config):
 
 
 Database = Postgres | MySQL
-Config = Annotated[Postgres | MySQL | WebFile | WebApi | Bucket | Tally, Field(discriminator="kind")]
-Outside = Postgres | MySQL | WebFile | WebApi | Bucket | Tally | Pushed
+Config = Annotated[Postgres | MySQL | WebFile | WebApi | Bucket | Folder | Tally, Field(discriminator="kind")]
+Outside = Postgres | MySQL | WebFile | WebApi | Bucket | Folder | Tally | Pushed
 
 
 def csv_link(url: str) -> str:
@@ -224,7 +251,7 @@ def csv_link(url: str) -> str:
 def host_of(c: Outside) -> str:
     if isinstance(c, Pushed):
         return ""
-    if isinstance(c, Tally):
+    if isinstance(c, Tally | Folder):
         return "localhost"
     return c.host if isinstance(c, Database) else urllib.parse.urlsplit(c.url).hostname or ""
 
@@ -479,6 +506,9 @@ def read(c: Outside, secret: str, settings: Settings) -> tuple[bytes, str]:
     if isinstance(c, Tally):
         from . import tally  # it builds on this module
         return tally.read(c, settings)
+    if isinstance(c, Folder):
+        from . import drop_folder  # it builds on this module
+        return drop_folder.read(c, settings)
     if isinstance(c, Pushed):
         return as_csv(*c.table), "csv"
     names, rows = read_database(c, secret, settings.max_rows_per_file, settings.max_file_bytes)
@@ -499,10 +529,13 @@ def look(c: Outside, secret: str, settings: Settings) -> dict:
     if isinstance(c, Tally):
         from . import tally  # it builds on this module
         return tally.look(c, settings)
+    if isinstance(c, Folder) and not c.path:
+        from . import drop_folder  # it builds on this module
+        return {"names": drop_folder.names(settings)}
     body, fmt = read(c, secret, settings)
     t = _table(body, fmt, settings)
     seen = {"columns": t.columns, "rows": [[cell(r.get(n)) for n in t.columns] for r in t.rows[:5]]}
-    return seen | {"file": c._file, "files": c._files} if isinstance(c, Bucket) else seen
+    return seen | {"file": c._file, "files": c._files} if isinstance(c, Bucket | Folder) else seen
 
 
 def cell(value: object) -> str:
@@ -528,7 +561,8 @@ def _table(body: bytes, fmt: str, settings: Settings, pages: bool = False, whole
 def _load(row, settings: Settings) -> tuple[Outside, str]:
     from .assistant import _fernet
     c = row["config"]
-    config: Outside = {"postgres": Postgres, "mysql": MySQL, "push": Pushed, "api": WebApi, "bucket": Bucket, "tally": Tally}.get(c["kind"], WebFile).model_validate(c)
+    config: Outside = {"postgres": Postgres, "mysql": MySQL, "push": Pushed, "api": WebApi, "bucket": Bucket,
+                       "folder": Folder, "tally": Tally}.get(c["kind"], WebFile).model_validate(c)
     try:
         return config, _fernet(settings).decrypt(row["ciphertext"].encode()).decode()
     except InvalidToken as exc:
@@ -548,6 +582,12 @@ def create(conn: Connection, settings: Settings | None, ws: str, name: str, conf
             raise SourceError(tally.OFF)
         if not config.company:
             raise SourceError("Choose a company")
+    if isinstance(config, Folder):
+        from . import drop_folder  # it builds on this module
+        if settings is None or not settings.folder:
+            raise SourceError(drop_folder.OFF)
+        if not config.path:
+            raise SourceError("Say which file of the folder")
     names = list(conn.execute(sa.select(s.c.name).where(s.c.workspace_id == ws)).scalars())
     if len(names) >= MAX_PER_WORKSPACE:
         raise SourceError(f"A workspace can have at most {MAX_PER_WORKSPACE} sources")
@@ -618,6 +658,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
     out: dict = {"status": "failed", "message": "", "rows": None, "columns": [], "file_id": None}
     key = None
     job = ""
+    passes = False
     feed: F.Feed | None = None
     records: list[dict] = []
     try:
@@ -627,12 +668,13 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
             got = X.obtain(engine, settings, row, X.Tables.model_validate(row["config"]))
         else:
             config, secret = _load(row, settings)
-            if isinstance(config, Pushed):
+            if isinstance(config, Pushed | Folder):  # what has come would be forgotten, if this were a failure
                 with engine.connect() as conn:
                     in_use(conn, row, f"{row['name']}.csv", wait=True)
-                    I.fill(conn, row["id"], config)
+                    if isinstance(config, Pushed):
+                        I.fill(conn, row["id"], config)
             got = R.obtain(engine, store, settings, row, config, secret, reader or read)
-            if isinstance(config, Bucket) and config._file:
+            if isinstance(config, Bucket | Folder) and config._file:
                 got.message = ". ".join(filter(None, [f"Read {config._file}" if config._files == 1 else f"Read {config._files:,} files, the newest is {config._file}", got.message]))
             if isinstance(config, Tally) and config._left:
                 got.message = ". ".join(filter(None, [f"{config._left:,} {'voucher' if config._left == 1 else 'vouchers'} without a readable number or amount left out", got.message]))
@@ -683,8 +725,9 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                     did += f". Left out: {F.reasons(skipped)}"
                 out["message"] = f"{message}. {did}" if message else did
     except X.NotYet:  # a table it reads, or its own last result, is still being loaded
+        _let_go(store, key, row["id"])
         with engine.begin() as conn:
-            again = I.not_yet(conn, row["id"], T.now()) if row["every"] == ARRIVAL else T.now() + SOON
+            again = I.not_yet(conn, row["id"], T.now()) if row["every"] == ARRIVAL and row["config"]["kind"] == "push" else T.now() + SOON
             conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(next_run_at=again))
             if row["accept_changes"]:  # the owner's yes was not used, also if a change asked for another run meanwhile
                 conn.execute(s.update().where(s.c.id == row["id"]).values(accept_changes=True))
@@ -693,24 +736,21 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
         out |= {"status": "unchanged", "message": "The steps were changed while this pull ran, so it was not loaded"}
     except (SourceError, WebhookError, F.FeedError, R.CleaningError) as exc:
         out["message"] = str(exc)
+        passes = isinstance(exc, NotNow)
     except Exception as exc:
         log.exception("pull %s failed", row["id"])
         out["message"] = f"Something went wrong ({type(exc).__name__})"
         if out["status"] in ("loaded", "unchanged"):  # the file itself is safe
             out["message"] = f"CashFlow could not be updated ({type(exc).__name__}). The next pull tries again"
-    if key:
-        try:
-            store.delete(key)
-        except Exception:
-            log.warning("could not remove the unused file of pull %s", row["id"])
+    _let_go(store, key, row["id"])
     failures = row["failures"] + 1 if out["status"] == "failed" else 0
-    if row["config"]["kind"] == "tally":  # it is closed on many evenings, and that is no reason to give up
+    if row["config"]["kind"] in ("tally", "folder"):  # closed on many evenings, or on a disk that is not plugged in: no reason to give up
         failures = min(failures, STOP_AFTER_FAILURES - 1)
     every = row["every"] if failures < STOP_AFTER_FAILURES else None
     with engine.begin() as conn:
         # Unless someone asked for another pull or changed the schedule meanwhile.
         conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(
-            next_run_at=_next(every, now)))
+            next_run_at=T.now() + A_WHILE if passes else _next(every, now)))
         if conn.execute(s.update().where(s.c.id == row["id"]).values(
                 failures=failures, every=every if failures else s.c.every)).rowcount:
             if out["file_id"]:  # the load can have given it the id of the version before. Written, so that one of the two waits
@@ -741,6 +781,15 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
     if out["status"] == "failed":
         log.warning("pull %s failed: %s", row["id"], out["message"])
     return row["id"]
+
+
+def _let_go(store: ObjectStore, key: str | None, source_id: str) -> None:
+    """Removes the file that a pull wrote and did not use."""
+    if key:
+        try:
+            store.delete(key)
+        except Exception:
+            log.warning("could not remove the unused file of pull %s", source_id)
 
 
 def _like_the_last(engine: Engine, store: ObjectStore, settings: Settings, src, body: bytes) -> bytes:
@@ -779,7 +828,7 @@ def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fm
     from .combine import keep, same_as_before
     f, ws = T.files, src["workspace_id"]
     digest = hashlib.sha256(body).hexdigest()
-    before = in_use(conn, src, name)
+    before = in_use(conn, src, name, wait=src["config"]["kind"] in ("tables", "push", "folder"))  # another worker may have been quicker
     if before and before.sha256 == digest and (made is None or same_as_before(conn, before.id, made)):
         if made:  # the same rows, perhaps made from newer records
             keep(conn, ws, src["id"], before.id, made)

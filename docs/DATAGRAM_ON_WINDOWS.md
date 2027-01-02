@@ -28,6 +28,17 @@ Leave the window open while you use DataGram, and close it to stop. To go on ano
 If TallyPrime runs on the same computer, DataGram can read its sales, orders, receipts and ledgers every hour or day, without an export:
 see [Tally on the same computer](DATAGRAM_SOURCES.md#tally-on-the-same-computer). Not yet tried with a real TallyPrime.
 
+## Load files from a folder
+
+DataGram makes a folder `DataGram files` in your own folder, such as `C:\Users\asha\DataGram files`, and shows where when it starts. A CSV or Excel
+file that you or another program leaves there can be [loaded by itself](DATAGRAM_SOURCES.md#files-in-a-folder-of-the-computer) within some seconds. If your other program always writes to the same place, use that:
+
+```bat
+DataGram.exe folder D:\Exports
+```
+
+Then close DataGram and start it again. Choose a folder with only such files in it, not a whole disk.
+
 ## Where the data is
 
 In `%LOCALAPPDATA%\DataGram` of the person who is signed in to Windows: the database, the files and the keys. Another ordinary account

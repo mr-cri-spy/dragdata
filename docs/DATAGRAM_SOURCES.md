@@ -12,6 +12,7 @@ Integrations, "Scheduled pulls". It uses no paid service.
 | A web API | The rows that another system answers with as JSON, [page by page](#rows-from-a-web-api) |
 | Google Sheet | One tab, through its share link. The sheet must be open to anyone with the link |
 | Tally | Sales, orders, receipts or ledgers of a company that is [open in TallyPrime](#tally-on-the-same-computer), on the same computer only |
+| A folder | Files that a program or a person leaves in [one folder of the computer](#files-in-a-folder-of-the-computer) that DataGram runs on |
 | Another system | The rows that it [sends itself](#rows-that-another-system-sends), loaded within seconds or a minute |
 
 ## How a pull works
@@ -123,6 +124,36 @@ runs Tally too. A DataGram on a server refuses it, and so does one in Docker, wh
 
 It follows what Tally's makers document and was tried with a stand-in that answers in those shapes, **not yet with a real TallyPrime**.
 Compare the first pull with Tally's own sales register before you rely on it.
+
+## Files in a folder of the computer
+
+Nearly every accounting, billing or stock program can write its data to a CSV or Excel file. With the [program for
+Windows](DATAGRAM_ON_WINDOWS.md), put such a file in the folder `DataGram files` in your own folder, such as
+`C:\Users\asha\DataGram files`, or [choose the folder](DATAGRAM_ON_WINDOWS.md#load-files-from-a-folder) that the other program writes to.
+
+1. Under "Scheduled pulls", add a source and choose *Files in a folder on this computer*. It lists the files that are there.
+2. Choose one. If the next file will have another date or number in its name, take the name that is offered, such as `orders-*.csv`.
+3. Say whether the newest file holds all rows, or each file only some. Then check, name the rows and save.
+
+**Soon after a file comes** is the schedule at first: DataGram looks at the folder every few seconds, and loads a file once it has stayed
+the same from one look to the next. Every hour, day or week works too.
+
+- **The folder is chosen at the computer, not in the browser.** Whoever signs in can name only files inside it, and a link that leads out of it
+  is not followed. Every owner of every workspace on that DataGram can read the whole folder, so keep only files in it that they may see.
+- **It only reads.** Nothing in the folder is changed, moved or deleted.
+- `*` stands for a part of one name, never for a folder. Capital letters make no difference. Hidden files, and those that Excel makes
+  beside an open one, are passed over. CSV, JSON, Excel and Parquet files are read, also packed as `.gz`.
+- A file that changes from one second to the next is still being written, and is tried again after 5 minutes. A program that stops for longer
+  in the middle cannot be told from one that is done. Let it write under a name that begins with a dot, such as `.orders.csv`, and rename the
+  file at the end.
+- A folder that is not there, such as on a disk that is not plugged in, fails the
+  pull and the earlier data stays. This source does not stop after 5 failures.
+- An older copy that is put back under the name of the newest file is loaded. If the newest file is taken away, that alone loads nothing. A later pull, also the one when DataGram starts again, then reads the newest that
+  is left. So leave the newest one there. When every file is read, the rows of a file that is taken away go too.
+- At most 400 files are read together, and the [limits of one pull](#limits) hold for all of them.
+
+On another computer or a server, set `DATAGRAM_FOLDER` to the folder. Do not set it where workspaces belong to different companies. Without it, this
+source is not offered.
 
 ## Rows that another system sends
 
