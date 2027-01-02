@@ -77,6 +77,36 @@ def leave_out_totals(table: Table) -> Table:
     return table
 
 
+_CLOSING = re.compile(r"closing\s+balance\s*:?", re.I)
+
+
+def leave_out_footer(table: Table) -> Table:
+    """Take out what stands below a list that starts every row with a date, such as a statement of a bank: a remark alone on its line
+    with all that follows it, and the closing balance, which is no entry. The table's notes say so."""
+    first = table.columns[0]
+    dated = [i for i, r in enumerate(table.rows) if not is_null(r.get(first)) and parse_date(r[first])]
+    if len(table.columns) < 4 or not dated or 2 * len(dated) < dated[-1] + 1:
+        return table
+    kept = dated[-1] + 1
+    below: list[int] = []
+    for i in range(kept, len(table.rows)):
+        filled = [str(v).strip() for v in table.rows[i].values() if not is_null(v)]
+        if len(filled) == 1 and not is_null(table.rows[i].get(first)) and read_number(filled[0]) is None:
+            table.notes.append(f"{len(table.rows) - i} line(s) below the list were left out, from \"{filled[0][:60]}\" on")
+            break
+        if filled and _CLOSING.fullmatch(filled[0]) and is_null(table.rows[i].get(first)):
+            table.notes.append("The line with the closing balance was left out, because it is no entry")
+            continue
+        below.append(i)
+    keep = [*range(kept), *below]
+    table.rows, table.locations = [table.rows[i] for i in keep], [table.locations[i] for i in keep]
+    return table
+
+
+def _finished(table: Table) -> Table:
+    return leave_out_totals(leave_out_footer(table))
+
+
 def decode_text(data: bytes) -> tuple[str, str]:
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return data.decode("utf-16"), "utf-16"
@@ -120,17 +150,18 @@ def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
     for i, row in enumerate(reader):
         if i > max_rows + 1:
             raise ExtractionError("RESOURCE_LIMIT", f"More than {max_rows} rows")
-        if any(c.strip() for c in row):
+        if any(c.strip() for c in row) and not _is_line(row):
             numbered.append((start, row))
         start = reader.line_num + 1
     if not numbered:
         raise ExtractionError("EMPTY_FILE", "No rows found")
     h = _below_title([r for _, r in numbered], 0)
-    header = unique_headers(numbered[h][1])
+    names, values, notes = _heading([r for _, r in numbered], h)
+    header = unique_headers(names)
     out = Extraction(metadata={"encoding": encoding, "delimiter": delimiter})
     rows, locs = [], []
     ragged = 0
-    for line_no, raw in numbered[h + 1:]:
+    for line_no, raw in numbered[values:]:
         if len(raw) != len(header):
             ragged += 1
         if len(raw) > len(header):
@@ -149,8 +180,7 @@ def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
         out.warnings.append(f"{ragged} row(s) had a different number of fields than the header")
     columns = header + (["_overflow"] if any("_overflow" in r for r in rows) else [])
     name = filename.rsplit(".", 1)[0]
-    notes = [f"{h} line(s) above the header were treated as titles"] if h else []
-    out.tables.append(leave_out_totals(Table(name=name, part="", columns=columns, rows=rows, locations=locs, notes=notes)))
+    out.tables.append(_finished(Table(name=name, part="", columns=columns, rows=rows, locations=locs, notes=notes)))
     return out
 
 
@@ -162,8 +192,67 @@ def _names(row) -> bool:
         c in years or (isinstance(c, str) and parse_number(c) is None and not parse_date(c)) for c in cells)
 
 
+_LINE = re.compile(r"[*=_.-]{3,}")
+
+
+def _is_line(row) -> bool:
+    """Whether a row only draws a line, as some statements do around their column names."""
+    cells = [str(c).strip() for c in row if c is not None and str(c).strip()]
+    return bool(cells) and all(_LINE.fullmatch(c) for c in cells)
+
+
+def _under_labels(rows: list, start: int) -> int:
+    """The row with the column names below an address and lines such as "Account No :, 1234", however few rows the list has.
+    Otherwise ``start``."""
+    for n, row in enumerate(rows[start:start + 40], start):
+        filled = [c for c in row if c is not None and str(c).strip()]
+        if len(filled) < 4:
+            continue
+        above = [[str(c).strip() for c in r if c is not None and str(c).strip()] for r in rows[start:n]]
+        pairs = [r for r in above if len(r) > 1]
+        labels = [r for r in pairs if r[0].endswith((":", ":-")) or r[1].startswith(":")]
+        fits = n + 1 < len(rows) and _names(row) and not _names(rows[n + 1]) and sum(c is not None and bool(str(c).strip()) for c in rows[n + 1]) >= 3
+        return n if fits and (2 * len(labels) >= len(pairs) if pairs else n - start <= 15) else start
+    return start
+
+
+def _two_lines(top, below, values) -> list | None:
+    """The column names of a heading in two lines, such as Opening and Closing, each over Qty and Value. None if it is no such heading."""
+    def words(row) -> list[str]:
+        return ["" if c is None else str(c).strip() for c in row]
+
+    a, b = words(top), words(below)
+    a, b = [x + [""] * (max(len(a), len(b)) - len(x)) for x in (a, b)]
+    if sum(map(bool, a)) < 2 or not _names(top) or not _names(below) or _names(values):
+        return None
+    group, out, groups = "", [], 0
+    for over, under in zip(a, b):
+        if over:
+            group = over if under and under != over else ""  # with nothing below, it is the name of one column
+        elif under and group:
+            groups += 1
+        out.append(f"{group} {under}" if group and under else under or over)
+    names = [n for n in b if n]
+    # Otherwise the upper line can be a title, such as "Period, Jan 2026".
+    return out if groups and (len(set(names)) < len(names) or any(x and not y for x, y in zip(a, b))) else None
+
+
+def _heading(rows: list, h: int) -> tuple[list, int, list[str]]:
+    """The column names if row ``h`` holds them or a part of them, where the values start, and what to tell about it."""
+    for top in (h - 1, h):
+        if top >= 0 and top + 2 < len(rows) and (names := _two_lines(rows[top], rows[top + 1], rows[top + 2])):
+            return names, top + 2, [*([f"{top} line(s) above the header were treated as titles"] if top else []),
+                                    "The column names were put together from two lines"]
+    return list(rows[h]), h + 1, [f"{h} line(s) above the header were treated as titles"] if h else []
+
+
 def _below_title(rows: list, start: int) -> int:
     """The row with the column names, if ``start`` is only a title. A title such as "Period, Jan 2026" ends early."""
+    found = _by_width(rows, start)
+    return found if found != start else _under_labels(rows, start)
+
+
+def _by_width(rows: list, start: int) -> int:
     ends = [max((i for i, c in enumerate(row, start=1) if c is not None and str(c).strip()), default=0) for row in rows[:50]]
     usual = Counter(ends).most_common(1)[0][0]
     if ends[start] >= usual:
@@ -190,7 +279,7 @@ def _header_index(rows: list[tuple]) -> int:
             return _below_title(rows, i)
     for i, row in enumerate(rows[:15]):
         if any(c is not None and str(c).strip() != "" for c in row):
-            return i
+            return _under_labels(rows, i)
     return 0
 
 
@@ -232,18 +321,16 @@ def extract_xlsx(data: bytes, filename: str, max_rows: int) -> Extraction:
         for excel_row, row in enumerate(ws.iter_rows(values_only=True), start=1):
             if excel_row > max_rows + 20:
                 raise ExtractionError("RESOURCE_LIMIT", f"Sheet {ws.title!r} has more than {max_rows} rows")
-            if any(c is not None and str(c).strip() != "" for c in row):
+            if any(c is not None and str(c).strip() != "" for c in row) and not _is_line(row):
                 numbered.append((excel_row, tuple(spread.get((excel_row, i), c) for i, c in enumerate(row)) if spread else row))
         if not numbered:
             continue
         h = _header_index([r for _, r in numbered])
-        header = unique_headers(list(numbered[h][1]))
+        names, values, notes = _heading([r for _, r in numbered], h)
+        header = unique_headers(names)
         table_rows = [{header[i]: _cell(r[i]) if i < len(r) else None for i in range(len(header))}
-                      for _, r in numbered[h + 1:]]
-        locs = [{"sheet": ws.title, "row": n} for n, _ in numbered[h + 1:]]
-        notes = []
-        if h:
-            notes.append(f"{h} line(s) above the header were treated as titles")
+                      for _, r in numbered[values:]]
+        locs = [{"sheet": ws.title, "row": n} for n, _ in numbered[values:]]
         if formulas:
             notes.append(f"{formulas} formula cell(s): cached values used, formulas not executed")
         if empty:
@@ -251,7 +338,7 @@ def extract_xlsx(data: bytes, filename: str, max_rows: int) -> Extraction:
                          "LibreOffice, save it, and load it again")
         if merged:
             notes.append(f"{merged} merged range(s): words stand for every row of the range, numbers only for its first")
-        out.tables.append(leave_out_totals(Table(
+        out.tables.append(_finished(Table(
             name=f"{stem} / {ws.title}" if len(values_wb.worksheets) > 1 else stem, part=ws.title, columns=header,
             rows=table_rows, locations=locs, notes=notes)))
     if not out.tables:
@@ -286,16 +373,17 @@ def extract_xls(data: bytes, filename: str, max_rows: int) -> Extraction:
                 else:
                     vals.append(cell.value)
             rows.append((r + 1, tuple(vals)))
-        rows = [(n, r) for n, r in rows if any(c is not None and str(c).strip() != "" for c in r)]
+        rows = [(n, r) for n, r in rows if any(c is not None and str(c).strip() != "" for c in r) and not _is_line(r)]
         if not rows:
             continue
         h = _header_index([r for _, r in rows])
-        header = unique_headers(list(rows[h][1]))
-        table_rows = [{header[i]: r[i] if i < len(r) else None for i in range(len(header))} for _, r in rows[h + 1:]]
-        locs = [{"sheet": sheet.name, "row": n} for n, _ in rows[h + 1:]]
-        out.tables.append(leave_out_totals(Table(
+        names, values, notes = _heading([r for _, r in rows], h)
+        header = unique_headers(names)
+        table_rows = [{header[i]: r[i] if i < len(r) else None for i in range(len(header))} for _, r in rows[values:]]
+        locs = [{"sheet": sheet.name, "row": n} for n, _ in rows[values:]]
+        out.tables.append(_finished(Table(
             name=f"{stem} / {sheet.name}" if book.nsheets > 1 else stem, part=sheet.name, columns=header,
-            rows=table_rows, locations=locs)))
+            rows=table_rows, locations=locs, notes=notes)))
     if not out.tables:
         raise ExtractionError("EMPTY_FILE", "The workbook has no data")
     return out

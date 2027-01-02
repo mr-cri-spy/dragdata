@@ -111,7 +111,7 @@ export function PropertyForm({ type, property, onClose, onSaved }: { type: Objec
     <Modal title={property ? property.name : `New property of ${type.name}`} onClose={onClose} footer={<>
       {deletable && <button className="btn" style={{ marginRight: "auto" }} disabled={busy} onClick={() => run(() => del(`${at}/${name}`), `${name} deleted`).then((r) => { if (r) onSaved(); })}><Trash2 size={13} /> Delete</button>}
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || !NAME.test(name) || !!lacking} onClick={() => run(() => put(at, { name, type: f.type, description: f.description }), property ? "Property saved" : `${name} added`).then((r) => { if (r) onSaved(); })}>{property ? "Save" : "Add"}</button>
+      <button className="btn primary" disabled={busy || !property && !NAME.test(name) || !!lacking} onClick={() => run(() => put(at, { name, type: f.type, description: f.description }), property ? "Property saved" : `${name} added`).then((r) => { if (r) onSaved(); })}>{property ? "Save" : "Add"}</button>
     </>}>
       {!property && <Field label="Name"><input className="input" maxLength={80} placeholder="Warranty until" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>}
       {!property && f.name && name !== f.name && <p className="xs muted">It will be called {name || "…"}</p>}

@@ -16,6 +16,8 @@ No step uses an LLM, so the same input always gives the same proposal.
 """
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from .profiling import id_concept, is_id_like, norm_name, normalize_key, pascal, singular, table_concept, tokens
@@ -58,6 +60,10 @@ class TablePlan:
 
 
 def property_name(column: str) -> str:
+    """In words of Latin letters, or as it is written if it has none, as in Hindi. A unit in brackets, such as (Rs), is no name."""
+    own = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", column)
+    if not re.search(r"[A-Za-z]", own) and any(unicodedata.category(ch)[0] == "L" for ch in own):
+        return "_".join("".join(ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in unicodedata.normalize("NFC", own)).split())
     toks = tokens(column)
     if not toks:
         return norm_name(column) or "value"
