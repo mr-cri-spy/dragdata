@@ -160,6 +160,11 @@ def _told_by(props: Iterable[dict], words: set[str]) -> list[str]:
     return [p["name"] for p in props if p.get("type") in M.DATED and set(_words(p["name"])) - {"on", "at", "date", "time", "day"} in [{w} for w in words]]
 
 
+def _flags(props: Iterable[dict]) -> dict[str, str]:
+    """The yes-or-no columns by what they are called."""
+    return {_plainly(p["name"]): p["name"] for p in props if p.get("type") == "boolean"}
+
+
 # --------------------------------------------------------------------------- what is asked
 def _month(text: str) -> int:
     return next(i for i, m in enumerate(_MONTHS, 1) if m.startswith(text[:3]))
@@ -433,8 +438,9 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
         due = next((p["name"] for p in props if p.get("type") in M.DATED and "due" in _names(p["name"])), None)
         # "Due in October" is about the day when it is due. "Pending in October" is about what was sold then.
         falls_due = due if "due" in a.words and (a.since or any(w in EVERY for w in a.words)) else None
-        settled = [] if owed else _told_by(props, DONE["paid"])
-        if a.owes and not owed and not falls_due and not settled or a.overdue and not due:
+        flag = None if owed else _flags(props).get("paid")
+        settled = [] if owed or flag else _told_by(props, DONE["paid"])
+        if a.owes and not (owed or falls_due or settled or flag) or a.overdue and not due:
             return None
         if owed:
             left_of = number if number in owed else owed[0]
@@ -445,8 +451,12 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
                 number = left_of  # the amount of what is overdue is what is left of it, but its GST is its GST
         if a.overdue:
             conditions.append({"property": due, "op": "lt", "days_from_today": -a.late})
-        if settled:
+        if flag:
+            conditions.append({"property": flag, "op": "eq", "value": False})
+        elif settled:
             conditions.append({"property": settled[0], "op": "is_empty"})
+            if len(settled) > 1:
+                r.either = " or ".join(map(_plainly, settled[:3]))
         elif not owed:
             notes.append("Those that are settled already are not left out")
         score += 4
@@ -607,22 +617,25 @@ def _named(conn: Connection, ws: str, r: _Read, question: str, view: View, until
     return replace(r, unread=[w for w in r.unread if set(tokens(w)) & set(left)], definition={**r.definition, "conditions": conditions})
 
 
-def _stated(r: _Read, view: View) -> _Read:
+def _stated(r: _Read, question: str, view: View) -> _Read:
     """Words that are left can say how a record stands: billable by a yes or no, and open or closed by whether a date is there."""
     if r.either or not r.unread:
         return r
     props = [p for p in r.about.properties if not r.about.hides(view, p["name"])]
-    flags = {_plainly(p["name"]): p["name"] for p in props if p.get("type") == "boolean"}
-    left, conditions = list(r.unread), list(r.definition["conditions"])
+    flags, left, conditions = _flags(props), list(r.unread), list(r.definition["conditions"])
     dated = any(c["op"] == "gte" and isinstance(c.get("value"), str) for c in conditions)
     for w in r.unread:
-        if w in left and (prop := flags.get(w) or flags.get(w[2:] if w[:2] in ("in", "un") else "")):
-            no = "non" in left or w not in flags
-            conditions.append({"property": prop, "op": "eq", "value": not no})
-            left = [x for x in left if x not in (w, "non" if w in flags else w)]
-        elif found := _told_by(props, DONE.get(w) or NOT_YET.get(w) or set()):
-            if len(found) > 1 or dated and w in DONE:  # "closed in October" can be about the day when it was closed
-                return replace(r, unread=[], either=" or ".join([_plainly(x) for x in found[:3]] + (["another date"] if len(found) == 1 else [])))
+        found = _told_by(props, DONE.get(w) or NOT_YET.get(w) or set())
+        prop = flags.get(w) or flags.get(w[2:] if w[:2] in ("in", "un") else "")
+        if found and dated and w in DONE or len(found) > 1 and not prop:  # "closed in October" can be about the day when it was closed
+            return replace(r, unread=[], either=" or ".join([_plainly(x) for x in found[:3]] + (["another date"] if len(found) == 1 else [])))
+        if prop:
+            non = w in flags and bool(re.search(rf"\bnon[\s-]*{re.escape(w)}\b", question.casefold()))  # of this word and no other
+            conditions.append({"property": prop, "op": "eq", "value": w in flags and not non})
+            left = [x for x in left if x != w]
+            if non and "non" in left:
+                left.remove("non")
+        elif found:
             conditions.append({"property": found[0], "op": "is_set" if w in DONE else "is_empty"})
             left = [x for x in left if x != w]
     return replace(r, unread=left, definition={**r.definition, "conditions": conditions})
@@ -677,15 +690,19 @@ def _only(r: _Read) -> Iterator[str]:
 def _sorted(conn: Connection, ws: str, reads: list[_Read], question: str, view: View, until: float | None) -> list[_Read]:
     """The readings that fit best first, with the values that the question names."""
     best = sorted(reads, key=lambda r: (len(r.unread), -r.score))[:6]
-    return sorted((_stated(_named(conn, ws, r, question, view, until), view) if r.unread and not r.either else r for r in best), key=lambda r: (len(r.unread), -r.score))
+    return sorted((_stated(_named(conn, ws, r, question, view, until), question, view) if r.unread and not r.either else r for r in best), key=lambda r: (len(r.unread), -r.score))
 
 
 def _without(conn: Connection, ws: str, r: _Read, view: View) -> list[str]:
-    """How many records a condition on a linked record passes over because nothing is known of it: they may belong in the number."""
+    """How many records a condition on a linked record or a yes or no passes over because nothing is known of it: they may belong in the number."""
     out: list[str] = []
-    others = [c for c in r.definition["conditions"] if c["property"] not in r.over]
+
+    def unsure(c: dict) -> bool:
+        return c.get("property") in r.over or isinstance(c.get("value"), bool)
+
+    others = [c for c in r.definition["conditions"] if not unsure(c)]
     for c in r.definition["conditions"]:
-        if c["property"] in r.over:
+        if unsure(c):
             d = M.MeasureDefinition(kind="metric", name="without", title="Without", object_type_id=r.about.id, aggregate="count",
                                     conditions=[*others, {"property": c["property"], "op": "is_empty"}])  # type: ignore[list-item]
             if n := M.current(conn, ws, d, view)["value"]:
@@ -746,7 +763,7 @@ def _with_or_without(conn: Connection, ws: str, question: str, view: View, until
     if not lack and len(links) > 1:  # with any of them, which conditions that all have to hold cannot say
         return None
     r = _Read(t, 5, {"aggregate": "count", "conditions": []}, [w for w in words if _one(w) not in _names(about[0]["name"])])
-    r = _stated(_named(conn, ws, r, question, view, until), view) if r.unread else r
+    r = _stated(_named(conn, ws, r, question, view, until), question, view) if r.unread else r
     if r.either or r.unread:
         return None
     only = [*_only(r), f"{'no' if lack else 'at least one'} {other} record is linked"]
@@ -756,6 +773,7 @@ def _with_or_without(conn: Connection, ws: str, question: str, view: View, until
                             object_type_id=t.id, **r.definition)
     try:
         result = M.current(conn, ws, d, view, sample=50)
+        r.notes += _without(conn, ws, r, view)
     except ActionError:
         return None
     counts = bool(re.search(r"\b(?:how many|number of|count of)\b", question.casefold()))

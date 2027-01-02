@@ -144,7 +144,7 @@ def test_a_row_without_a_key_stays_the_same_object_however_its_column_is_read(w)
     assert slabs["object_count"] == 4
 
 
-@pytest.mark.parametrize("text, value", [("3 lakh", 300_000), ("1.5 Lakhs", 150_000), ("Rs. 2 crore", 20_000_000), ("2lac", 200_000), ("-1 lakh", -100_000),
+@pytest.mark.parametrize("text, value", [("3 lakh", 300_000), ("1.5 Lakhs", 150_000), ("Rs. 2 crore", 20_000_000), ("2lac", 200_000), ("$3 lakh", 300_000), ("USD 3 lakh", 300_000), ("Rs. 3lakh", 300_000), ("₹1,50 lakh", None), ("-1 lakh", -100_000),
                                          ("5 Cr", None), ("lakh", None), ("1 lakh 20", None), ("3 lakh people", None), ("(3) lakh", None)])
 def test_lakh_and_crore_in_words(text, value):
     assert parse_number(text) == value

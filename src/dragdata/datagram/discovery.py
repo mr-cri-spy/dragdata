@@ -257,7 +257,8 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         key = complete_unique[0]
         why = f"'{key}' is the first complete, unique identifier column"
     dated = date_columns(columns, profiles)
-    history = _history_key(id_cols, complete_unique, tconcept, existing_concepts, key, dated[0], rows) if dated and rows and not own_key and not happens else None
+    own_ids = [c for c in id_cols if not (happens and names_somebody(c))]  # an order has a history, but two leaves are not one of the employee
+    history = _history_key(own_ids, complete_unique, tconcept, existing_concepts, key, dated[0], rows) if dated and rows and not own_key else None
     if dated and history:
         key = history
         why = f"'{key}' repeats, once for each '{dated[0]}': the rows are the history of one object"

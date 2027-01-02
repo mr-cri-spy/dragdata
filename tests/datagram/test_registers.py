@@ -213,3 +213,14 @@ def test_payments_are_linked_to_their_customer_and_are_no_customers(dg, w):
     ("payments", ["customer_id", "amount"], ["C1", 5], "customer_id")])
 def test_what_still_identifies_a_row(name, columns, row, key):
     assert plan(name, columns, row, [str(row[0]) + "x", *row[1:]]).key_column == key
+
+
+def test_an_order_that_changes_keeps_its_history():
+    got = plan("orders", ["order_id", "customer_id", "status", "effective_from"],
+               ["O1", "C1", "open", "2026-01-01"], ["O1", "C1", "closed", "2026-02-01"], ["O2", "C2", "open", "2026-01-05"])
+    assert got.key_column == "order_id" and got.period == ("effective_from", None)
+
+
+def test_leave_is_no_history_of_a_person():
+    got = plan("leave", ["Emp Code", "Type", "From"], ["E1", "Sick", "2026-01-01"], ["E1", "Casual", "2026-02-01"], ["E2", "Sick", "2026-01-05"])
+    assert got.key_column is None

@@ -54,3 +54,34 @@ def test_a_hidden_date_or_flag_answers_nothing(w):
     for question in ("how many invoices are paid", "total of unpaid invoices", "total billable hours"):
         got = w.ask(question, viewer)
         assert "worked_out" not in got and "paid on" not in got["answer"] and "is yes" not in got["answer"]
+
+
+def asker(dg, *files):
+    ws = dg.workspace()
+    dg.upload(ws, [table(*f) for f in files])
+    return Asker(dg, ws)
+
+
+def test_a_yes_or_no_column_tells_what_is_unpaid(dg):
+    w = asker(dg, ("Invoices.csv", "Invoice No,Client,Amount,Paid", [("I/1", "Kora", 100, "Yes"), ("I/2", "Kora", 200, "No"), ("I/3", "Fern", 150, "No"), ("I/4", "Fern", 70, "")]))
+    for question, value in (("how many invoices are paid", 1), ("how many invoices are not paid", 2), ("total of unpaid invoices", 350)):
+        got = w.ask(question)
+        assert got["worked_out"]["value"] == value and "1 more invoice record(s) have no paid" in got["answer"], got["answer"]
+
+
+def test_two_dates_of_payment_are_asked_back(dg):
+    w = asker(dg, ("Invoices.csv", "Invoice No,Amount,Paid on,Paid date", [("I/1", 100, "2026-10-02", ""), ("I/2", 200, "2026-10-03", "2026-10-04")]))
+    for question in ("how many invoices are unpaid", "how many invoices are paid"):
+        assert "paid on or paid date" in w.ask(question)["answer"]
+
+
+def test_closed_in_a_month_is_asked_back_also_with_a_flag(dg):
+    w = asker(dg, ("Tickets.csv", "Ticket,Opened,Closed on,Closed", [(1, "2026-10-01", "2026-11-02", "Yes"), (2, "2026-10-03", "", "No")]))
+    assert "Say which one" in w.ask("how many tickets closed in October 2026")["answer"]
+    assert w.value("how many tickets are closed") == 1
+
+
+def test_non_belongs_to_the_word_after_it(dg):
+    w = asker(dg, ("Timesheet.csv", "Date,Employee,Hours,Billable,Taxable", [("2026-10-01", "Ravi", 6, "Yes", "No"), ("2026-10-02", "Ravi", 4, "No", "Yes"), ("2026-10-02", "Sana", 1, "Yes", "Yes")]))
+    assert [w.value(q) for q in ("total billable non-taxable hours", "total non-billable taxable hours", "total billable taxable hours")] == [6, 4, 1]
+    assert "worked_out" not in w.ask("total non Ravi billable hours")

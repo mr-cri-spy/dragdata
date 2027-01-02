@@ -63,6 +63,7 @@ def is_null(value) -> bool:
 
 # Not "Cr", which is a credit in most books.
 _BIG = {"lakh": 100_000, "lakhs": 100_000, "lac": 100_000, "lacs": 100_000, "crore": 10_000_000, "crores": 10_000_000}
+_IN_WORDS = re.compile(r"(?<=\d)\s*(" + "|".join(_BIG) + r")$", re.I)
 
 
 def parse_number(value) -> Decimal | None:
@@ -78,14 +79,11 @@ def parse_number(value) -> Decimal | None:
         return None
     text = value.strip()
     m = _NUM.match(text)
-    if not m and text[:1] in "0123456789.₹+-rRiI":
-        count, _, word = text.rpartition(" ")
-        if not count:  # 3lakh
-            count = text.rstrip("acehkloprsACEHKLOPRS")
-            word = text[len(count):]
-        if (big := _BIG.get(word.lower())) and (many := _NUM.match(count.strip())) and not (many["after"] or many["open"]):
+    if not m and text[-1:] in "hcesHCES" and (word := _IN_WORDS.search(text[-16:])):
+        count = text[:-len(word[0])]
+        if (many := _NUM.match(count)) and not (many["after"] or many["open"]):
             n = parse_number(count)
-            return None if n is None else n * big
+            return None if n is None else n * _BIG[word[1].lower()]
     if not m or bool(m["open"]) != bool(m["close"]):
         return None
     signs = [x for x in (m["sign"], m["sign2"], m["after"], m["open"]) if x]
