@@ -1,4 +1,4 @@
-# Search
+# Search and ask
 
 The search page, object lists, the graph's find box, the ask box and the `datagram_search` MCP tool
 all use one function, `datagram/search.py`.
@@ -54,3 +54,35 @@ Larger workspaces have not been measured.
 
 - It finds words, not meaning. "Vendor" does not find a supplier.
 - Suggestions cover titles only, and words of four letters or more.
+
+## Questions about numbers
+
+The ask box answers "who owes the most", "total sales by customer in October" or "bills overdue by more than 30 days"
+without a saved metric and without a model (`datagram/asked_numbers.py`). Agents get the same from `datagram_ask`.
+
+- The question is read word by word against the names of types, columns and files, the values in text columns, and a
+  short list of everyday words: customer, supplier, item, owe, paid, sold, bought.
+- **Every word must mean something, or there is no number.** "Total sales in Jupiter" is not answered with the total of
+  all sales. The answer names the word that was not understood.
+- If a question can mean two things, such as two amount columns or two customers called Asha, it asks which one.
+- The answer ends with how the question was read, for example "Gross total of sale records by particulars, where date
+  from 2026-10-01 to 2026-10-31". Check this line: another column may be the one you meant.
+- **Keep as a metric** saves it under a name of its own, so that dashboards can show it. Words such as "last month" are
+  saved as the days they meant when the question was asked.
+- It works totals, averages, counts, highest and lowest out, split by one column or by day, week, month, quarter or
+  year, for a period, a named value, or amounts above or below a number (also "1 lakh" and "2 crore").
+- **Values of linked records count too**: "total sales by the customer's city" or "sales in Pune", where the city is a column of
+  the customers and not of the sales. This is looked at only when the sales themselves do not explain a word, over one link, and
+  only if no sale is linked to two customers. Sales without a known city are a group of their own, and the answer says how many were passed
+  over. Such an answer cannot be kept as a metric with one click: give the type a
+  [formula over the link](DATAGRAM_METRICS_AND_RULES.md#split-by-a-value-of-a-linked-record) and split by that.
+- A saved metric whose title is in the question still answers first.
+- Columns and values that a reader may not see are not used and not named.
+
+What it does not do: "not", "without" and "and"; values more than one link away; past
+days ("as on 31 March" finds a saved metric only); other languages than English. "Overdue" cannot tell that a bill is
+settled unless a column holds what is still pending, and then the answer says so. "Owes" leaves out amounts of zero and below.
+
+With 50,000 sales on SQLite a total took 0.1 seconds, a total by customer 0.6, and a question with a name in it, which
+looks through the values of the text columns, up to 1.8. With the city or the name on 3,000 linked
+customers, it took 2 to 4.5 seconds.

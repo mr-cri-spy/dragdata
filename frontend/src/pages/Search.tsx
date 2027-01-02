@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { ListChecks, MessageSquareText, Search as SearchIcon } from "lucide-react";
-import { post, type EdgeView, type NodeView } from "../api";
+import { ListChecks, MessageSquareText, Plus, Search as SearchIcon } from "lucide-react";
+import { post, put, type EdgeView, type NodeView } from "../api";
 import { CheckedQuestions, KeepQuestion, type KeptList } from "../components/checked";
 import { PageHead } from "../components/Shell";
-import { Async, Badge, Empty, ErrorBox, SourceChip, TypeChip, useApi } from "../components/ui";
+import { Async, Badge, Empty, ErrorBox, SourceChip, TypeChip, useAction, useApi } from "../components/ui";
 import { num, show } from "../format";
 import { useSession } from "../state";
 
@@ -19,7 +19,9 @@ interface SearchData {
   documents: { id: string; file_id: string; object_id: string | null; location: unknown; text: string; filename: string }[];
   records: { id: string; dataset_id: string; dataset: string; row_number: number; object_id: string | null; data: Record<string, unknown> }[];
 }
-interface AskData { question: string; engine: string; nodes: NodeView[]; edges: EdgeView[]; answer: string; plan: string[]; sources: { object_id: string; filename: string; location: unknown }[]; ai_summary?: string; ai_error?: string; transmitted_to?: string }
+interface AskData { question: string; engine: string; nodes: NodeView[]; edges: EdgeView[]; answer: string; plan: string[]; sources: { object_id: string; filename: string; location: unknown }[]; ai_summary?: string; ai_error?: string; transmitted_to?: string; worked_out?: WorkedOut }
+/** A number that nobody saved a metric for. */
+interface WorkedOut { definition: { title: string }; split_by: string | null; can_keep: boolean; groups: { group: string | null; value: unknown; objects: number }[]; groups_hidden: number }
 
 const holds = (v: unknown, terms: string[]) => terms.some((t) => show(v).toLowerCase().includes(t));
 
@@ -42,6 +44,9 @@ function Ask({ ws }: { ws: string }) {
   const owner = w?.role === "owner";
   const kept = useApi<KeptList>(owner ? `/workspaces/${ws}/checked-questions` : null);
   const [keep, setKeep] = useState<"answer" | "empty" | null>(null);
+  const { run, busy: keeping } = useAction();
+  const canEdit = owner || w?.role === "editor";
+  const made = res?.worked_out;
   const ask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!question.trim()) return;
@@ -55,7 +60,7 @@ function Ask({ ws }: { ws: string }) {
       setBusy(false);
     }
   };
-  const examples = ["how many customers", "orders for Acme Corporation", "objects with conflicts", "payments over 1000"];
+  const examples = ["who owes the most", "total sales by customer", "how many invoices this month", "orders for Acme Corporation", "objects with conflicts"];
   return (<>
     <section className="panel" aria-label="Ask a question">
       <div className="panel-head">
@@ -85,7 +90,14 @@ function Ask({ ws }: { ws: string }) {
               {res.ai_error && <p className="small" style={{ color: "var(--warn)", marginTop: 6 }}>The external summary failed ({res.ai_error}); the answer above is deterministic.</p>}
               <div className="xs faint" style={{ marginTop: 6 }}>Engine: {res.engine}</div>
             </div>
-            {owner && <div><button className="btn sm" onClick={() => setKeep("answer")}><ListChecks size={13} /> Keep as a checked question</button></div>}
+            <div className="row wrap">
+              {canEdit && made?.can_keep && <button className="btn sm" disabled={keeping} onClick={() => run(async () => { const saved = await put(`/workspaces/${ws}/measures`, made.definition); setRes((r) => r?.worked_out === made ? { ...r, worked_out: { ...made, can_keep: false } } : r); return saved; }, "Kept as a metric")}><Plus size={13} /> Keep as a metric</button>}
+              {owner && <button className="btn sm" onClick={() => setKeep("answer")}><ListChecks size={13} /> Keep as a checked question</button>}
+            </div>
+            {made?.split_by && made.groups.length > 0 && <div className="table-wrap"><table className="data" aria-label="Worked out">
+              <thead><tr><th>{made.split_by}</th><th style={{ textAlign: "right" }}>Value</th><th style={{ textAlign: "right" }}>Records</th></tr></thead>
+              <tbody>{made.groups.map((g, i) => <tr key={i}><td>{g.group ?? "(without one)"}</td><td style={{ textAlign: "right" }}>{typeof g.value === "number" ? num(g.value) : show(g.value)}</td><td style={{ textAlign: "right" }}>{num(g.objects)}</td></tr>)}</tbody>
+            </table>{made.groups_hidden > 0 && <p className="xs muted">{num(made.groups_hidden)} more are not shown.</p>}</div>}
             {res.plan.length > 0 && (
               <div>
                 <div className="small muted" style={{ marginBottom: 4 }}>How it was answered</div>

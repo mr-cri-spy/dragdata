@@ -6,6 +6,7 @@ import sqlalchemy as sa
 
 from dragdata.datagram import db as T
 
+from .conftest import says
 from .test_actions import _mcp
 from .test_creating_actions import INVOICES, _all, _made
 from .test_creating_actions import w as _w
@@ -330,5 +331,5 @@ def test_an_editor_who_cannot_see_a_property_can_still_do_both(w):
     editor = w.member("e@example.com", "editor")
     w.call("PUT", f"ontology/types/{w.type_id}/visibility", {"property": "creditLimit", "visible_to": "owner"})
     link = next(x["id"] for x in w.obj("C1")["links"])
-    assert "5000" not in str(w.call("POST", f"links/{link}/remove", client=editor))
-    assert "5000" not in str(w.call("POST", f"objects/{w.ids['C1']}/delete", client=editor))
+    assert not says("5000", w.call("POST", f"links/{link}/remove", client=editor))
+    assert not says("5000", w.call("POST", f"objects/{w.ids['C1']}/delete", client=editor))

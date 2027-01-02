@@ -7,7 +7,7 @@ from dragdata.datagram import db as T
 from dragdata.datagram import labels as L
 from dragdata.datagram.visibility import CLEARED, FOR_OWNERS
 
-from .conftest import H
+from .conftest import H, says
 from .test_visibility import SECRET, Seeded, _leaks
 
 
@@ -144,7 +144,7 @@ def test_a_file_that_was_not_read_needs_the_label_from_an_owner_too(s):
 def test_what_is_worked_out_and_new_names_stay_closed(s):
     s.call("PUT", f"ontology/types/{s.type_id}/formulas", {"name": "twice", "formula": "creditLimit * 2"})
     s.label()
-    assert "96426" in str(s.get(f"objects/{s.ids['C1']}")) and "96426" not in str(s.get(f"objects/{s.ids['C1']}", s.other))
+    assert says("96426", s.get(f"objects/{s.ids['C1']}")) and not says("96426", s.get(f"objects/{s.ids['C1']}", s.other))
     s.call("POST", f"ontology/types/{s.type_id}/rename-property", {"property": "creditLimit", "to": "ceiling"}, client=s.other)
     assert "ceiling" in s.get(f"objects/{s.ids['C1']}", s.other)["object"]["hidden_properties"]
     assert _leaks(s.everything(s.other)) == []

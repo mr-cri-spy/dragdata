@@ -11,6 +11,7 @@ from dragdata.datagram import config
 from dragdata.datagram import db as T
 from dragdata.datagram import note_emails as NE
 
+from .conftest import says
 from .test_creating_actions import w as _w
 from .test_notices import _define, _notes, _run
 
@@ -63,7 +64,7 @@ def test_an_email_says_how_many_notes_wait_and_not_what_they_say(w, mail):
     assert m["To"] == "admin@example.com" and m["Subject"].startswith("1 note to read in ")
     text = m.get_content()
     assert f"https://dg.example.com/app/w/{w.ws}/overview" in text
-    assert "9000" not in str(m) and "Asha" not in str(m) and "e@example.com" not in str(m)
+    assert not says("9000", m) and "Asha" not in str(m) and "e@example.com" not in str(m)
     assert mail.go(hours=1) == []  # the same note is not told twice
 
 

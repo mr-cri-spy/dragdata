@@ -8,7 +8,7 @@ from dragdata.datagram import db as T
 from dragdata.datagram import valid_time as V
 from dragdata.datagram.mcp_server import DataGramMCP
 
-from .conftest import H
+from .conftest import H, says
 
 CUSTOMERS = b"customer_id,name,city\nC1,Asha Traders,Pune\nC2,Bose Metals,Goa\n"
 LIMITS = """customer_id,credit_limit,manager_id,effective_from,effective_to
@@ -180,7 +180,7 @@ def test_a_hidden_property_stays_hidden_on_every_day(w):
     w.dg.client.put(f"/api/dg/workspaces/{w.ws}/ontology/types/{tid}/visibility",
                     json={"property": "creditLimit", "visible_to": "editor"}, headers=H)
     d = w.get(f"objects/{w.id('C1')}/timeline", client=viewer, on="2025-03-01")
-    assert "1000" not in str(d) and "creditLimit" not in str(d) and d["on"]["links"]
+    assert not says("1000", d) and "creditLimit" not in str(d) and d["on"]["links"]
 
 
 def test_deleting_the_file_removes_its_periods(w):

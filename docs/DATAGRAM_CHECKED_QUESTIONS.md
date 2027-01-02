@@ -54,5 +54,7 @@ deleted, and by whom, but not what it says.
   can test functions that use a model, and can compare models. This cannot.
 - An answer that changes when data arrives, such as a running total, is wrong again after the next file. Keep questions
   whose answer should stay the same, or check a part of the answer that does.
+- A question about a number that no saved metric answers used to get a list of records. It now gets the number or what was
+  not understood ([details](DATAGRAM_SEARCH.md#questions-about-numbers)), so an older check of such a question can turn wrong.
 - A workspace can keep 100. Before a change they get about eight seconds, and a question that takes longer is given up. The page says how many were
   tried.
