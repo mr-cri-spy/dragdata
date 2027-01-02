@@ -31,8 +31,10 @@ MAX_SEEN = 20_000   # names that one look goes through
 MAX_FOLDERS = 400   # that a * in a folder's name can stand for
 PAUSE = 2.0         # many servers tell the time of a change in whole seconds
 WAIT = 20           # seconds for the two to agree, and for the sign-in
-_KINDS = (("ssh-ed25519",), ("ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"), ("rsa-sha2-512", "rsa-sha2-256"))
+_KINDS = (("ssh-ed25519",), ("ecdsa-sha2-nistp256",), ("ecdsa-sha2-nistp384",), ("ecdsa-sha2-nistp521",),
+          ("rsa-sha2-512", "rsa-sha2-256"))  # each stands for another key, and one connection shows only one
 _KEYS = (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey)
+PART = 2 * 1024 * 1024  # of a file, asked for at once
 _LOG = "datagram.sftp.wire"  # the library writes a page for every key that a server does not have
 logging.getLogger(_LOG).setLevel(logging.CRITICAL)
 Dial = Callable[[str, int], socket.socket]  # tests connect to a server on this computer
@@ -183,8 +185,9 @@ def _why(exc: OSError, what: str) -> S.SourceError:
     return S.SourceError(f"The server refused {what}: {S._first_line(exc)}")
 
 
-def _inside(sftp: paramiko.SFTPClient, at: str, n: list[int]) -> list[paramiko.SFTPAttributes]:
-    """All of them, before anything else is asked: the library loses answers of a folder that come while it waits for another one."""
+def _inside(sftp: paramiko.SFTPClient, at: str, n: list[int], sure: bool = True) -> list[paramiko.SFTPAttributes]:
+    """All of them, before anything else is asked: the library loses answers of a folder that come while it waits for another one.
+    Nothing if the folder is not there and nobody said that it is (``sure``)."""
     out = []
     try:
         for a in sftp.listdir_iter(at or "."):
@@ -195,6 +198,9 @@ def _inside(sftp: paramiko.SFTPClient, at: str, n: list[int]) -> list[paramiko.S
                 out.append(a)
     except TimeoutError:
         raise
+    except FileNotFoundError as exc:
+        if sure:
+            raise _why(exc, f"folder {at}" if at else "folder where this login starts") from exc
     except OSError as exc:
         raise _why(exc, f"folder {at}" if at else "the folder where this login starts") from exc
     return out
@@ -249,7 +255,7 @@ def fitting(c: S.Sftp, sftp: paramiko.SFTPClient) -> list[_Found]:
                 if a is not None and not stat.S_ISDIR(a.st_mode or 0):
                     out.append(_as_found(name, a))
                 continue
-            for a in _inside(sftp, at, n):
+            for a in _inside(sftp, at, n, sure="*" not in "".join(parts[:i])):
                 if not B.fits(pieces, a.filename) or last and not _readable(a.filename):
                     continue
                 name = posixpath.join(at, a.filename)
@@ -278,9 +284,8 @@ def _whole(sftp: paramiko.SFTPClient, found: _Found, most: int) -> bytes:
     try:
         with sftp.open(found.name, "rb") as f:
             if _as_found(found.name, f.stat()) == found:
-                if found.size:
-                    f.prefetch(found.size, 64)
-                body = f.read(found.size)
+                # Part by part, as the library goes on asking for the rest of a file after the connection broke.
+                body = b"".join(b"".join(f.readv([(at, min(PART, found.size - at))])) for at in range(0, found.size, PART))
                 if len(body) == found.size and _as_found(found.name, f.stat()) == found:
                     return body
     except TimeoutError:

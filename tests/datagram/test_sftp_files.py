@@ -188,6 +188,21 @@ def test_a_star_can_stand_for_a_part_of_a_folder_which_need_not_be_listed_above(
     assert refused(server, path="*.csv") == "This user is not allowed to read the folder where this login starts"
 
 
+def test_a_folder_that_only_some_have_is_passed_over(server):
+    put(server, "clients/a/out/orders-1.csv")
+    (server.top / "clients/b").mkdir()
+    assert read(server, path="clients/*/out/orders-*.csv")[2]._file == "clients/a/out/orders-1.csv"
+    assert refused(server, path="clients/c/orders-*.csv") == "There is no folder clients/c"
+
+
+def test_a_file_of_several_parts_comes_whole(server, monkeypatch):
+    body = b"order_id\n" + b"".join(b"O%d\n" % i for i in range(30_000))
+    put(server, "out/orders-1.csv", body)
+    for part in (len(body), 100_000, len(body) - 1):
+        monkeypatch.setattr(X, "PART", part)
+        assert read(server)[0] == body
+
+
 def test_every_file_is_read_and_a_later_row_takes_the_place_of_an_earlier_one(server):
     put(server, "out/orders-b.csv", b"order_id,amount\nO1,10\nO2,20\n", 500)
     put(server, "out/orders-a.csv", b"order_id,amount\nO2,25\n", 100)
@@ -216,6 +231,16 @@ def test_an_owner_sees_the_keys_and_nothing_else_is_sent(server):
 def test_any_key_of_the_server_can_be_the_confirmed_one(server, key):
     put(server, "out/orders-1.csv")
     assert read(server, host_key=f"2048 {key.fingerprint} bank (RSA)")[0] == CSV
+
+
+def test_keys_of_two_curves_are_two_keys(server):
+    put(server, "out/orders-1.csv")
+    other = paramiko.ECDSAKey.generate(bits=384)
+    server.keys.append(other)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(X, "_dial", server.dial)
+        assert {ECDSA.fingerprint, other.fingerprint} <= {k["fingerprint"] for k in S.look(config(host_key=""), "", LIMITS)["host_keys"]}
+    assert read(server, host_key=other.fingerprint)[0] == CSV
 
 
 def test_a_server_with_another_key_is_told_nothing(server):
@@ -344,6 +369,24 @@ def test_a_source_from_the_first_look_to_the_pull(dg, server, monkeypatch):
     assert "PRIVATE" not in str(got)
     with dg.rt.engine.connect() as conn:
         assert "PRIVATE" not in str(conn.execute(S.sa.select(S.T.data_sources)).all())
+
+
+def test_a_file_that_is_being_written_never_stops_the_source(dg, server, monkeypatch):
+    monkeypatch.setattr(X, "_dial", server.dial)
+    put(server, "out/orders-1.csv")
+    w = Work(dg)
+    sid = w.call("POST", "sources", {"name": "Orders", "config": config().model_dump(), "secret": PASSWORD, "every": "day"})["id"]
+    with monkeypatch.context() as m:
+        m.setattr(X, "_whole", lambda *a: (_ for _ in ()).throw(S.NotNow("out/orders-1.csv is still being written")))
+        for _ in range(S.STOP_AFTER_FAILURES + 1):
+            w.call("POST", f"sources/{sid}/pull", {})
+            S.pull_one(dg.rt.engine, dg.rt.store, dg.settings)
+        mine, = w.call("GET", "sources")["items"]
+        assert mine["runs"][0]["status"] == "failed" and mine["every"] == "day" and not mine["stopped"]
+    w.call("POST", f"sources/{sid}/pull", {})
+    S.pull_one(dg.rt.engine, dg.rt.store, dg.settings)
+    mine, = w.call("GET", "sources")["items"]
+    assert mine["runs"][0]["status"] == "loaded" and mine["every"] == "day" and mine["next_run_at"]
 
 
 def test_only_a_private_key_has_several_lines(dg):

@@ -816,7 +816,9 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
             out["message"] = f"CashFlow could not be updated ({type(exc).__name__}). The next pull tries again"
     _let_go(store, key, row["id"])
     failures = row["failures"] + 1 if out["status"] == "failed" else 0
-    if row["config"]["kind"] in ("tally", "folder"):  # closed on many evenings, or on a disk that is not plugged in: no reason to give up
+    if passes:  # a file that is being written says nothing about the source
+        failures = row["failures"]
+    elif row["config"]["kind"] in ("tally", "folder"):  # closed on many evenings, or on a disk that is not plugged in: no reason to give up
         failures = min(failures, STOP_AFTER_FAILURES - 1)
     every = row["every"] if failures < STOP_AFTER_FAILURES else None
     with engine.begin() as conn:
