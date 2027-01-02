@@ -77,6 +77,7 @@ def leave_out_totals(table: Table) -> Table:
     return table
 
 
+_REMARK = re.compile(r"\*.*|(?:\S+\s+){3,}\S+|end\s+of\s+\S+", re.I | re.S)  # a sentence, or what is marked as a note
 _CLOSING = re.compile(r"closing\s+balance\s*:?", re.I)
 
 
@@ -91,7 +92,7 @@ def leave_out_footer(table: Table) -> Table:
     below: list[int] = []
     for i in range(kept, len(table.rows)):
         filled = [str(v).strip() for v in table.rows[i].values() if not is_null(v)]
-        if len(filled) == 1 and not is_null(table.rows[i].get(first)) and read_number(filled[0]) is None:
+        if len(filled) == 1 and not is_null(table.rows[i].get(first)) and read_number(filled[0]) is None and _REMARK.fullmatch(filled[0]):
             table.notes.append(f"{len(table.rows) - i} line(s) below the list were left out, from \"{filled[0][:60]}\" on")
             break
         if filled and _CLOSING.fullmatch(filled[0]) and is_null(table.rows[i].get(first)):
@@ -210,7 +211,8 @@ def _under_labels(rows: list, start: int) -> int:
             continue
         above = [[str(c).strip() for c in r if c is not None and str(c).strip()] for r in rows[start:n]]
         pairs = [r for r in above if len(r) > 1]
-        labels = [r for r in pairs if r[0].endswith((":", ":-")) or r[1].startswith(":")]
+        # A label and its value, or several such pairs. Column names can end in a colon too, and then more of them follow.
+        labels = [r for r in pairs if len(r) % 2 == 0 and all(a.endswith((":", ":-")) or b.startswith(":") for a, b in zip(r[::2], r[1::2]))]
         fits = n + 1 < len(rows) and _names(row) and not _names(rows[n + 1]) and sum(c is not None and bool(str(c).strip()) for c in rows[n + 1]) >= 3
         return n if fits and (2 * len(labels) >= len(pairs) if pairs else n - start <= 15) else start
     return start
@@ -225,16 +227,17 @@ def _two_lines(top, below, values) -> list | None:
     a, b = [x + [""] * (max(len(a), len(b)) - len(x)) for x in (a, b)]
     if sum(map(bool, a)) < 2 or not _names(top) or not _names(below) or _names(values):
         return None
-    group, out, groups = "", [], 0
+    group, out = "", []
+    parts: dict[str, list[str]] = {}
     for over, under in zip(a, b):
         if over:
             group = over if under and under != over else ""  # with nothing below, it is the name of one column
-        elif under and group:
-            groups += 1
+        if under and group:
+            parts.setdefault(group, []).append(under)
         out.append(f"{group} {under}" if group and under else under or over)
-    names = [n for n in b if n]
-    # Otherwise the upper line can be a title, such as "Period, Jan 2026".
-    return out if groups and (len(set(names)) < len(names) or any(x and not y for x, y in zip(a, b))) else None
+    # Two groups with the same name in both are no chance. Anything less can be a title, such as "Period, Jan 2026", or names above a record.
+    wide = [set(p) for p in parts.values() if len(p) > 1]
+    return out if any(p & q for i, p in enumerate(wide) for q in wide[:i]) else None
 
 
 def _heading(rows: list, h: int) -> tuple[list, int, list[str]]:

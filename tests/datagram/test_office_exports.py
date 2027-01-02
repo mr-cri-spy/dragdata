@@ -60,6 +60,7 @@ def test_a_remark_below_a_statement_is_no_entry():
     kept = table("name,city,phone,note", "Asha,Pune,1,x", "Bharat,Delhi,2,y", "Chetan,,,")
     assert len(kept.rows) == 3  # a list that does not start with a date can end with a name alone
     assert len(table("due,who,what,note", "1/4/2026,a,b,c", "2/4/2026,a,b,c", "later,d,e,f").rows) == 3
+    assert len(table("due,who,what,note", "1/4/2026,a,b,c", "2/4/2026,a,b,c", "later,,,", ",d,e,f").rows) == 4, "one word is no remark"
 
 
 def test_the_closing_balance_of_a_ledger_is_no_entry():
@@ -86,12 +87,19 @@ def test_a_heading_in_two_lines():
 def test_one_line_of_names_stays_one():
     assert table("Period,Jan 2026,", "Item,Qty,Value", "Salt,1,20", "Oil,2,300").columns == ["Item", "Qty", "Value"]
     assert sheet(["Name", "City", None], ["Asha", "Pune", "pays late"], ["Bharat", "Delhi", None]).columns == ["Name", "City", "column_3"]
+    for head in ("Name:,City,,Age", "Name,City,,Age"):  # a name can end in a colon, and a first record can lack a value
+        for first in ("Asha,Pune,pays late,unknown", "Asha,Pune,pays late,"):
+            t = table(head, first, "Bharat,Delhi,,50")
+            assert t.columns == [*head.split(",")[:2], "column_3", "Age"] and len(t.rows) == 2, (head, first)
     assert sheet(["Name", "City", None, "Age"], ["Asha", "Pune", "pays late", 40], ["Bharat", "Delhi", None, 50]).columns[2] == "column_3"
 
 
 def test_names_in_another_script():
     assert [property_name(c) for c in ("दर", "ग्राहक का नाम", "राशि (Rs)", "தொகை", "राशि Amount", "Montant réglé", "Amount (Rs)", "#")] == [
-        "दर", "ग्राहक_का_नाम", "राशि", "தொகை", "amount", "montantRGl", "amountRs", "value"]
+        "दर", "ग्राहक_का_नाम", "राशि_Rs", "தொகை", "amount", "montantRGl", "amountRs", "value"]
+    assert property_name("राशि (Debit)") != property_name("राशि (Credit)")
+    long = [property_name("\u0958" * 61 + end) for end in ("", "\u0915")]  # each letter is written as two
+    assert long[0] != long[1] and max(map(len, long)) <= 80
 
 
 def test_a_file_in_hindi_keeps_its_columns(w):  # noqa: F811
