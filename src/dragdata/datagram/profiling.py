@@ -61,8 +61,13 @@ def is_null(value) -> bool:
     return isinstance(value, str) and value.strip().lower() in NULL_MARKERS
 
 
+# Not "Cr", which is a credit in most books.
+_BIG = {"lakh": 100_000, "lakhs": 100_000, "lac": 100_000, "lacs": 100_000, "crore": 10_000_000, "crores": 10_000_000}
+_IN_WORDS = re.compile(r"(?<=\d)\s*(" + "|".join(_BIG) + r")$", re.I)
+
+
 def parse_number(value) -> Decimal | None:
-    """A number as people write it: 1,25,000 or 125,000, with a currency, and (500), -500 or 500- below zero."""
+    """A number as people write it: 1,25,000 or 125,000 or 1.25 lakh, with a currency, and (500), -500 or 500- below zero."""
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
@@ -72,7 +77,13 @@ def parse_number(value) -> Decimal | None:
             return None
     if not isinstance(value, str):
         return None
-    m = _NUM.match(value.strip())
+    text = value.strip()
+    m = _NUM.match(text)
+    if not m and text[-1:] in "hcesHCES" and (word := _IN_WORDS.search(text[-16:])):
+        count = text[:-len(word[0])]
+        if (many := _NUM.match(count)) and not (many["after"] or many["open"]):
+            n = parse_number(count)
+            return None if n is None else n * _BIG[word[1].lower()]
     if not m or bool(m["open"]) != bool(m["close"]):
         return None
     signs = [x for x in (m["sign"], m["sign2"], m["after"], m["open"]) if x]

@@ -66,6 +66,11 @@ NO_MONEY = {"tax", "gst", "cgst", "sgst", "igst", "vat", "tds", "cess", "discoun
             "off", "opening", "closing", "balance", "days", "qty", "quantity", "id", "no", "number", "paid", "pending", "outstanding"}
 MONEY = {"total": 4, "amount": 4, "gross": 3, "grand": 3, "value": 2, "net": 1, "taxable": -1}
 ABOVE_NAMES = {"earning", "deduction", "allowance", "tax", "amount", "detail"}  # in a heading of two lines, over Basic, PF or Central Tax
+CURRENCY = {"rs", "inr", "rupee", "rupees"}  # "Budget (Rs.)" is the budget
+# What a date tells by being there: an invoice with "Paid on" is paid, and a ticket without "Closed" is open.
+DONE = {w: {w} for w in ("paid", "closed", "resolved", "completed", "delivered", "returned", "cleared")}
+NOT_YET = {"open": {"closed", "resolved", "completed"}, "unpaid": {"paid"}, "unresolved": {"resolved"}, "incomplete": {"completed"},
+           "undelivered": {"delivered"}, "uncleared": {"cleared"}}
 COUNTED = {"quantity": "qty", "units": "qty", "pieces": "qty", "qty": "qty"}
 
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
@@ -78,6 +83,9 @@ _OPS = {"above": "gt", "over": "gt", "more than": "gt", "greater than": "gt", "e
 # "Below reorder level": another column of the same record instead of a number.
 _BESIDE = re.compile(r"\b(?:" + "|".join([*_OPS, "higher than", "lower than", "exceeds?", "beyond"]) + r")\b")
 _BESIDE_OPS = {**_OPS, "higher than": "gt", "exceed": "gt", "exceeds": "gt", "beyond": "gt", "lower than": "lt"}
+# "Clients without invoices", "which customers have no orders", "how many projects have tickets": whether anything is linked.
+_LINKED = re.compile(r"(.+?) (?:(?:that |who |which )?(?:(?:do|does|did) not have|don't have|doesn't have|have no|has no|had no|having no)|without|with no)(?: any| a| an)? ([^\W\d_]+)"
+                     r"|(.+?) (?:(?:that |who |which )?(?:have|has)|with)(?: any| a| an)? ([^\W\d_]+)")
 LEADS = {"the", "its", "their", "a", "an", "of", "own"}  # can stand between "below" and the name of the column
 LIMITS = {"minimum", "min", "maximum", "max"}  # right after it, these belong to a name such as Minimum Stock
 # What is meant by it when only the other side is named: stock against a level, and what is owed against a limit.
@@ -135,7 +143,8 @@ def _one(word: str) -> str:
 
 def _words(name: str) -> list[str]:
     """The words of a name. "Party's Name" is kept as ``partySName``."""
-    return [w for w in tokens(re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", name)) if w != "s"]
+    words = [w for w in tokens(re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", name)) if w != "s"]
+    return [w for w in words if w not in CURRENCY] or words
 
 
 def _names(name: str) -> set[str]:
@@ -144,6 +153,16 @@ def _names(name: str) -> set[str]:
 
 def _plainly(name: str) -> str:
     return " ".join(_words(name))
+
+
+def _told_by(props: Iterable[dict], words: set[str]) -> list[str]:
+    """The dates that say when it was paid, closed or the like, such as ``paidOn`` or ``closed``."""
+    return [p["name"] for p in props if p.get("type") in M.DATED and set(_words(p["name"])) - {"on", "at", "date", "time", "day"} in [{w} for w in words]]
+
+
+def _flags(props: Iterable[dict]) -> dict[str, str]:
+    """The yes-or-no columns by what they are called."""
+    return {_plainly(p["name"]): p["name"] for p in props if p.get("type") == "boolean"}
 
 
 # --------------------------------------------------------------------------- what is asked
@@ -419,7 +438,9 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
         due = next((p["name"] for p in props if p.get("type") in M.DATED and "due" in _names(p["name"])), None)
         # "Due in October" is about the day when it is due. "Pending in October" is about what was sold then.
         falls_due = due if "due" in a.words and (a.since or any(w in EVERY for w in a.words)) else None
-        if a.owes and not owed and not falls_due or a.overdue and not due:
+        flag = None if owed else _flags(props).get("paid")
+        settled = [] if owed or flag else _told_by(props, DONE["paid"])
+        if a.owes and not (owed or falls_due or settled or flag) or a.overdue and not due:
             return None
         if owed:
             left_of = number if number in owed else owed[0]
@@ -430,7 +451,13 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
                 number = left_of  # the amount of what is overdue is what is left of it, but its GST is its GST
         if a.overdue:
             conditions.append({"property": due, "op": "lt", "days_from_today": -a.late})
-        if not owed:
+        if flag:
+            conditions.append({"property": flag, "op": "eq", "value": False})
+        elif settled:
+            conditions.append({"property": settled[0], "op": "is_empty"})
+            if len(settled) > 1:
+                r.either = " or ".join(map(_plainly, settled[:3]))
+        elif not owed:
             notes.append("Those that are settled already are not left out")
         score += 4
         used |= {w for w in left if w in OWE}
@@ -590,6 +617,30 @@ def _named(conn: Connection, ws: str, r: _Read, question: str, view: View, until
     return replace(r, unread=[w for w in r.unread if set(tokens(w)) & set(left)], definition={**r.definition, "conditions": conditions})
 
 
+def _stated(r: _Read, question: str, view: View) -> _Read:
+    """Words that are left can say how a record stands: billable by a yes or no, and open or closed by whether a date is there."""
+    if r.either or not r.unread:
+        return r
+    props = [p for p in r.about.properties if not r.about.hides(view, p["name"])]
+    flags, left, conditions = _flags(props), list(r.unread), list(r.definition["conditions"])
+    dated = any(c["op"] == "gte" and isinstance(c.get("value"), str) for c in conditions)
+    for w in r.unread:
+        found = _told_by(props, DONE.get(w) or NOT_YET.get(w) or set())
+        prop = flags.get(w) or flags.get(w[2:] if w[:2] in ("in", "un") else "")
+        if found and dated and w in DONE or len(found) > 1 and not prop:  # "closed in October" can be about the day when it was closed
+            return replace(r, unread=[], either=" or ".join([_plainly(x) for x in found[:3]] + (["another date"] if len(found) == 1 else [])))
+        if prop:
+            non = w in flags and bool(re.search(rf"\bnon[\s-]*{re.escape(w)}\b", question.casefold()))  # of this word and no other
+            conditions.append({"property": prop, "op": "eq", "value": w in flags and not non})
+            left = [x for x in left if x != w]
+            if non and "non" in left:
+                left.remove("non")
+        elif found:
+            conditions.append({"property": found[0], "op": "is_set" if w in DONE else "is_empty"})
+            left = [x for x in left if x != w]
+    return replace(r, unread=left, definition={**r.definition, "conditions": conditions})
+
+
 def _is(prop: str, values: set[str]) -> dict:
     return {"property": prop, "op": "in", "value": sorted(values)}
 
@@ -624,6 +675,10 @@ def _only(r: _Read) -> Iterator[str]:
             yield r.beside[c["property"]][1]
         elif c["op"] == "in":
             yield f"{name} is {c['value'][0]}"
+        elif c["op"] in ("is_set", "is_empty"):
+            yield f"{name} is {'filled in' if c['op'] == 'is_set' else 'empty'}"
+        elif isinstance(c.get("value"), bool):
+            yield f"{name} is {'yes' if c['value'] else 'no'}"
         elif "days_from_today" in c:
             yield f"{name} is before today" if not c["days_from_today"] else f"{name} is more than {-c['days_from_today']} days ago"
         else:
@@ -635,15 +690,19 @@ def _only(r: _Read) -> Iterator[str]:
 def _sorted(conn: Connection, ws: str, reads: list[_Read], question: str, view: View, until: float | None) -> list[_Read]:
     """The readings that fit best first, with the values that the question names."""
     best = sorted(reads, key=lambda r: (len(r.unread), -r.score))[:6]
-    return sorted((_named(conn, ws, r, question, view, until) if r.unread and not r.either else r for r in best), key=lambda r: (len(r.unread), -r.score))
+    return sorted((_stated(_named(conn, ws, r, question, view, until), question, view) if r.unread and not r.either else r for r in best), key=lambda r: (len(r.unread), -r.score))
 
 
 def _without(conn: Connection, ws: str, r: _Read, view: View) -> list[str]:
-    """How many records a condition on a linked record passes over because nothing is known of it: they may belong in the number."""
+    """How many records a condition on a linked record or a yes or no passes over because nothing is known of it: they may belong in the number."""
     out: list[str] = []
-    others = [c for c in r.definition["conditions"] if c["property"] not in r.over]
+
+    def unsure(c: dict) -> bool:
+        return c.get("property") in r.over or isinstance(c.get("value"), bool)
+
+    others = [c for c in r.definition["conditions"] if not unsure(c)]
     for c in r.definition["conditions"]:
-        if c["property"] in r.over:
+        if unsure(c):
             d = M.MeasureDefinition(kind="metric", name="without", title="Without", object_type_id=r.about.id, aggregate="count",
                                     conditions=[*others, {"property": c["property"], "op": "is_empty"}])  # type: ignore[list-item]
             if n := M.current(conn, ws, d, view)["value"]:
@@ -676,8 +735,49 @@ def _meant(a: _Asked) -> tuple:
 
 def answer(conn: Connection, ws: str, question: str, view: View, until: float | None = None) -> dict | None:
     """The number, or what was not understood. None if the question is not about a number or not about anything here."""
+    if linked := _with_or_without(conn, ws, question, view, until):
+        return linked
     a = _asked(question, T.now().date())
     return _answer(conn, ws, question, a, view, until) if a else None
+
+
+def _with_or_without(conn: Connection, ws: str, question: str, view: View, until: float | None) -> dict | None:
+    """Which records have another record linked to them, or none. None if the question does not name two types in that way."""
+    m = _LINKED.fullmatch(re.sub(r"[’']", "'", question.casefold()).strip(" ?.!"))
+    if not m:
+        return None
+    lack, whom, what = m[1] is not None, m[1] or m[3], _one(m[2] or m[4])
+    types = {i: t for i, t in G._type_map(conn, ws).items() if t["status"] != "rejected" and i not in view.closed}
+    others = [t for t in types.values() if _names(t["name"]) == {what}]
+    words = [w for w in tokens(whom) if w not in SMALL]
+    about = [t for t in types.values() if _names(t["name"]) <= {_one(w) for w in words}]
+    if len(others) != 1 or len(about) != 1 or others == about or not (t := I.target(conn, ws, about[0]["id"])):
+        return None
+    mine, other = _plainly(about[0]["name"]), _plainly(others[0]["name"])
+    plan = ["Read the question against the names and values in this workspace"]
+    links = [lt["id"] for lt in G._link_type_map(conn, ws).values()
+             if lt["status"] != "rejected" and {lt["source_type_id"], lt["target_type_id"]} == {about[0]["id"], others[0]["id"]}]
+    if not links:
+        return {"answer": f"I cannot tell, because {mine} and {other} records are not linked to each other. If they belong together, someone who may edit "
+                          "can link them with “Find links” under Link types. Then ask again.", "plan": plan}
+    if not lack and len(links) > 1:  # with any of them, which conditions that all have to hold cannot say
+        return None
+    r = _Read(t, 5, {"aggregate": "count", "conditions": []}, [w for w in words if _one(w) not in _names(about[0]["name"])])
+    r = _stated(_named(conn, ws, r, question, view, until), question, view) if r.unread else r
+    if r.either or r.unread:
+        return None
+    only = [*_only(r), f"{'no' if lack else 'at least one'} {other} record is linked"]
+    reading = f"{_title(r)}, where {' and '.join(only)}"
+    r.definition["conditions"] += [{"link_type_id": i, "op": "is_empty" if lack else "is_set"} for i in links]
+    d = M.MeasureDefinition(kind="metric", name=f"asked_linked_{secrets.token_hex(8)}", title=reading if len(reading) <= 120 else reading[:117] + "...",
+                            object_type_id=t.id, **r.definition)
+    try:
+        result = M.current(conn, ws, d, view, sample=50)
+        r.notes += _without(conn, ws, r, view)
+    except ActionError:
+        return None
+    counts = bool(re.search(r"\b(?:how many|number of|count of)\b", question.casefold()))
+    return _told(_Asked([], counts=counts), r, d, reading, result, [] if counts else _called(conn, r, result.get("objects", []), view))
 
 
 def _answer(conn: Connection, ws: str, question: str, a: _Asked, view: View, until: float | None, again: bool = False) -> dict | None:
@@ -768,8 +868,8 @@ def _not_linked(conn: Connection, ws: str, question: str, a: _Asked, about: list
 
 
 def _called(conn: Connection, r: _Read, nodes: list[dict], view: View) -> list[str]:
-    """The first records by name, each with the two numbers that were compared, as far as its own file gives them."""
-    nodes, (mine, other) = nodes[:FIRST], next(iter(r.beside.values()))[2]
+    """The first records by name, each with the two numbers if any were compared, as far as its own file gives them."""
+    nodes, two = nodes[:FIRST], next((x[2] for x in r.beside.values()), ())
     texts = [p["name"] for p in r.about.properties if p.get("type") in ("text", None) and not r.about.hides(view, p["name"])]
     held = {o.id: o.properties or {} for o in conn.execute(sa.select(T.objects.c.id, T.objects.c.properties).where(
         T.objects.c.id.in_([n["id"] for n in nodes])))}
@@ -778,8 +878,8 @@ def _called(conn: Connection, r: _Read, nodes: list[dict], view: View) -> list[s
         props, name = held.get(n["id"], {}), n["title"]
         if str(name).startswith("row:"):  # a row of a list in which nothing names it
             name = ", ".join([str(props[t]) for t in texts if props.get(t)][:3]) or name
-        numbers = [_number(props.get(p)) for p in (mine, other)]
-        out.append(f"{name} ({M._shown(M._plain(numbers[0]))}, {_plainly(other)} {M._shown(M._plain(numbers[1]))})" if None not in numbers else str(name))
+        numbers = [_number(props.get(p)) for p in two]
+        out.append(f"{name} ({M._shown(M._plain(numbers[0]))}, {_plainly(two[1])} {M._shown(M._plain(numbers[1]))})" if two and None not in numbers else str(name))
     return out
 
 
@@ -808,7 +908,7 @@ def _told(a: _Asked, r: _Read, d: M.MeasureDefinition, reading: str, result: dic
         text = f"{lead}{'; '.join(said)}{more}.{whole}" if rows else whole.strip()
     elif d.aggregate == "count":
         text = f"{M._shown(result['value'])} {kind} record(s)."
-        if r.beside and not a.counts and named:
+        if not a.counts and named:
             more = result["objects_used"] - len(named)
             text = f"{text[:-1]}: {'; '.join(named)}{f' and {more} more' if more > 0 else ''}."
     else:
