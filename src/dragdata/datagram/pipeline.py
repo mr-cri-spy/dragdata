@@ -574,7 +574,8 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     # it is known by its text, or the same row in another file would be another object.
     said = {c for c, m in marks.items() if m}
     row_keys = [normalize_key(row.get(plan.key_column)) if plan.key_column else
-                "row:" + _h(json.dumps(jsonable(normalized | {c: normalize_value(row.get(c), "text") for c in said}),
+                "row:" + _h(json.dumps(jsonable({c: v for c, v in normalized.items() if c not in plan.counted}
+                                                | {c: normalize_value(row.get(c), "text") for c in said}),
                                        sort_keys=True), n=16)
                 for row, normalized in zip(table.rows, normalized_rows)]
     repeated = 0
@@ -1085,6 +1086,7 @@ def _distinctive_title(title: str, key: str) -> bool:
 
 
 COMPARED_AT_ONCE = 20_000  # a type with more objects than this is compared after the file is loaded, by ``matching.look_one``
+MANY_ROWS = 10             # in fewer rows without a key, names can come several times by chance
 MAX_COMPARED = 5_000_000   # newest objects of a type that are compared with each other
 
 
@@ -1112,8 +1114,17 @@ def comparable_rows(conn: Connection, type_id: str) -> Iterator[Any]:
             yield r
 
 
+def _named_after_others(conn: Connection, type_id: str) -> bool:
+    """Lines of bills are called by their item, so most names come several times. Two lines for the same item are no duplicates."""
+    o = T.objects.c
+    of_them = conn.execute(sa.select(sa.func.count(), sa.func.count(o.title.distinct())).where(_comparable(type_id))).one()
+    return of_them[0] >= MANY_ROWS and of_them[1] < of_them[0] / 2
+
+
 def matcher(conn: Connection, type_id: str, key_property: str | None, tuning: Tuning) -> Matcher:
     """The records of a type, ready to be compared."""
+    if key_property is None and not tuning.judge and _named_after_others(conn, type_id):
+        return Matcher([], tuning=tuning)
     return Matcher(((r.id, r.title, r.properties or {}) for r in comparable_rows(conn, type_id)),
                    ignore=[key_property] if key_property else [], tuning=tuning)
 

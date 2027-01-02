@@ -12,6 +12,10 @@ Rules, in order, with the reason recorded on every mapping:
    the linked object, not the row's own object, and are mapped there.
 4. Everything else is a property of the table's object type.
 
+A voucher or reference number says nothing about what it numbers: a sale and a receipt can both be voucher 12. So it
+identifies a record among those of its own register, whose name gives the type, see ``is_paper``. A column that only counts
+the rows, such as S.No, is no identifier at all, see ``counts_rows``.
+
 No step uses an LLM, so the same input always gives the same proposal.
 """
 from __future__ import annotations
@@ -26,6 +30,7 @@ from .valid_time import date_columns
 
 TITLE_HINTS = ("name", "fullname", "title", "companyname", "displayname", "label", "productname",
                "customername", "accountname", "description", "subject")
+OWN_NAMES = ("name", "fullname", "displayname")
 ENOUGH_NAMES = 20  # rows. In fewer, names without a space can be chance
 
 
@@ -55,6 +60,7 @@ class TablePlan:
     links: dict[str, str] = field(default_factory=dict)  # column -> the link type that a person named it for
     kinds: dict[str, str] = field(default_factory=dict)  # column -> the kind that a person said its values are, if they look like another
     declared: dict[str, str] = field(default_factory=dict)  # the same for every column, to tell which values are not of it
+    counted: set[str] = field(default_factory=set)  # columns that only count the rows, so they say nothing about them
 
     def link_concepts(self) -> list[str]:
         return sorted({m.concept for m in self.mappings if m.kind == "link"})
@@ -121,6 +127,38 @@ def _technical_name(columns: list[str], concept: str, profiles: dict[str, dict],
     return None
 
 
+PAPERS = {"vch", "voucher", "ref", "reference", "doc", "document", "entry"}
+REGISTERS = {"register", "voucher", "vch", "entry"}  # what a file of numbered papers is called besides what they are
+PARTS_OF = {"line", "item", "detail", "entry"}
+COUNTS = {"s", "sr", "sl", "sno", "srno", "slno"}  # they count the rows by their name alone
+MAY_COUNT = {"sn", "serial", "row", "line"}  # a serial number can be that of a machine, so these have to run from 1
+
+
+def is_paper(column: str) -> bool:
+    """``Vch No.``, ``Ref. No.`` or ``Vch/Bill No``: the number of a paper that does not say what kind of paper."""
+    toks = tokens(column)
+    return len(toks) > 1 and toks[-1] in {"no", "number", "num"} and {*toks[:-1]} <= PAPERS | {"bill"} and bool({*toks[:-1]} & PAPERS)
+
+
+def paper_concept(table_name: str, column: str) -> str:
+    """What the papers in a register are: sale for ``Sales Register``, day book for ``Day Book``."""
+    named = table_concept(" ".join(w for t in tokens(table_name) if singular(w := t.rstrip("0123456789")) not in REGISTERS) or "record")
+    if named == "book":
+        named = table_concept(table_name, whole=True)
+    # A file without a telling name gets a type of its own, or every later register would be read as that type.
+    return named if named != "record" else ("voucher" if {"vch", "voucher"} & {*tokens(column)} else "reference") + " entry"
+
+
+def counts_rows(column: str, profile: dict) -> bool:
+    """``S.No`` or ``Sr. No.``: where a row stands in its file. Row 1 of one file is not row 1 of another."""
+    toks = tokens(column)
+    if len(toks) > 1 and toks[-1] in {"no", "number", "num"}:
+        toks = toks[:-1]
+    if len(toks) != 1 or profile["type"] != "integer" or profile["uniqueness"] < 1:
+        return False
+    return toks[0] in COUNTS or toks[0] in MAY_COUNT and profile.get("min") == 1 and profile.get("max") == profile["count"] - profile["nulls"]
+
+
 def is_own_key(column: str, table_name: str) -> bool:
     """customer_id in a table of customers: the key by its name, also where it repeats in another file."""
     concept = table_concept(table_name)
@@ -139,12 +177,19 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     tconcept = about or table_concept(table_name, whole)
     short = table_concept(table_name)  # ticket_id in service_tickets is the id of a service ticket, if no Ticket is known
     same = {short} if about and short not in existing_concepts else set()
-    id_cols = [c for c in columns if is_id_like(c) and c not in plain]
+    counted = {c for c in columns if counts_rows(c, profiles[c]) and c not in (own_key, known) and id_concept(c) not in existing_concepts}
+    # Where such a number already has a type of its own, later files go on feeding it.
+    papers = [c for c in columns if is_paper(c) and c not in plain and id_concept(c) not in existing_concepts]
+    if papers and not about:
+        tconcept = paper_concept(table_name, papers[0])
+    id_cols = [c for c in columns if is_id_like(c) and c not in plain | counted]
     complete_unique = [c for c in id_cols
                        if profiles[c]["count"] and profiles[c]["null_rate"] <= 0.05
                        and profiles[c]["uniqueness"] >= 0.98]
 
     def concept_of(col: str) -> str:
+        if col in papers:
+            return tconcept
         found = id_concept(col)
         return tconcept if found is None or found in same else found
 
@@ -172,8 +217,8 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     if dated and history:
         key = history
         why = f"'{key}' repeats, once for each '{dated[0]}': the rows are the history of one object"
-    if key is None and columns and columns[0] not in by_chance | plain:
-        first = columns[0]
+    first = next((c for c in columns if c not in counted), None)
+    if key is None and first is not None and first not in by_chance | plain:
         p = profiles[first]
         if p["count"] and p["null_rate"] == 0 and p["uniqueness"] == 1.0 and p["type"] in ("integer", "text", "mixed"):
             key, why = first, f"no identifier-named column; '{first}' is complete and unique"
@@ -190,8 +235,15 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
 
     mappings: list[ColumnMapping] = []
     link_cols: dict[str, str] = {}
+    of_papers = None
+    if papers and key not in papers and not about and concept == tconcept and (papers[0] in by_chance or profiles[papers[0]]["uniqueness"] < 0.98):
+        # Several rows have the same number, so they are the lines of that paper.
+        *most, last = tconcept.split()
+        of_papers, concept = (" ".join(most), tconcept) if last in PARTS_OF else (tconcept, f"{tconcept} line")
+        if of_papers:
+            link_cols[of_papers] = papers[0]
     for c in id_cols:
-        if c == key:
+        if c == key or c in papers:
             continue
         lc = id_concept(c)
         if not lc or lc == concept or lc in same:
@@ -211,7 +263,11 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
             mappings.append(ColumnMapping(c, "period", concept, property_name(c), "parse_date",
                                           f"'{c}' says {'from' if c == dated[0] else 'until'} when the row is true", {}))
             continue
-        lc = id_concept(c) if c in id_cols else None
+        if c in counted:
+            mappings.append(ColumnMapping(c, "ignored", concept, property_name(c), "none",
+                                          f"'{c}' only counts the rows of this file (kept in the raw records)", {}))
+            continue
+        lc = (of_papers if c == papers[0] else None) if c in papers else id_concept(c) if c in id_cols else None
         if lc and lc in link_cols and link_cols[lc] == c:
             exists = lc in existing_concepts
             mappings.append(ColumnMapping(
@@ -247,9 +303,13 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
                                       f"'{c}' is a {p['type']} attribute of each {pascal(concept)}",
                                       {"type": p["type"], "semantic": p.get("semantic", [])}))
         used.add(c)
-    title = _title_column([m.column for m in mappings if m.kind == "property"], concept, set())
+    # "Party's Name" in a list of bills repeats: it is the name of somebody else, and the number tells the bills apart.
+    others = {c for c in columns if key and norm_name(c) not in (*OWN_NAMES, norm_name(concept) + "name") and norm_name(c).endswith("name")
+              and profiles[c]["uniqueness"] < 0.98}
+    title = _title_column([m.column for m in mappings if m.kind == "property"], concept, others)
     return TablePlan(concept=concept, type_name=pascal(concept), key_column=key, title_column=title,
-                     mappings=mappings, rationale=why, linked_titles=linked_titles, period=dated if history else None)
+                     mappings=mappings, rationale=why, linked_titles=linked_titles, period=dated if history else None,
+                     counted=counted)
 
 
 def document_concept() -> str:
