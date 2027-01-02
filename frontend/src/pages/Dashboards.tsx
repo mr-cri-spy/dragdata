@@ -31,6 +31,8 @@ type Scalar = string | number | boolean | null;
 interface Only { property: string; value: Scalar }
 
 const BLANK: Tile = { kind: "number", title: "", width: 1, measure: null, trend: false, object_type_id: null, columns: [], sort: null, descending: false, rows: 10, action: null, text: "" };
+/** Which of the values it is. Two that differ can look the same, such as a day from a CSV file and one from Excel. */
+const placeOf = (values: unknown[], v: unknown) => { const same = values.findIndex((x) => x === v); return same >= 0 ? same : values.findIndex((x) => show(x) === show(v)); };
 const stored = (t: Tile | Shown): Tile => ({ kind: t.kind, title: t.title, width: t.width, measure: t.measure, trend: t.trend, object_type_id: t.object_type_id, columns: t.columns, sort: t.sort, descending: t.descending, rows: t.rows, action: t.action, text: t.text, page: t.page ?? 0, follows: t.follows ?? null, link: t.link ?? null, then: t.then ?? null, opens: t.opens ?? null, query: t.query ?? null, function: t.function ?? null, inputs: t.inputs ?? {}, takes: t.takes ?? null });
 const said = (v: Scalar) => (v === null ? "no value" : show(v));
 
@@ -347,8 +349,8 @@ export function Dashboards() {
                   {d.chosen.map((x) => <button key={x.type_id} className="btn sm" aria-label={`Stop showing ${x.title}`} onClick={() => forget(x.type_id)}>{x.type}: {x.title} <X size={12} /></button>)}
                   {d.filters.map((f) => {
                     const now = only.find((o) => o.property === f.property);
-                    const i = now ? (now.value === null ? "none" : String(f.values.findIndex((v) => show(v) === show(now.value)))) : "";
-                    return <label key={f.property} className="row small"><span>{f.property}</span><select className="input" style={{ maxWidth: 200 }} value={i} onChange={(e) => (e.target.value === "" ? drop(f.property) : pick({ property: f.property, value: e.target.value === "none" ? null : f.values[Number(e.target.value)] as Scalar }))}><option value="">All</option>{f.values.map((v, k) => <option key={k} value={k}>{show(v)}</option>)}<option value="none">No value</option></select></label>;
+                    const i = now ? (now.value === null ? "none" : String(placeOf(f.values, now.value))) : "";
+                    return <label key={f.property} className="row small"><span>{f.property}</span><select className="input" style={{ maxWidth: 200 }} value={i} onChange={(e) => (e.target.value === "" ? drop(f.property) : pick({ property: f.property, value: e.target.value === "none" ? null : f.values[Number(e.target.value)] as Scalar }))}><option value="">All</option>{f.values.map((v, k) => <option key={k} value={k}>{f.values.some((o, j) => j !== k && show(o) === show(v)) ? String(v) : show(v)}</option>)}<option value="none">No value</option></select></label>;
                   })}
                   {loose.map((o) => <button key={o.property} className="btn sm" aria-label={`Stop filtering by ${o.property}`} onClick={() => drop(o.property)}>{o.property}: {said(o.value)} <X size={12} /></button>)}
                   {!limited && <label className="row small"><span>As known at the end of</span><input type="date" className="input" value={day} max={new Date().toISOString().slice(0, 10)} onChange={(e) => go(only, e.target.value)} /></label>}

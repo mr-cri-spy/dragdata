@@ -142,21 +142,34 @@ def is_paper(column: str) -> bool:
 
 def paper_concept(table_name: str, column: str) -> str:
     """What the papers in a register are: sale for ``Sales Register``, day book for ``Day Book``."""
-    named = table_concept(" ".join(w for t in tokens(table_name) if singular(w := t.rstrip("0123456789")) not in REGISTERS) or "record")
+    telling = " ".join(w for t in tokens(table_name) if singular(w := t.rstrip("0123456789")) not in REGISTERS) or "record"
+    named = table_concept(telling)
     if named == "book":
         named = table_concept(table_name, whole=True)
+    if named in PARTS_OF and (of := " ".join(w for w in telling.split() if singular(w) not in PARTS_OF)):
+        named = f"{table_concept(of)} {named}"  # the lines of sales are not those of purchases
     # A file without a telling name gets a type of its own, or every later register would be read as that type.
     return named if named != "record" else ("voucher" if {"vch", "voucher"} & {*tokens(column)} else "reference") + " entry"
 
 
-def counts_rows(column: str, profile: dict) -> bool:
-    """``S.No`` or ``Sr. No.``: where a row stands in its file. Row 1 of one file is not row 1 of another."""
+def _counter(column: str) -> str | None:
     toks = tokens(column)
     if len(toks) > 1 and toks[-1] in {"no", "number", "num"}:
         toks = toks[:-1]
-    if len(toks) != 1 or profile["type"] != "integer" or profile["uniqueness"] < 1:
+    return toks[0] if len(toks) == 1 and toks[0] in COUNTS | MAY_COUNT else None
+
+
+def may_count(column: str) -> bool:
+    """Whether its name is that of a column that counts rows, whatever is in it."""
+    return _counter(column) is not None
+
+
+def counts_rows(column: str, profile: dict) -> bool:
+    """``S.No`` or ``Sr. No.``: where a row stands in its file. Row 1 of one file is not row 1 of another."""
+    word = _counter(column)
+    if word is None or profile["type"] != "integer" or profile["uniqueness"] < 1:
         return False
-    return toks[0] in COUNTS or toks[0] in MAY_COUNT and profile.get("min") == 1 and profile.get("max") == profile["count"] - profile["nulls"]
+    return word in COUNTS or profile.get("min") == 1 and profile.get("max") == profile["count"] - profile["nulls"]
 
 
 def is_own_key(column: str, table_name: str) -> bool:
@@ -168,20 +181,24 @@ def is_own_key(column: str, table_name: str) -> bool:
 def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
                existing_concepts: set[str], document: bool = False, rows: list[dict] | None = None,
                repeats: set[str] | None = None, plain: set[str] | None = None, whole: bool = False,
-               own_key: str | None = None, about: str | None = None, known: str | None = None) -> TablePlan:
+               own_key: str | None = None, about: str | None = None, known: str | None = None,
+               kept: dict[str, set[str]] | None = None) -> TablePlan:
     """``repeats`` names the columns that repeat in an earlier table with the same columns, and ``plain`` those that can
     only be a property, because some people may not see them. ``whole`` takes the whole name of the table for its type.
     ``own_key`` is the column that a person chose to identify the records of this table, and ``about`` the type that a person wrote down for it.
-    ``known`` is the column that identified the records of this type so far."""
+    ``known`` is the column that identified the records of this type so far, and ``kept`` gives for a column the types that
+    already have it as a property: there it stays one, or the same rows loaded again would be other records."""
     plain = plain or set()
     tconcept = about or table_concept(table_name, whole)
     short = table_concept(table_name)  # ticket_id in service_tickets is the id of a service ticket, if no Ticket is known
     same = {short} if about and short not in existing_concepts else set()
-    counted = {c for c in columns if counts_rows(c, profiles[c]) and c not in (own_key, known) and id_concept(c) not in existing_concepts}
-    # Where such a number already has a type of its own, later files go on feeding it.
-    papers = [c for c in columns if is_paper(c) and c not in plain and id_concept(c) not in existing_concepts]
+    # Where such a number already has a type of its own, later files go on feeding it, and no other number takes its place.
+    papers = [c for c in columns if is_paper(c)]
+    papers = [] if any(id_concept(c) in existing_concepts for c in papers) else [c for c in papers if c not in plain]
     if papers and not about:
         tconcept = paper_concept(table_name, papers[0])
+    counted = {c for c in columns if counts_rows(c, profiles[c]) and c not in (own_key, known) and id_concept(c) not in existing_concepts
+               and not {tconcept, f"{tconcept} line"} & (kept or {}).get(c, set())}
     id_cols = [c for c in columns if is_id_like(c) and c not in plain | counted]
     complete_unique = [c for c in id_cols
                        if profiles[c]["count"] and profiles[c]["null_rate"] <= 0.05

@@ -27,7 +27,7 @@ from . import bulk, carry, content
 from . import db as T
 from . import knowledge, labels, link_history, lists, value_links
 from . import valid_time as V
-from .discovery import TablePlan, is_own_key, plan_table, property_name
+from .discovery import TablePlan, is_own_key, may_count, plan_table, property_name
 from .renames import current_names
 from .duplicates import Match, Matcher, Tuning, latin
 from .extract import Extraction, ExtractionError, Table, detect_format, extract
@@ -444,6 +444,16 @@ def _assert(w: GraphWriter, oid: str, prop: str, value, record_id: str | None, c
 
 def _existing_concepts(conn: Connection, ws: str) -> set[str]:
     return set(conn.execute(sa.select(T.object_types.c.concept).where(T.object_types.c.workspace_id == ws)).scalars())
+
+
+def _kept_counts(conn: Connection, ws: str, columns: set[str]) -> dict[str, set[str]]:
+    """For a column that only counts rows, the types that have it as a property since before such a column was left out."""
+    m, t = T.mappings.c, T.object_types.c
+    out: dict[str, set[str]] = {}
+    for column, concept in conn.execute(sa.select(m.source_column, t.concept).join(T.object_types, t.id == m.object_type_id).where(
+            m.workspace_id == ws, m.kind == "property", m.source_column.in_([c for c in columns if may_count(c)])).distinct()):
+        out.setdefault(column, set()).add(concept)
+    return out
 
 
 def _resolve_owner_object(conn: Connection, ws: str, owner_id: str) -> str:
@@ -1114,7 +1124,7 @@ def comparable_rows(conn: Connection, type_id: str) -> Iterator[Any]:
             yield r
 
 
-def _named_after_others(conn: Connection, type_id: str) -> bool:
+def named_after_others(conn: Connection, type_id: str) -> bool:
     """Lines of bills are called by their item, so most names come several times. Two lines for the same item are no duplicates."""
     o = T.objects.c
     of_them = conn.execute(sa.select(sa.func.count(), sa.func.count(o.title.distinct())).where(_comparable(type_id))).one()
@@ -1123,7 +1133,7 @@ def _named_after_others(conn: Connection, type_id: str) -> bool:
 
 def matcher(conn: Connection, type_id: str, key_property: str | None, tuning: Tuning) -> Matcher:
     """The records of a type, ready to be compared."""
-    if key_property is None and not tuning.judge and _named_after_others(conn, type_id):
+    if key_property is None and not tuning.judge and named_after_others(conn, type_id):
         return Matcher([], tuning=tuning)
     return Matcher(((r.id, r.title, r.properties or {}) for r in comparable_rows(conn, type_id)),
                    ignore=[key_property] if key_property else [], tuning=tuning)
@@ -1203,6 +1213,10 @@ def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str]) -> tu
             look_soon(conn, ws, tid)
             later += 1
             continue
+        if not found and key_property is None and conn.execute(sa.select(T.review_tasks.c.id).where(
+                T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "duplicate", T.review_tasks.c.status == "open").limit(1)).first() \
+                and not settings.judge and named_after_others(conn, tid):
+            look_soon(conn, ws, tid)  # which closes what was asked while there were too few records to tell
         flagged += ask_about_all(conn, ws, found, by=settings.judge.needs if settings.judge else ())
     return flagged, later
 
@@ -1296,18 +1310,18 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
     from .modelling import Said, plan_own
     concepts, said = _existing_concepts(conn, ws), Said(conn, ws)
     plain = not_for_keys(conn, ws, file_id) if file_id else None  # None too if it was not made from other tables
-    plans = []
+    plans, kept = [], _kept_counts(conn, ws, {c for t in extraction.tables for c in t.columns})
     for t, prof in zip(extraction.tables, profiles):
         repeats = _repeats_before(conn, ws, t)
         hidden: set[str] = set()  # everyone sees a key, so a column that is hidden from some is none
         while True:
             known = said.known_column(t)
-            plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats, plain=hidden, known=known) if plain is None \
-                else plan_made(t, prof, concepts, repeats, plain | hidden)
+            plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats, plain=hidden, known=known, kept=kept) if plain is None \
+                else plan_made(t, prof, concepts, repeats, plain | hidden, kept)
             if said or said.view:  # what a person wrote down counts more than what the table looks like
                 about = said.concept_of(t.name)
                 if plain is None and ((key := said.key_column(t, prof)) or about != table_concept(t.name)):
-                    plan = plan_own(t, prof, concepts, about, key, repeats, hidden, known)
+                    plan = plan_own(t, prof, concepts, about, key, repeats, hidden, known, kept)
             if plan.key_column is None or plan.key_column in hidden or not said.shows_key(plan):
                 break
             hidden.add(plan.key_column)

@@ -617,8 +617,8 @@ class Said:
 
 
 def plan_own(t: Table, profiles: dict[str, dict], concepts: set[str], about: str, key: str | None, repeats: set[str] | None = None,
-             plain: set[str] | None = None, known: str | None = None) -> TablePlan:
-    return plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, repeats=repeats, plain=plain, own_key=key, about=about, known=known)
+             plain: set[str] | None = None, known: str | None = None, kept: dict[str, set[str]] | None = None) -> TablePlan:
+    return plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, repeats=repeats, plain=plain, own_key=key, about=about, known=known, kept=kept)
 
 
 def misfits(plan: TablePlan, rows: list[dict], normal: Any) -> list[dict]:

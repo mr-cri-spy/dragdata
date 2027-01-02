@@ -109,7 +109,7 @@ def test_numbers_that_do_not_say_of_what(column, paper):
 
 
 @pytest.mark.parametrize("name,concept", [
-    ("Sales Register", "sale"), ("Receipt Vouchers", "receipt"), ("Day Book", "day book"), ("Bills Receivable", "receivable"), ("export1", "voucher entry")])
+    ("Sales Register", "sale"), ("Receipt Vouchers", "receipt"), ("Day Book", "day book"), ("Bills Receivable", "receivable"), ("Sales Lines", "sale line"), ("Line Items", "item"), ("export1", "voucher entry")])
 def test_the_register_says_what_it_holds(name, concept):
     assert paper_concept(name, "Vch No.") == concept
 
@@ -138,3 +138,51 @@ def test_a_list_without_a_key_still_shows_its_duplicates(dg, w):
     dg.upload(w.ws, csv("Shops.csv", "City,Shop Name", *[f"Pune,{n}" for n in names], "Nashik,Kaveri Plywood"))
     with dg.rt.engine.connect() as conn:
         assert conn.execute(sa.select(sa.func.count()).select_from(T.review_tasks).where(T.review_tasks.c.kind == "duplicate")).scalar_one() == 1
+
+
+def test_the_lines_in_a_file_of_sales_lines_link_to_the_sale(dg, w):
+    dg.upload(w.ws, SALES)
+    dg.upload(w.ws, csv("Sales Lines.csv", "Vch No.,Item,Qty", "1,Copper Wire,5", "1,LED Bulb,2", "2,Copper Wire,7"))
+    found = types(w)
+    assert {n: t["object_count"] for n, t in found.items()} == {"Sale": 12, "SaleLine": 3}
+    assert dg.count(T.links) == 3
+
+
+def test_another_number_does_not_take_the_place_of_a_known_voucher_number():
+    rows = [(i, i * 10, 500 + i) for i in range(1, 7)]
+    p = plan("Sales Register", ["Vch No.", "Ref. No.", "Amount"], *rows, concepts={"vch"})
+    assert (p.concept, p.key_column) == ("vch", "Vch No.")
+
+
+def test_rows_from_before_keep_their_identity(dg, w, monkeypatch):
+    """A workspace in which the number of the row is a property already: the same rows in another order are the same records."""
+    from dragdata.datagram import discovery
+    rows = ["Pune,1,late", "Pune,2,paid", "Thane,3,late"]
+    with monkeypatch.context() as m:
+        m.setattr(discovery, "counts_rows", lambda column, profile: False)
+        dg.upload(w.ws, csv("Notes.csv", "City,SNo,Note", *rows))
+    (name, before), = types(w).items()
+    assert before["object_count"] == 3 and "sno" in {p["name"] for p in before["properties"]}
+    dg.upload(w.ws, csv("Notes 2.csv", "City,SNo,Note", *reversed(rows)))
+    assert {n: t["object_count"] for n, t in types(w).items()} == {name: 3}
+
+
+def test_what_was_asked_about_lines_is_closed_when_there_are_enough_to_tell(dg, w):
+    items = ["Copper Wire Roll", "Ceiling Fan White", "Switch Board Panel"]
+
+    def asked():
+        with dg.rt.engine.connect() as conn:
+            q = T.review_tasks.c
+            return conn.execute(sa.select(sa.func.count()).select_from(T.review_tasks).where(q.kind == "duplicate", q.status == "open")).scalar_one()
+    lines = [f"{i // 2},{items[i % 3]},85{i % 3},{i + 5}" for i in range(24)]
+    dg.upload(w.ws, csv("Item wise sales.csv", "Vch No.,Item Name,HSN,Qty", *lines[:9]))
+    assert asked() > 0
+    dg.upload(w.ws, csv("Item wise sales May.csv", "Vch No.,Item Name,HSN,Qty", *lines[9:]))
+    from datetime import timedelta
+
+    from dragdata.datagram import matching
+    with dg.rt.engine.begin() as conn:
+        conn.execute(matching.S.update().values(look_at=T.now() - timedelta(minutes=1)))
+    while matching.look_one(dg.rt.engine):
+        pass
+    assert asked() == 0
