@@ -11,7 +11,8 @@
 * **Or the other system sends its rows**, and the pull reads the table they change: see ``intake``.
 * **Or the newest file of a bucket is read**, where another system leaves one every night: see ``buckets``.
 * **Or a web API is asked for its rows**, page by page: see ``web_pages``.
-* **Public internet only**, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
+* **Or Tally is asked**, when it is open on the same computer: see ``tally``.
+* **Public internet only**, except for Tally, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
   every redirect. Passwords and tokens are stored encrypted and never returned.
 """
 from __future__ import annotations
@@ -32,7 +33,7 @@ import urllib.parse
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Literal
 
 import certifi
@@ -178,6 +179,16 @@ class Bucket(_Config):
         return self
 
 
+class Tally(_Config):
+    """TallyPrime on this same computer, so there is no host to say. Which day is the first stays the same, so that rows do not fall out."""
+    kind: Literal["tally"]
+    port: int = Field(default=9000, ge=1024, le=65535)
+    company: str = Field(default="", max_length=200, pattern=r"^[^\x00-\x1f]*$")
+    what: Literal["sales", "orders", "receipts", "ledgers"] = "sales"
+    since: date
+    _left: int = PrivateAttr(default=0)  # vouchers of this kind without an amount or a number that could be read
+
+
 class Pushed(_Config):
     """Rows that the other system sends (intake.py). There is nothing to fetch, only a table of our own to read."""
     kind: Literal["push"]
@@ -196,8 +207,8 @@ class Pushed(_Config):
 
 
 Database = Postgres | MySQL
-Config = Annotated[Postgres | MySQL | WebFile | WebApi | Bucket, Field(discriminator="kind")]
-Outside = Postgres | MySQL | WebFile | WebApi | Bucket | Pushed
+Config = Annotated[Postgres | MySQL | WebFile | WebApi | Bucket | Tally, Field(discriminator="kind")]
+Outside = Postgres | MySQL | WebFile | WebApi | Bucket | Tally | Pushed
 
 
 def csv_link(url: str) -> str:
@@ -213,6 +224,8 @@ def csv_link(url: str) -> str:
 def host_of(c: Outside) -> str:
     if isinstance(c, Pushed):
         return ""
+    if isinstance(c, Tally):
+        return "localhost"
     return c.host if isinstance(c, Database) else urllib.parse.urlsplit(c.url).hostname or ""
 
 
@@ -463,6 +476,9 @@ def read(c: Outside, secret: str, settings: Settings) -> tuple[bytes, str]:
     if isinstance(c, Bucket):
         from . import buckets  # it builds on this module
         return buckets.read(c, secret, settings)
+    if isinstance(c, Tally):
+        from . import tally  # it builds on this module
+        return tally.read(c, settings)
     if isinstance(c, Pushed):
         return as_csv(*c.table), "csv"
     names, rows = read_database(c, secret, settings.max_rows_per_file, settings.max_file_bytes)
@@ -480,6 +496,9 @@ def look(c: Outside, secret: str, settings: Settings) -> dict:
     if isinstance(c, WebApi):
         from . import web_pages  # it builds on this module
         return web_pages.look(c, secret, settings)
+    if isinstance(c, Tally):
+        from . import tally  # it builds on this module
+        return tally.look(c, settings)
     body, fmt = read(c, secret, settings)
     t = _table(body, fmt, settings)
     seen = {"columns": t.columns, "rows": [[cell(r.get(n)) for n in t.columns] for r in t.rows[:5]]}
@@ -509,7 +528,7 @@ def _table(body: bytes, fmt: str, settings: Settings, pages: bool = False, whole
 def _load(row, settings: Settings) -> tuple[Outside, str]:
     from .assistant import _fernet
     c = row["config"]
-    config: Outside = {"postgres": Postgres, "mysql": MySQL, "push": Pushed, "api": WebApi, "bucket": Bucket}.get(c["kind"], WebFile).model_validate(c)
+    config: Outside = {"postgres": Postgres, "mysql": MySQL, "push": Pushed, "api": WebApi, "bucket": Bucket, "tally": Tally}.get(c["kind"], WebFile).model_validate(c)
     try:
         return config, _fernet(settings).decrypt(row["ciphertext"].encode()).decode()
     except InvalidToken as exc:
@@ -523,6 +542,12 @@ def create(conn: Connection, settings: Settings | None, ws: str, name: str, conf
     s = T.data_sources
     if isinstance(config, Database) and not config.table:
         raise SourceError("Choose a table or view")
+    if isinstance(config, Tally):
+        from . import tally  # it builds on this module
+        if settings is None or not settings.tally:
+            raise SourceError(tally.OFF)
+        if not config.company:
+            raise SourceError("Choose a company")
     names = list(conn.execute(sa.select(s.c.name).where(s.c.workspace_id == ws)).scalars())
     if len(names) >= MAX_PER_WORKSPACE:
         raise SourceError(f"A workspace can have at most {MAX_PER_WORKSPACE} sources")
@@ -609,6 +634,8 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
             got = R.obtain(engine, store, settings, row, config, secret, reader or read)
             if isinstance(config, Bucket) and config._file:
                 got.message = ". ".join(filter(None, [f"Read {config._file}" if config._files == 1 else f"Read {config._files:,} files, the newest is {config._file}", got.message]))
+            if isinstance(config, Tally) and config._left:
+                got.message = ". ".join(filter(None, [f"{config._left:,} {'voucher' if config._left == 1 else 'vouchers'} without a readable number or amount left out", got.message]))
         body, fmt = got.body, got.fmt
         if row["config"]["kind"] in ("postgres", "mysql", "push") and fmt == "csv":  # these have no order of their own
             body = _like_the_last(engine, store, settings, row, body)
@@ -677,6 +704,8 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
         except Exception:
             log.warning("could not remove the unused file of pull %s", row["id"])
     failures = row["failures"] + 1 if out["status"] == "failed" else 0
+    if row["config"]["kind"] == "tally":  # it is closed on many evenings, and that is no reason to give up
+        failures = min(failures, STOP_AFTER_FAILURES - 1)
     every = row["every"] if failures < STOP_AFTER_FAILURES else None
     with engine.begin() as conn:
         # Unless someone asked for another pull or changed the schedule meanwhile.

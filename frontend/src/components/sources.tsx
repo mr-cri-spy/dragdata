@@ -9,7 +9,7 @@ import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
 type Every = "arrival" | "hour" | "day" | "week" | null;
 export interface Run { id: string; status: "loaded" | "unchanged" | "held" | "failed"; message: string; rows: number | null; started_at: string }
-export interface Source { id: string; name: string; config: { kind: "postgres" | "mysql" | "web" | "api" | "bucket" | "push"; host?: string; schema?: string; table?: string; url?: string; bucket?: string; path?: string; key?: string[] }; sent: { rows: number; last_at: string | null; hint: string } | null; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; checks: ChecksOf | null; runs: Run[] }
+export interface Source { id: string; name: string; config: { kind: "postgres" | "mysql" | "web" | "api" | "bucket" | "tally" | "push"; company?: string; what?: string; host?: string; schema?: string; table?: string; url?: string; bucket?: string; path?: string; key?: string[] }; sent: { rows: number; last_at: string | null; hint: string } | null; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; checks: ChecksOf | null; runs: Run[] }
 export interface Feed { record_type: RecordType; mapping: Record<string, string> }
 /** How a web API is asked for the next page, and what has to be said for it. */
 const PAGES: [string, string, string, string][] = [
@@ -22,15 +22,18 @@ const PAGES: [string, string, string, string][] = [
   ["link", "With a Link header", "", ""],
 ];
 export const KEYS: [string, string, string][] = [["bearer", "As a bearer token (most common)", ""], ["header", "In a header of its own", "Name of the header, such as X-Api-Key"], ["basic", "As user:password (Basic)", ""], ["address", "In the address", "Name in the address, such as api_key"]];
-interface Seen { file?: string; files?: number; pages?: { rows_at: string; first: number; second: number }; tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
+interface Seen { companies?: string[]; file?: string; files?: number; pages?: { rows_at: string; first: number; second: number }; tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
 const EVERY: [string, string][] = [["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"], ["", "Only by hand"]];
 const SENT: [string, string][] = [["arrival", "Soon after they arrive"], ...EVERY];
+const TALLY: [string, string][] = [["sales", "Sales invoices"], ["orders", "Sales orders"], ["receipts", "Money received"], ["ledgers", "Ledgers with their balance"]];
+/** 1 April, when the books of a year begin in India. */
+const yearStart = (d = new Date()) => `${d.getFullYear() - (d.getMonth() < 3 ? 1 : 0)}-04-01`;
 interface Door { id: string; token: string; path: string; key: string[] }
 export const TONE = { loaded: "ok", unchanged: "", held: "warn", failed: "bad" } as const;
 
 /** Owners connect a database table or a file on the web. Rendered for owners only; the API enforces it too. */
 export function SourcesPanel({ ws }: { ws: string }) {
-  const state = useApi<{ items: Source[] }>(`/workspaces/${ws}/sources`, [ws]);
+  const state = useApi<{ items: Source[]; tally: boolean }>(`/workspaces/${ws}/sources`, [ws]);
   const [adding, setAdding] = useState(false);
   const [feeding, setFeeding] = useState<Source | null>(null);
   const [checking, setChecking] = useState<Source | null>(null);
@@ -53,7 +56,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
               return (
                 <tr key={s.id}>
                   <td style={{ fontWeight: 500 }}>{s.name}{s.cashflow && <div><Badge tone="ok">In CashFlow</Badge></div>}{s.reading && <div className="xs muted">{[s.reading.steps.length > 0 && `${s.reading.steps.length} cleaning ${s.reading.steps.length === 1 ? "step" : "steps"}`, s.reading.key && "Reads only what changed"].filter(Boolean).join(". ")}</div>}<ChecksBadge of={s.checks} /></td>
-                  <td className="mono xs">{s.config.kind === "push" ? <span className="small" style={{ fontFamily: "inherit" }}>Sent by another system. {s.sent?.last_at ? `${num(s.sent.rows)} ${s.sent.rows === 1 ? "row" : "rows"} now, last sent ${stamp(s.sent.last_at)}` : "Nothing has come yet"}</span> : s.config.kind === "postgres" ? `${s.config.host} ${s.config.schema}.${s.config.table}` : s.config.kind === "mysql" ? `${s.config.host} ${s.config.table}` : s.config.kind === "bucket" ? `${s.config.bucket}/${s.config.path}` : new URL(s.config.url ?? "https://x").hostname}</td>
+                  <td className="mono xs">{s.config.kind === "push" ? <span className="small" style={{ fontFamily: "inherit" }}>Sent by another system. {s.sent?.last_at ? `${num(s.sent.rows)} ${s.sent.rows === 1 ? "row" : "rows"} now, last sent ${stamp(s.sent.last_at)}` : "Nothing has come yet"}</span> : s.config.kind === "postgres" ? `${s.config.host} ${s.config.schema}.${s.config.table}` : s.config.kind === "mysql" ? `${s.config.host} ${s.config.table}` : s.config.kind === "bucket" ? `${s.config.bucket}/${s.config.path}` : s.config.kind === "tally" ? `Tally, ${s.config.company}: ${TALLY.find(([v]) => v === s.config.what)?.[1].toLowerCase()}` : new URL(s.config.url ?? "https://x").hostname}</td>
                   <td><select className="input" aria-label={`Schedule of ${s.name}`} value={s.every ?? ""} disabled={busy} onChange={(e) => run(() => patch(`/workspaces/${ws}/sources/${s.id}`, { every: e.target.value || null }), "Schedule saved").then(state.reload)}>{(s.config.kind === "push" ? SENT : EVERY).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
                     {s.stopped && <div className="xs" style={{ color: "var(--bad)" }}>Stopped after 5 failures in a row</div>}</td>
                   <td className="small">{last ? <><Badge tone={TONE[last.status]}>{last.status}</Badge> {last.rows != null && `${num(last.rows)} ${last.rows === 1 ? "row" : "rows"}, `}<span className="muted">{stamp(last.started_at)}</span>{last.message && <div>{last.message}{last.status === "held" && ". The earlier data is still in use."}</div>}</> : s.config.kind === "push" ? "Waiting for the first rows" : "Waiting for the first pull"}</td>
@@ -75,7 +78,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
       {checking && <ChecksEditor ws={ws} source={checking} onClose={() => setChecking(null)} onSaved={() => { setChecking(null); state.reload(); }} />}
       {reading && <ReadingEditor ws={ws} source={reading} onClose={() => setReading(null)} onSaved={() => { setReading(null); state.reload(); }} />}
       {feeding && <CashFlowFeed ws={ws} source={feeding} onClose={() => setFeeding(null)} onSaved={() => { setFeeding(null); state.reload(); }} />}
-      {adding && <Add ws={ws} onClose={() => setAdding(false)} onSaved={(d) => { setAdding(false); if (d) setDoor(d); state.reload(); }} />}
+      {adding && <Add ws={ws} tally={!!state.data?.tally} onClose={() => setAdding(false)} onSaved={(d) => { setAdding(false); if (d) setDoor(d); state.reload(); }} />}
       {door && <HowToSend door={door} onClose={() => { setDoor(null); state.reload(); }} />}
     </div>
   );
@@ -102,13 +105,14 @@ function HowToSend({ door, onClose }: { door: Door; onClose: () => void }) {
   );
 }
 
-function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSaved: (door?: Door) => void }) {
-  const [f, setF] = useState({ kind: "web", url: "", host: "", port: "5432", database: "", user: "", ca: "", secret: "", at: "", name: "", every: "day", rows: "", secret_in: "bearer", secret_name: "", pages: "one", next: "", param: "", region: "", bucket: "", path: "", all: false });
+function Add({ ws, tally, onClose, onSaved }: { ws: string; tally: boolean; onClose: () => void; onSaved: (door?: Door) => void }) {
+  const [f, setF] = useState({ kind: "web", url: "", host: "", port: "5432", database: "", user: "", ca: "", secret: "", at: "", name: "", every: "day", rows: "", secret_in: "bearer", secret_name: "", pages: "one", next: "", param: "", region: "", bucket: "", path: "", all: false, company: "", what: "sales", since: yearStart() });
   const [seen, setSeen] = useState<Seen | null>(null);
   const [tables, setTables] = useState<{ schema: string; table: string }[]>([]);
   const [skip, setSkip] = useState<string[]>([]);
   const { run, busy } = useAction();
-  const api = f.kind === "api", store = f.kind === "bucket", web = f.kind === "web" || api || store, push = f.kind === "push";
+  const api = f.kind === "api", store = f.kind === "bucket", web = f.kind === "web" || api || store, push = f.kind === "push", books = f.kind === "tally";
+  const [companies, setCompanies] = useState<string[]>([]);
   const [, , where, param] = PAGES.find(([v]) => v === f.pages)!;
   const keyName = KEYS.find(([v]) => v === f.secret_in)![2];
   const unsaid = api && ((keyName && !f.secret_name.trim()) || (where && !f.next.trim()) || (param && !f.param.trim()));
@@ -123,11 +127,12 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
     const [schema, table] = at ? JSON.parse(at) as [string, string] : ["public", ""];
     if (api) return { kind: "api", url: f.url, rows: f.rows.trim(), secret_in: f.secret_in, secret_name: keyName ? f.secret_name.trim() : "", pages: f.pages, next: where ? f.next.trim() : "", param: param ? f.param.trim() : "" };
     if (store) return { kind: "bucket", url: f.url, region: f.region.trim(), bucket: f.bucket.trim(), path: f.path.trim(), user: f.user.trim(), every_file: every, key: every ? key : [] };
+    if (books) return { kind: "tally", port: Number(f.port), company: f.company, what: f.what, since: f.since };
     if (f.kind === "mysql") return { kind: "mysql", host: f.host, port: Number(f.port), database: f.database, user: f.user, table, columns, ca_certificate: f.ca };
     return web ? { kind: "web", url: f.url } : { kind: "postgres", host: f.host, port: Number(f.port), database: f.database, user: f.user, schema, table, columns, ca_certificate: f.ca };
   };
   const look = (at: string) => run(() => post<Seen>(`/workspaces/${ws}/sources/look`, { config: config(at, []), secret: f.secret })).then((r) => {
-    if (r?.tables) setTables(r.tables); else if (r) setSeen(r);
+    if (r?.companies) setCompanies(r.companies); else if (r?.tables) setTables(r.tables); else if (r) setSeen(r);
   });
   const save = () => run(() => post(`/workspaces/${ws}/sources`, {
     name: f.name, every: f.every || null, secret: f.secret,
@@ -136,16 +141,26 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
   return (
     <Modal title="Add source" wide onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      {!push && <button className="btn" disabled={busy || (web ? f.url.length < 9 || !!unsaid || (store && (!f.bucket.trim() || !f.path.trim() || !f.user.trim() || !f.secret || (every && key.length > 3))) : !f.host || !f.database || !f.user)} onClick={() => look(f.at)}>Check</button>}
+      {!push && <button className="btn" disabled={busy || (books ? !f.port || !f.since : web ? f.url.length < 9 || !!unsaid || (store && (!f.bucket.trim() || !f.path.trim() || !f.user.trim() || !f.secret || (every && key.length > 3))) : !f.host || !f.database || !f.user)} onClick={() => look(f.at)}>Check</button>}
       {push ? <button className="btn primary" disabled={busy || !f.name || key.length === 0 || key.length > 3} onClick={open}>Save</button> :
       <button className="btn primary" disabled={busy || !seen || !f.name || seen.columns?.length === skip.length} onClick={save}>Save</button>}
     </>}>
-      <Field label="Where the data is"><select className="input" value={f.kind} onChange={(e) => set({ kind: e.target.value, secret: "", every: e.target.value === "push" ? "arrival" : "day", port: e.target.value === "mysql" ? "3306" : "5432" })}><option value="web">Google Sheet or file on the web</option><option value="bucket">File in a storage bucket (Amazon S3, Cloudflare R2 and others)</option><option value="api">Web API of another system (JSON)</option><option value="postgres">PostgreSQL database</option><option value="mysql">MySQL or MariaDB database</option><option value="push">Another system sends the rows</option></select></Field>
+      <Field label="Where the data is"><select className="input" value={f.kind} onChange={(e) => set({ kind: e.target.value, secret: "", every: e.target.value === "push" ? "arrival" : "day", port: e.target.value === "tally" ? "9000" : e.target.value === "mysql" ? "3306" : "5432" })}>{tally && <option value="tally">Tally on this computer</option>}<option value="web">Google Sheet or file on the web</option><option value="bucket">File in a storage bucket (Amazon S3, Cloudflare R2 and others)</option><option value="api">Web API of another system (JSON)</option><option value="postgres">PostgreSQL database</option><option value="mysql">MySQL or MariaDB database</option><option value="push">Another system sends the rows</option></select></Field>
       {push ? <>
         <p className="small muted">For a system that can call a web address, such as a shop, a form or your own program. You get an address and a token for it.</p>
         <div className="grid-2"><Field label="What the rows are, such as Orders"><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
           <Field label="Loaded"><select className="input" value={f.every} onChange={(e) => setF({ ...f, every: e.target.value })}>{SENT.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field></div>
         <Field label="The column that is different for every row, such as order_id. If it takes two or three together, put commas between them"><input className="input" value={keys} onChange={(e) => setKeys(e.target.value)} /></Field>
+      </> : books ? <>
+        <p className="small muted">TallyPrime has to be open on this computer with your company in it, now and at each pull. DataGram only reads, and nothing in Tally changes.</p>
+        <p className="note-box">In Tally: F1 (Help), Settings, Advanced Configuration. Let TallyPrime act as a Server (or Both), and use the port that it shows.</p>
+        <div className="grid-2">
+          <Field label="Port"><input className="input" inputMode="numeric" value={f.port} onChange={(e) => { set({ port: e.target.value, company: "" }); setCompanies([]); }} /></Field>
+          {companies.length > 0 && <Field label="Company"><select className="input" value={f.company} onChange={(e) => set({ company: e.target.value })}><option value="">Choose one</option>{companies.map((c) => <option key={c} value={c}>{c}</option>)}</select></Field>}
+          <Field label="What to read"><select className="input" value={f.what} onChange={(e) => set({ what: e.target.value })}>{TALLY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+          {(f.what !== "ledgers" || !f.since) && <Field label="From this day on"><input className="input" type="date" value={f.since} onChange={(e) => set({ since: e.target.value })} /></Field>}
+        </div>
+        {!f.company && <p className="small muted">{companies.length ? "Choose the company, then check again to see some rows." : "Check finds the companies that are open."}</p>}
       </> : api ? <>
         <p className="small muted">For a shop, a CRM or a payment service that answers with rows as JSON. Its documentation says how.</p>
         <Field label="Address that lists the rows"><input className="input" type="url" placeholder="https://api.example.com/v1/orders" value={f.url} onChange={(e) => set({ url: e.target.value })} /></Field>
@@ -190,8 +205,8 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
       {seen?.file && <p className="small" data-testid="bucket-file">{every ? <>{num(seen.files ?? 1)} {seen.files === 1 ? "file fits" : "files fit"}. The newest is <code>{seen.file}</code>.</> : <>This is <code>{seen.file}</code>{f.path.includes("*") && ", the newest file that fits"}.</>}</p>}
       {seen?.columns && <>
         <div className="table-wrap"><table className="data" data-testid="source-preview">
-          <thead><tr>{seen.columns.map((c) => <th key={c}>{web ? c : <label className="check"><input type="checkbox" checked={!skip.includes(c)} onChange={(e) => setSkip(e.target.checked ? skip.filter((x) => x !== c) : [...skip, c])} /> {c}</label>}</th>)}</tr></thead>
-          <tbody>{seen.rows?.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j} className={skip.includes(seen.columns![j]) ? "faint" : ""}>{v}</td>)}</tr>)}</tbody>
+          <thead><tr>{seen.columns.map((c) => <th key={c}>{web || books ? c : <label className="check"><input type="checkbox" checked={!skip.includes(c)} onChange={(e) => setSkip(e.target.checked ? skip.filter((x) => x !== c) : [...skip, c])} /> {c}</label>}</th>)}</tr></thead>
+          <tbody>{seen.rows?.length === 0 && <tr><td colSpan={seen.columns.length}>Nothing found. An empty table cannot be loaded.</td></tr>}{seen.rows?.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j} className={skip.includes(seen.columns![j]) ? "faint" : ""}>{v}</td>)}</tr>)}</tbody>
         </table></div>
         <div className="grid-2"><Field label="What the rows are, such as Invoices"><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
           <Field label="Schedule"><select className="input" value={f.every} onChange={(e) => setF({ ...f, every: e.target.value })}>{EVERY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field></div>

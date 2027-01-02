@@ -29,7 +29,7 @@ jobs:
       - name: Install
         run: pip install -e ".[dev]" "pyinstaller>=6.11,<7"
       - name: Tests of what differs on Windows
-        run: pytest -q -n auto tests/datagram/test_on_desktop.py tests/datagram/test_own_computer.py tests/datagram/test_pipeline.py tests/datagram/test_extractors.py tests/datagram/test_sources.py tests/datagram/test_attached.py tests/datagram/test_cashflow.py tests/datagram/test_tally_xml.py tests/datagram/test_tds_check.py tests/datagram/test_library_files.py tests/datagram/test_own_server.py
+        run: pytest -q -n auto tests/datagram/test_on_desktop.py tests/datagram/test_own_computer.py tests/datagram/test_pipeline.py tests/datagram/test_extractors.py tests/datagram/test_sources.py tests/datagram/test_attached.py tests/datagram/test_cashflow.py tests/datagram/test_tally.py tests/datagram/test_tally_xml.py tests/datagram/test_tds_check.py tests/datagram/test_library_files.py tests/datagram/test_own_server.py
       - name: Build the program
         run: python scripts/build_desktop.py
       - name: Use the program, without Python around it
