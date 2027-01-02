@@ -20,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 51
+SCHEMA_VERSION = 52
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -955,6 +955,16 @@ value_periods = sa.Table(
     sa.Column("valid_from", sa.String(10)),
     sa.Column("valid_to", sa.String(10)),  # the last day it is true
     sa.Column("due", sa.String(10), index=True))  # the next day it starts or ends
+
+# A list of how things stood on one day, and the last day it is true because a later one of its kind came, see ``day_sheets``.
+day_sheets = sa.Table(
+    "day_sheets", metadata,
+    sa.Column("dataset_id", sa.String(40), sa.ForeignKey("datasets.id", ondelete="CASCADE"), primary_key=True),
+    _ws(),
+    sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("series", sa.String(100), nullable=False),
+    sa.Column("day", sa.String(10), nullable=False),
+    sa.Column("until", sa.String(10)))
 
 # While a value, or every value of a file, did not count. Without ``until`` it still does not.
 knowledge_gaps = sa.Table(

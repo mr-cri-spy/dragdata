@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import hashlib
 import io
+import json
 import re
 import warnings
 from collections import Counter
+from collections.abc import Iterable
 from decimal import Decimal
 
 from ..profiling import is_null, marked_as, parse_date, parse_number, read_number
@@ -125,6 +128,7 @@ def leave_out_signatures(table: Table) -> Table:
 _MONTH_NAMES = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _A_MONTH = re.compile(r"(?<![a-z])(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|"
                       r"nov(?:ember)?|dec(?:ember)?)[\s,.'’/-]*(20\d\d|\d\d)(?!\d)", re.I)
+_MONTH_WORD = re.compile(r"jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?")
 _FOR_MONTH = re.compile(r"\b(?:for|month)\b", re.I)
 _LIFE = {"birth", "joining", "leaving", "exit", "expiry"}  # dates of a person or a thing, not of the row
 
@@ -134,7 +138,7 @@ def keep_month(table: Table, above: list) -> Table:
     sheet of November would read as news about the same rows. So it becomes a column, unless the rows have a date or a month of their own."""
     lines = [" ".join(str(c) for c in row if not is_null(c)) for row in above]
     said = {(int(y) % 100, _MONTH_NAMES.index(m[:3].lower()) + 1) for line in lines if _FOR_MONTH.search(line) for m, y in _A_MONTH.findall(line)}
-    named = [set(re.findall(r"[a-z]+", c.lower())) for c in table.columns]
+    named = [_said_words([c]) for c in table.columns]
     if len(said) != 1 or not table.rows or any(n & {"date", "dt", "month", "period"} and not n & _LIFE for n in named):
         return table
     (year, month), = said
@@ -144,8 +148,78 @@ def keep_month(table: Table, above: list) -> Table:
     return table
 
 
+_AS_ON = re.compile(r"\bas\s+(?:on|at|of)\b(?:\s+date)?[\s:\-]*(\d{4}-\d\d-\d\d|\d{1,2}(?:st|nd|rd|th)?[\s./-]*(?:\d{1,2}|[a-z]{3,9})[\s.,'’/-]*\d{2,4}"
+                    r"|[a-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})(?!\d)", re.I)
+_OWED = {"outstanding", "outstandings", "pending", "overdue", "receivable", "receivables", "payable", "payables", "ageing", "aging", "unpaid"}
+_STANDS = {*_OWED, "due", "dues", "stock", "stocks", "inventory", "balance", "balances", "closing"}
+_EVENT = {"date", "dt"}  # of something that happened, unless it is in a person's life or still to come
+
+
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
+_ORDINAL = re.compile(r"(?<![^\W_])\d{1,2}(?:st|nd|rd|th)(?![^\W_])", re.I)
+
+
+def _said_words(texts: list[str]) -> set[str]:
+    """Also of a name such as PostingDate, in which only the capitals tell the words apart."""
+    return set(re.findall(r"[a-z]+", _CAMEL.sub(" ", " ".join(texts)).lower()))
+
+
+def _one_day(text: str) -> str | None:
+    """Titles write a day in more ways than columns do, as in 31st Oct'26 or October 31, 2026."""
+    parts = re.findall(r"\d+|[a-z]+", re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", text.lower()))
+    if len(parts) != 3:  # 31102026, or a number that is no day, as in "Stock as of 12500"
+        return None
+    if not re.fullmatch(r"\d{4}", parts[0]):
+        first, second, year = parts
+        if first.isalpha():
+            first, second = second, first
+        parts = [f"20{year}" if len(year) == 2 else year, second, first]
+    return parse_date("-".join(p[:3].title() if p.isalpha() else p.zfill(2) for p in reversed(parts)))
+
+
+def _nothing(row: Iterable) -> bool:
+    """A total of zero with no row above it: nobody owes anything."""
+    first, *rest = [str(v).strip() for v in row if not is_null(v)] or [""]
+    return bool(_TOTAL.fullmatch(first)) and all(read_number(v) == 0 for v in rest)
+
+
+def _only_names(rows: list) -> int | None:
+    """The last row, if nothing but the column names stands below lines such as "Ageing as on 30-Nov-2026". On that day nobody owed anything.
+    A total of zero can follow."""
+    rows = rows[:-1] if 1 < len(rows) < 17 and _nothing(rows[-1]) else rows
+    filled = [[str(c) for c in r if c is not None and str(c).strip()] for r in rows[:16]]
+    if not 1 < len(rows) < 16 or len(filled[-1]) < 2 or not _names(rows[-1]) or any(len(f) > 1 for f in filled[:-1]):
+        return None
+    return len(rows) - 1 if any(_one_day(m) for f in filled[:-1] for m in _AS_ON.findall(f[0])) else None
+
+
+def keep_day(table: Table, above: list) -> Table:
+    """A line above the names such as "Ageing as on 31-Oct-2026" says that the list tells how things stood on that day, and the next one
+    takes its place. Only a list of what is owed, in stock or left is read so. A register or a statement "as on" a day tells
+    what happened until then, and that stays true."""
+    lines = [" ".join(str(c) for c in row if not is_null(c)) for row in above]
+    found = {d for line in lines for m in _AS_ON.findall(line) if (d := _one_day(m))}
+    if len(found) != 1:
+        return table
+    names = [_said_words([c]) for c in table.columns]
+    titles = _said_words([*lines, table.name])
+    said = titles | set().union(*(n for n in names if not n & _EVENT))
+    happened = any(n & _EVENT and not n & {*_LIFE, "due"} for n in names)
+    booked = any(n & {"debit", "credit", "withdrawal", "withdrawals", "deposit", "deposits", "narration"} for n in names)
+    if not said & (_OWED if happened else _STANDS) or (happened and booked):
+        return table
+    table.as_on = str(found.pop())[:10]
+    if len(table.rows) == 1 and _nothing(table.rows[0].values()):
+        table.rows, table.locations = [], []
+    lasting = [*lines, table.name, table.part, *table.columns]  # the name of an only sheet is not in the name of the table
+    words = [w for t in lasting for w in re.findall(r"[^\W\d_]+", _A_MONTH.sub(" ", _ORDINAL.sub(" ", _AS_ON.sub(" ", t))).lower()) if not _MONTH_WORD.fullmatch(w)]
+    table.series = hashlib.sha256(json.dumps(words, ensure_ascii=False).encode()).hexdigest()[:32]
+    table.notes.append(f"The list tells how things stood on {table.as_on}. A later list of the same kind takes its place, and this day can still be asked for")
+    return table
+
+
 def _finished(table: Table, above: list) -> Table:
-    return keep_month(leave_out_totals(leave_out_signatures(leave_out_footer(table))), above)
+    return keep_day(keep_month(leave_out_totals(leave_out_signatures(leave_out_footer(table))), above), above)
 
 
 def decode_text(data: bytes) -> tuple[str, str]:
@@ -298,6 +372,8 @@ def _heading(rows: list, h: int) -> tuple[list, int, list[str]]:
 
 def _below_title(rows: list, start: int) -> int:
     """The row with the column names, if ``start`` is only a title. A title such as "Period, Jan 2026" ends early."""
+    if (last := _only_names(rows)) is not None:
+        return last
     found = _by_width(rows, start)
     return found if found != start else _under_labels(rows, start)
 

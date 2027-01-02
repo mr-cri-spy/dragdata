@@ -72,16 +72,21 @@ def standing(conn: Connection, record_ids: Iterable[str], on: str) -> dict[str, 
     """For each dated record: its period row and ``state`` on that day.
 
     ``true``, or ``past`` or ``future``. ``nearest`` marks the row to take a name from when none is true.
+    The rows of one file are one history, but each list for one day stands for itself: the stock of two godowns in two
+    sheets does not take turns.
     """
     wanted, groups = set(record_ids) - {None}, set()
+    sheet = T.day_sheets.c.dataset_id.label("sheet")
+    dated = T.value_periods.outerjoin(T.records, T.records.c.id == P.record_id).outerjoin(
+        T.day_sheets, T.day_sheets.c.dataset_id == T.records.c.dataset_id)
     for part in _parts(wanted):
-        groups.update(tuple(r) for r in conn.execute(sa.select(P.file_id, P.object_id).where(P.record_id.in_(part))))
+        groups.update(tuple(r) for r in conn.execute(sa.select(P.file_id, P.object_id, sheet).select_from(dated).where(P.record_id.in_(part))))
     if not groups:
         return {}
     rows: dict[tuple, list] = defaultdict(list)
-    for part in _parts({oid for _, oid in groups}):
-        for r in conn.execute(sa.select(T.value_periods).where(P.object_id.in_(part))).mappings():
-            rows[r["file_id"], r["object_id"]].append(r)
+    for part in _parts({oid for _, oid, _ in groups}):
+        for r in conn.execute(sa.select(T.value_periods, sheet).select_from(dated).where(P.object_id.in_(part))).mappings():
+            rows[r["file_id"], r["object_id"], r["sheet"]].append(r)
     out = {}
     for group in groups:
         started = [r for r in rows[group] if (r["valid_from"] or "") <= on]
