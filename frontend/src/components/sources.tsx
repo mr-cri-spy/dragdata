@@ -30,8 +30,8 @@ const TALLY: [string, string][] = [["sales", "Sales invoices"], ["orders", "Sale
 /** 1 April, when the books of a year begin in India. */
 const yearStart = (d = new Date()) => `${d.getFullYear() - (d.getMonth() < 3 ? 1 : 0)}-04-01`;
 /** orders-2027-01-02.csv as orders-*.csv, for the files that come after it. Empty if its name has no number. */
-const wider = (path: string) => {
-  const cut = path.lastIndexOf("/") + 1, m = /^(.*?)\d(?:.*\d)?(.*?)(\.[^.]+(?:\.gz)?)$/i.exec(path.slice(cut));
+const wider = (typed: string) => {
+  const path = typed.replace(/\\/g, "/"), cut = path.lastIndexOf("/") + 1, m = /^(.*?)\d(?:.*\d)?(.*?)(\.[^.]+(?:\.gz)?)$/i.exec(path.slice(cut));
   return m && !path.includes("*") ? `${path.slice(0, cut)}${m[1]}*${m[2]}${m[3]}` : "";
 };
 interface Door { id: string; token: string; path: string; key: string[] }

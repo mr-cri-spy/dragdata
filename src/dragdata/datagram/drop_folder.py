@@ -10,10 +10,10 @@
 from __future__ import annotations
 
 import os
-import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import BinaryIO
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
@@ -75,11 +75,11 @@ def fitting(c: S.Folder, settings: Settings) -> list[Mark]:
     n, out, places = [0], [], [(top, "")]
     parts = c.path.split("/")
     for i, part in enumerate(parts):
-        fits = re.compile(".*".join(map(re.escape, part.split("*"))), re.IGNORECASE | re.DOTALL)
+        pieces = part.lower().split("*")
         last, deeper = i == len(parts) - 1, []
         for at, before in places:
             for e in _inside(at, n):
-                if not fits.fullmatch(e.name) or _leads_out(top, e):
+                if not B.fits(pieces, e.name.lower()) or _leads_out(top, e):
                     continue
                 try:
                     if not last and e.is_dir():
@@ -102,23 +102,35 @@ def _readable(name: str) -> bool:
         return False
 
 
-def _whole(at: Path, name: str, most: int) -> bytes:
-    """Its content once it has stopped changing."""
-    last: tuple[int, int] | None = None
+def _same(top: Path, at: Path, f: BinaryIO) -> bool:
+    """Whether the open file is the one in the folder. Someone can put a link in its place after the folder was looked at.
+    Both are asked as open files, because Windows can answer otherwise for a name."""
+    real = at.resolve()
+    if not real.is_relative_to(top):
+        return False
+    with open(real, "rb") as g:
+        return os.path.samestat(os.fstat(f.fileno()), os.fstat(g.fileno()))
+
+
+def _whole(top: Path, name: str, last: tuple[int, int], most: int) -> bytes:
+    """Its content, once two looks with a pause between them found it the same. ``last`` is how the first one found it."""
+    at = top / name
     for n in range(TRIES):
         if n:
             time.sleep(PAUSE)
         try:
             s = os.stat(at)
             was, last = last, (s.st_mtime_ns, s.st_size)
-            if was != last and abs(time.time() - s.st_mtime) < 2 * PAUSE:
+            if was != last:
                 continue  # it was written just now, perhaps not all of it
             with open(at, "rb") as f:
+                if not _same(top, at, f):
+                    continue
                 body = f.read(most + 1)
             after = os.stat(at)
         except PermissionError:
             continue
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             raise S.SourceError(f"{name} could not be read. Was it moved away?") from exc
         if len(body) > most:
             raise S.SourceError(f"{name} is larger than {most // (1024 * 1024)} MB")
@@ -131,16 +143,16 @@ def read(c: S.Folder, settings: Settings) -> tuple[bytes, str]:
     if not c.path:
         raise S.SourceError("Say which file of the folder")
     top, most = root(settings), settings.max_file_bytes
-    names = [name for _, name, _ in fitting(c, settings)]
-    if not c.every_file:
-        del names[:-1]
+    found = {name: (changed, size) for changed, name, size in fitting(c, settings)[0 if c.every_file else -1:]}
+    names = list(found)
     if len(names) > B.MAX_FILES:
         raise S.SourceError(f"{len(names):,} files fit {c.path}, and at most {B.MAX_FILES} can be read together. Write more of the name before the *")
     c._file, c._files = names[-1], len(names)
     kinds = [B._kind(name) for name in names]
+    time.sleep(PAUSE)  # once for all of them
 
     def one(name: str, packed: bool) -> bytes:
-        body = _whole(top / name, name, most)
+        body = _whole(top, name, found[name], most)
         return B._unpacked(body, most) if packed else body
     if not c.every_file:
         return one(names[0], kinds[0][1]), kinds[0][0]
@@ -190,13 +202,14 @@ class Watch:
                 found = fitting(c, self.settings)
             except S.SourceError:  # the next pull says so. Nothing has arrived
                 self.last.pop(sid, None)
+                self.taken.pop(sid, None)  # the pull may have met the same, so what comes back is asked for again
                 continue
             now = c.path, found if c.every_file else found[-1:]
             settled, self.last[sid] = self.last.get(sid) == now, now
             had = self.taken.get(sid)
             if not settled or had == now:
                 continue
-            if had and not c.every_file and now[1][0] < had[1][0]:
+            if had and not c.every_file and now[1][0] < had[1][0] and now[1][0][1] != had[1][0][1]:
                 continue  # the newest was moved away. An older one is no news
             with self.engine.begin() as conn:
                 conn.execute(T.data_sources.update().where(s.id == sid, s.every == S.ARRIVAL).values(next_run_at=T.now()))

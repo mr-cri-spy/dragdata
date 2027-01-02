@@ -35,6 +35,7 @@ from .own_computer import APP, ROOM, make_keys, new_password
 
 DATABASE, FILES, PORT = "datagram.db", "files", 8765
 FOLDER = "folder"  # says which one files are loaded from
+FILES_FROM = "DataGram files"  # unless it says another
 RUNNING = "DataGram is open. Close its window first"
 
 
@@ -75,7 +76,7 @@ def files_from(at: Path) -> Path:
         said = (at / FOLDER).read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         said = ""
-    return Path(said) if said else (at if os.environ.get("DATAGRAM_HOME") else Path.home()) / "DataGram files"
+    return Path(said) if said else (at if os.environ.get("DATAGRAM_HOME") else Path.home()) / FILES_FROM
 
 
 def choose_folder(at: Path, chosen: Path) -> Path:
@@ -85,7 +86,8 @@ def choose_folder(at: Path, chosen: Path) -> Path:
         raise Stop(f"There is no folder {chosen}") from exc
     if not chosen.is_dir():
         raise Stop(f"{chosen} is a file. Say the folder that it is in")
-    if at.resolve().is_relative_to(chosen):
+    own = at.resolve()
+    if own.is_relative_to(chosen) or chosen.is_relative_to(own) and not chosen.is_relative_to(own / FILES_FROM):
         raise Stop("DataGram keeps its own data in there. Choose a smaller folder, with only the files to load")
     at.mkdir(parents=True, exist_ok=True, mode=0o700)
     (at / FOLDER).write_text(str(chosen), encoding="utf-8")

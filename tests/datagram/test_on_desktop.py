@@ -61,12 +61,16 @@ def test_it_keeps_everything_in_one_folder_and_the_keys_stay(at):
 
 def test_the_folder_for_files_is_chosen_at_the_computer(at, tmp_path, capsys):
     (tmp_path / "exports").mkdir()
+    for own in (D.FILES, "before-1", D.FILES_FROM):
+        (at / own / "ws").mkdir(parents=True)
     assert D.main(["folder", str(tmp_path / "exports")]) == 0 and D.files_from(at) == (tmp_path / "exports").resolve()
     D.prepare(at)
     assert os.environ["DATAGRAM_FOLDER"] == str((tmp_path / "exports").resolve())
-    for wrong, said in ((tmp_path, "its own data"), (at, "its own data"), (tmp_path / "none", "no folder"), (at / "app.json", "is a file")):
+    for wrong, said in ((tmp_path, "its own data"), (at, "its own data"), (at / D.FILES, "its own data"),
+                        (at / D.FILES / "ws", "its own data"), (at / "before-1", "its own data"), (tmp_path / "none", "no folder"), (at / "app.json", "is a file")):
         assert D.main(["folder", str(wrong)]) == 1 and said in capsys.readouterr().err
     assert D.files_from(at) == (tmp_path / "exports").resolve()
+    assert D.main(["folder", str(at / D.FILES_FROM)]) == 0 and D.files_from(at) == (at / D.FILES_FROM).resolve()
 
 
 def test_a_backup_goes_back_with_its_keys_and_what_was_there_is_kept(at, tmp_path, capsys):

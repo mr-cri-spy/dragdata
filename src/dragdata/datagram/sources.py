@@ -725,6 +725,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                     did += f". Left out: {F.reasons(skipped)}"
                 out["message"] = f"{message}. {did}" if message else did
     except X.NotYet:  # a table it reads, or its own last result, is still being loaded
+        _let_go(store, key, row["id"])
         with engine.begin() as conn:
             again = I.not_yet(conn, row["id"], T.now()) if row["every"] == ARRIVAL and row["config"]["kind"] == "push" else T.now() + SOON
             conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(next_run_at=again))
@@ -741,11 +742,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
         out["message"] = f"Something went wrong ({type(exc).__name__})"
         if out["status"] in ("loaded", "unchanged"):  # the file itself is safe
             out["message"] = f"CashFlow could not be updated ({type(exc).__name__}). The next pull tries again"
-    if key:
-        try:
-            store.delete(key)
-        except Exception:
-            log.warning("could not remove the unused file of pull %s", row["id"])
+    _let_go(store, key, row["id"])
     failures = row["failures"] + 1 if out["status"] == "failed" else 0
     if row["config"]["kind"] in ("tally", "folder"):  # closed on many evenings, or on a disk that is not plugged in: no reason to give up
         failures = min(failures, STOP_AFTER_FAILURES - 1)
@@ -786,6 +783,15 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
     return row["id"]
 
 
+def _let_go(store: ObjectStore, key: str | None, source_id: str) -> None:
+    """Removes the file that a pull wrote and did not use."""
+    if key:
+        try:
+            store.delete(key)
+        except Exception:
+            log.warning("could not remove the unused file of pull %s", source_id)
+
+
 def _like_the_last(engine: Engine, store: ObjectStore, settings: Settings, src, body: bytes) -> bytes:
     with engine.connect() as conn:
         last = in_use(conn, src, f"{src['name']}.csv")
@@ -822,7 +828,7 @@ def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fm
     from .combine import keep, same_as_before
     f, ws = T.files, src["workspace_id"]
     digest = hashlib.sha256(body).hexdigest()
-    before = in_use(conn, src, name)
+    before = in_use(conn, src, name, wait=src["config"]["kind"] in ("tables", "push", "folder"))  # another worker may have been quicker
     if before and before.sha256 == digest and (made is None or same_as_before(conn, before.id, made)):
         if made:  # the same rows, perhaps made from newer records
             keep(conn, ws, src["id"], before.id, made)

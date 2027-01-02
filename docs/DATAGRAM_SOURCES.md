@@ -143,9 +143,12 @@ the same from one look to the next. Every hour, day or week works too.
 - **It only reads.** Nothing in the folder is changed, moved or deleted.
 - `*` stands for a part of one name, never for a folder. Capital letters make no difference. Hidden files, and those that Excel makes
   beside an open one, are passed over. CSV, JSON, Excel and Parquet files are read, also packed as `.gz`.
-- A file that is still being written is tried again after 5 minutes. A folder that is not there, such as on a disk that is not plugged in, fails the
+- A file that changes from one second to the next is still being written, and is tried again after 5 minutes. A program that stops for longer
+  in the middle cannot be told from one that is done. Let it write under a name that begins with a dot, such as `.orders.csv`, and rename the
+  file at the end.
+- A folder that is not there, such as on a disk that is not plugged in, fails the
   pull and the earlier data stays. This source does not stop after 5 failures.
-- If the newest file is taken away, that alone loads nothing. A later pull, also the one when DataGram starts again, then reads the newest that
+- An older copy that is put back under the name of the newest file is loaded. If the newest file is taken away, that alone loads nothing. A later pull, also the one when DataGram starts again, then reads the newest that
   is left. So leave the newest one there. When every file is read, the rows of a file that is taken away go too.
 - At most 400 files are read together, and the [limits of one pull](#limits) hold for all of them.
 
