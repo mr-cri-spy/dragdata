@@ -121,3 +121,28 @@ def test_a_corrected_sheet_with_a_column_for_each_month(w):
     for name, may in (("Sales.csv", 5), ("Sales corrected.csv", 6)):
         w.dg.upload(w.ws, [(name, f"Customer,Apr-26,May-26,Jun-26\nAsha,1,2,3\nBala,4,{may},6\n".encode())])
     assert len(twice(w)) == 1 and "has 1 of these" in twice(w)[0]
+
+
+@pytest.mark.parametrize("serial", ["", "Sr No,"])
+def test_people_known_only_by_a_number_are_told_too(w, serial):
+    for name, rows in (("Pay.csv", [("7,", 101, 500), ("8,", 102, 600)]), ("Pay final.csv", [("1,", 101, 550), ("2,", 102, 600)])):
+        said = "".join(f"2026-10-01,{n if serial else ''}{code},{pay}\n" for n, code, pay in rows)
+        w.dg.upload(w.ws, [(name, f"Month,{serial}Emp Code,Net Pay\n{said}".encode())])
+    assert len(twice(w)) == 1 and "has 1 of these" in twice(w)[0]
+
+
+@pytest.mark.parametrize("head, first, second, told", [
+    ("Month,Year", "10,2026", "11,2026", 0), ("Month,Year", "10,2026", "10,2027", 0), ("Month,Year", "10,2026", "10,2026", 1),
+    ("Month,Financial Year", "10,2026", "10,2027", 0)])
+def test_a_month_and_a_year_as_numbers_are_kept_apart(w, head, first, second, told):
+    for name, when, pay in (("Pay.csv", first, 500), ("Pay final.csv", second, 550)):
+        w.dg.upload(w.ws, [(name, f"{head},Employee,City,Net Pay\n{when},Ravi Kale,Goa,{pay}\n{when},Sana Shaikh,Pune,600\n".encode())])
+    assert len(twice(w)) == told
+
+
+def test_a_replaced_correction_keeps_no_warning(w):
+    w.dg.upload(w.ws, [("Salary Oct.csv", salaries(OCT))])
+    w.dg.upload(w.ws, [("Salary Oct final.csv", salaries(OCT, 500))])
+    assert len(twice(w)) == 1
+    w.dg.upload(w.ws, [("Salary Oct final.csv", salaries(OCT) + b"\n")])
+    assert ask(w, "total net pay").startswith("50,000") and not twice(w)
