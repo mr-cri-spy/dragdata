@@ -97,7 +97,18 @@ class WebhookBody(BaseModel):
 
 class LookBody(BaseModel):
     config: S.Config
-    secret: str = Field(default="", max_length=4000, pattern=r"^[^\x00-\x1f]*$")
+    secret: str = Field(default="", max_length=16_000)
+
+    @model_validator(mode="after")
+    def _one_line(self) -> LookBody:
+        """A password is one line. Only a private key for SFTP has several."""
+        if self.config.kind == "sftp":
+            self.secret = self.secret.replace("\r\n", "\n")
+        elif len(self.secret) > 4000:
+            raise ValueError("the password or key is too long")
+        if any(ch < " " and not (ch == "\n" and self.config.kind == "sftp") for ch in self.secret):
+            raise ValueError("the password or key holds a line break or another sign that cannot be in one")
+        return self
 
 
 class SourceBody(LookBody):

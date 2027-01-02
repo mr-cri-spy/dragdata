@@ -10,6 +10,7 @@ Integrations, "Scheduled pulls". It uses no paid service.
 | A file on the web | A CSV, JSON or Excel file at an HTTPS address, with an optional access token |
 | A storage bucket | The [newest file that fits a path](#the-newest-file-of-a-bucket), in Amazon S3, Cloudflare R2, Backblaze B2, MinIO or another store with the same protocol |
 | An email | The file that one sender [attaches to mails](#a-file-that-comes-by-email), such as the daily report of a shop or a branch |
+| An SFTP server | The newest file that fits a path, or every one, [as banks and couriers leave them](#a-file-on-an-sftp-server) |
 | A web API | The rows that another system answers with as JSON, [page by page](#rows-from-a-web-api) |
 | Google Sheet | One tab, through its share link. The sheet must be open to anyone with the link |
 | Tally | Sales, orders, receipts or ledgers of a company that is [open in TallyPrime](#tally-on-the-same-computer), on the same computer only |
@@ -79,6 +80,23 @@ but one with believable numbers is not.
 Gmail needs an [app password](https://support.google.com/accounts/answer/185833), which accounts with 2-Step Verification can make. Microsoft 365 and
 Outlook.com [take no passwords from other programs any more](https://learn.microsoft.com/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online),
 so they cannot be read yet. A rule there can forward the report to another mailbox. The sender that counts is then the one that the forwarded mail shows.
+
+## A file on an SFTP server
+
+Banks, couriers, payment companies and older business systems often leave a file on an SFTP server every night. Give the server, the user and the
+path, such as `out/orders-*.csv`:
+
+- **First the server is confirmed.** "Check" shows the fingerprint of its key (`SHA256:...`). Compare it with the one that whoever runs the server gives
+  you, and choose it. Nobody else vouches for an SFTP server, as others do for a web address. Until then neither the user nor the password is sent,
+  and later a server with another key gets neither. If the key was changed on purpose, delete the source and add it again.
+- **Sign in** with a password or a private key. The key has to be in the OpenSSH or PEM form and without a password of its own. A key from PuTTY has to be
+  exported as an OpenSSH key first. A server that also asks for a code each time cannot be used.
+- The path begins where the login starts, or at the top if it begins with a `/`. A `*`, the kinds of file, and "Every file, as each holds only some
+  rows" work as for a [bucket](#the-newest-file-of-a-bucket). Capitals matter. Hidden files are passed over.
+- A file that changes while it is read is left alone, and tried again five minutes later.
+- Nothing on the server is changed, moved or deleted. Old files are for whoever runs it to remove.
+
+FTP and FTPS are not supported. Plain FTP would send the password for everybody on the way to read.
 
 ## Rows from a web API
 
@@ -313,7 +331,7 @@ Good to know:
 - The server must be on the public internet and its TLS certificate must be valid. A provider that
   signs its own certificate needs its CA certificate pasted in. A database that offers no TLS is refused before the login is sent.
 - Addresses are checked and pinned as for [webhooks](DATAGRAM_ACTIONS.md), also at every redirect. An
-  access token is never sent on to another host. A mailbox is read over TLS only, on port 993. The secret key of a bucket is not sent at all: it signs each request,
+  access token is never sent on to another host. A mailbox is read over TLS only, on port 993. An SFTP server is known by the key that an owner confirmed. The secret key of a bucket is not sent at all: it signs each request,
   for one minute.
 - Passwords and tokens are stored encrypted, and never shown again.
 - Only owners can see or change sources. Each change and check is in the audit log.
@@ -358,6 +376,7 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
 - Reading a real Google Sheet has not been tested, because the test environment cannot reach Google.
   PostgreSQL, MariaDB 10.11 and MySQL 8.0 were tested over verified TLS against a local server, not at a provider.
 - Mailboxes were tested over verified TLS against a stand-in and against a local Dovecot server, not at Gmail or another provider.
+- SFTP was tested against a stand-in and against a local OpenSSH server, with a password and with keys, not at a bank or another provider.
 - Buckets were tested against a local store that checks signatures (Versity S3 Gateway) and with the example that Amazon
   publishes for them, not at Amazon or another provider.
 

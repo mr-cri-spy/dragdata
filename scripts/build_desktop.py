@@ -14,6 +14,7 @@ if not (ROOT / "src/dragdata/static/app/index.html").exists():
 PyInstaller.__main__.run([
     str(ROOT / "scripts/desktop_entry.py"), "--name", "DataGram", "--console", "--noconfirm", "--clean",
     "--paths", str(ROOT / "src"), "--collect-data", "dragdata", "--collect-submodules", "dragdata", "--collect-submodules", "uvicorn",
+    "--copy-metadata", "paramiko",  # it asks for its own version
     # Some modules read a file of the program: the free check, and the one for a company's own server.
     "--add-data", f"{ROOT / 'src/dragdata/datagram/*.py'}{os.pathsep}dragdata/datagram",
     "--python-option", "X utf8", "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build/desktop"), "--specpath", str(ROOT / "build")])

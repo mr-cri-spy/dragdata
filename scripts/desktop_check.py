@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -95,6 +96,11 @@ def main(command: list[str]) -> None:
             leave = Path(tmp) / "one" / "DataGram files"
             (leave / "Orders-1.csv").write_bytes(CSV.replace(b"INV", b"ORD"))
             assert one.ask("POST", f"workspaces/{ws}/sources/look", {"config": {"kind": "folder"}})["names"] == ["Orders-1.csv"]
+            try:  # the library for SFTP is in the program, if it comes as far as the address
+                one.ask("POST", f"workspaces/{ws}/sources/look", {"config": {"kind": "sftp", "host": "localhost", "user": "a", "path": "a.csv"}})
+                raise AssertionError("an address of this computer was asked")
+            except urllib.error.HTTPError as exc:
+                assert "public internet" in exc.read().decode()
             one.ask("POST", f"workspaces/{ws}/sources", {"name": "Orders", "config": {"kind": "folder", "path": "orders-*.csv"}, "every": "arrival"})
             one.until_loaded(ws, "Orders-1.csv")
             (leave / "Orders-2.csv").write_bytes(CSV.replace(b"INV", b"ORD") + b"ORD-3,Asha Traders,50\n")
