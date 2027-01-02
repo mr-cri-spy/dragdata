@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { del, patch, post, put } from "../api";
 import { num, stamp } from "../format";
@@ -130,8 +130,9 @@ function Add({ ws, tally, folder, onClose, onSaved }: { ws: string; tally: boole
   const every = f.all && (mail || f.path.includes("*"));
   const open = () => run(() => post<Door>(`/workspaces/${ws}/sources/push`, { name: f.name, key, every: f.every || null }), "Table added. It waits for the first rows.")
     .then((r) => { if (r) onSaved({ ...r, key }); });
-  /** Any change to the connection makes the last check out of date. */
-  const set = (c: Partial<typeof f>) => { setF({ ...f, ...c, ...("at" in c ? {} : { at: "" }) }); setSeen(null); setSkip([]); if (!("at" in c)) setTables([]); };
+  /** Any change to the connection makes the last check out of date, and also the one that is still on its way. */
+  const turn = useRef(0);
+  const set = (c: Partial<typeof f>) => { turn.current += 1; setF({ ...f, ...c, ...("at" in c ? {} : { at: "" }) }); setSeen(null); setSkip([]); if (!("at" in c)) setTables([]); };
   /** Another server has another key. */
   const moved = (c: Partial<typeof f>) => { set({ ...c, print: "" }); setPrints([]); };
   const config = (at: string, columns: string[]) => {
@@ -145,9 +146,10 @@ function Add({ ws, tally, folder, onClose, onSaved }: { ws: string; tally: boole
     if (f.kind === "mysql") return { kind: "mysql", host: f.host, port: Number(f.port), database: f.database, user: f.user, table, columns, ca_certificate: f.ca };
     return web ? { kind: "web", url: f.url } : { kind: "postgres", host: f.host, port: Number(f.port), database: f.database, user: f.user, schema, table, columns, ca_certificate: f.ca };
   };
-  const look = (at: string) => run(() => post<Seen>(`/workspaces/${ws}/sources/look`, { config: config(at, []), secret: sftp && !f.print ? "" : f.secret })).then((r) => {
+  const look = (at: string) => { const asked = turn.current; return run(() => post<Seen>(`/workspaces/${ws}/sources/look`, { config: config(at, []), secret: sftp && !f.print ? "" : f.secret })).then((r) => {
+    if (asked !== turn.current) return;
     if (r?.host_keys) setPrints(r.host_keys); else if (r?.companies) setCompanies(r.companies); else if (r?.tables) setTables(r.tables); else if (r) setSeen(r);
-  });
+  }); };
   const list = () => { run(() => post<Seen>(`/workspaces/${ws}/sources/look`, { config: { kind: "folder" } })).then((r) => { if (r?.names) setNames(r.names); }); };
   const save = () => run(() => post(`/workspaces/${ws}/sources`, {
     name: f.name, every: f.every || null, secret: f.secret,
