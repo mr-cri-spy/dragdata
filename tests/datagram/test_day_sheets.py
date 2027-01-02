@@ -1,14 +1,16 @@
 """Lists of how things stood on one day, such as dues or stock: the next one takes its place. All names are made up."""
 from __future__ import annotations
 
+import io
 from itertools import permutations
 
+import openpyxl
 import pytest
 import sqlalchemy as sa
 
 from dragdata.datagram import db as T
 from dragdata.datagram import valid_time as V
-from dragdata.datagram.extract.tabular import extract_csv
+from dragdata.datagram.extract.tabular import extract_csv, extract_xlsx
 
 from .test_actions import Client
 
@@ -55,7 +57,8 @@ def ask(w, question):
     ("Trial Balance as on 31-Oct-2026", "Ledger,Debit", "2026-10-31"),
     ("Sales register as on 31-Oct-2026", "Date,Bill No", None), ("Statement as on 31-Oct-2026", "Date,Balance", None),
     ("Customers as on 31-Oct-2026", "Code,City", None), ("Stock from 1-Oct-2026 to 31-Oct-2026", "Item,Qty", None),
-    ("Stock as on 31-Oct-2026 and as on 30-Nov-2026", "Item,Qty", None), ("Stock as on yesterday", "Item,Qty", None)])
+    *((t, "Item,Qty", None) for t in ("Stock as on 31102026", "Stock as on 20261031", "Stock as on date : 10/2026", "Stock as of 12500")),
+    ("Statement of balance as on 31-Oct-2026", "PostingDate,Debit", None), ("Stock as on 31-Oct-2026 and as on 30-Nov-2026", "Item,Qty", None), ("Stock as on yesterday", "Item,Qty", None)])
 def test_which_lists_are_for_a_day(title, head, day):
     t = extract_csv(f"Orbit,,\n{title},,\nName,{head}\nAsha,5,6\nBala,7,8\n".encode(), "x.csv", 100).tables[0]
     assert t.as_on == day and bool(t.series) == bool(day) == any("how things stood" in n for n in t.notes)
@@ -70,6 +73,45 @@ def test_only_the_day_may_differ():
               kind("Stock.csv", "Stock as on 30-Nov-2026", "Item,Value"), kind("Marble Stock.csv", "Stock as on 30-Nov-2026"),
               kind("Decor Stock.csv", "Stock as on 30-Nov-2026")]
     assert len({one, *others}) == 6
+    assert kind("Outstanding 31st Oct.csv", "Stock as on 31-Oct-2026") == kind("Outstanding 30th Nov.csv", "Stock as on 30-Nov-2026")
+
+
+def book(**sheets):
+    made = openpyxl.Workbook()
+    made.remove(made.active)
+    for name, (day, *rows) in sheets.items():
+        made.create_sheet(name)
+        for r in ([f"Stock as on {day}"], ["item_id", "Qty"], *rows):
+            made[name].append(r)
+    out = io.BytesIO()
+    made.save(out)
+    return out.getvalue()
+
+
+def test_the_name_of_an_only_sheet_counts():
+    def kind(**sheets):
+        return [t.series for t in extract_xlsx(book(**sheets), "Stock.xlsx", 100).tables]
+    main, other = ("31-Oct-2026", ["I1", 5]), ("30-Nov-2026", ["I1", 7])
+    assert kind(Main=main) == kind(Main=other) != kind(Bhosari=other)
+
+
+def test_two_lists_in_one_workbook_do_not_take_turns(w):
+    w.dg.upload(w.ws, [("Stock.xlsx", book(Main=("31-Oct-2026", ["I1", 5], ["I2", 6]), Bhosari=("30-Nov-2026", ["I1", 9], ["I2", 6])))])
+    assert conflicts(w) == ["Conflicting qty for I1"]
+
+
+@pytest.mark.parametrize("empty", ["", "Total,0,0\n"])
+@pytest.mark.parametrize("same_name", [True, False])
+def test_a_list_with_nobody_in_it_ends_the_one_before(w, empty, same_name):
+    load(w, "Ageing Oct.csv")
+    kinds = [t["name"] for t in w.get("ontology")["object_types"]]
+    w.dg.upload(w.ws, [("Ageing Oct.csv" if same_name else "Ageing Nov.csv", dues(NOV) + b"\n" + empty.encode())])
+    assert set(things(w).values()) <= {None} and [t["name"] for t in w.get("ontology")["object_types"]] == kinds
+    assert w.get("datasets")["items"] and not conflicts(w)
+    f = {x["filename"]: x["id"] for x in w.get("files")["items"]}
+    if not same_name:
+        w.call("DELETE", f"files/{f['Ageing Nov.csv']}")
+        assert things(w) == {"Asha Stores": 1500, "Balaji Traders": 750}
 
 
 @pytest.mark.parametrize("order", list(permutations(SHEETS)))
@@ -104,6 +146,16 @@ def test_the_same_day_twice_is_still_a_question(w):
     w.dg.upload(w.ws, [("Ageing.csv", dues(OCT, "Asha Stores,1500,0", "Balaji Traders,750,50"))])
     w.dg.upload(w.ws, [("Ageing (1).csv", dues(OCT, "Asha Stores,1400,0", "Balaji Traders,750,50"))])
     assert things(w)["Asha Stores"] == 1400 and conflicts(w) == ["Conflicting totalDue for Asha Stores"]
+
+
+def test_who_is_in_only_one_of_two_lists_for_a_day_is_told(w):
+    def told():
+        return [q["message"] for d in w.get("datasets")["items"] for q in w.get(f"datasets/{d['id']}")["dataset"]["quality"] if q["code"] == "SAME_DAY_TWICE"]
+    w.dg.upload(w.ws, [("Ageing.csv", dues(OCT, "Asha Stores,1500,0", "Balaji Traders,750,50"))])
+    w.dg.upload(w.ws, [("Ageing (1).csv", dues(OCT, "Balaji Traders,750,50", "Chitra Mart,5,0"))])
+    assert len(told()) == 1 and "2 record(s) are in only one" in told()[0]
+    w.call("DELETE", f"files/{next(f['id'] for f in w.get('files')['items'] if f['filename'] == 'Ageing.csv')}")
+    assert not told() and things(w) == {"Balaji Traders": 750, "Chitra Mart": 5}
 
 
 def test_a_new_version_under_the_same_name(w):

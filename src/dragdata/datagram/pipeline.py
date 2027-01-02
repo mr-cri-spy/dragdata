@@ -631,7 +631,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
 
     day = None if plan.period else day_sheets.starts(table)
     if day:
-        day_sheets.note(conn, ws, dataset_id, w.file_id, type_id, table, day)
+        day_sheets.note(conn, ws, dataset_id, w.file_id, table, day)
     title_col = plan.title_column
     if title_col and View.load(conn, ws).hides(type_id, property_name(title_col)):
         title_col = None  # everyone sees a title, so the key is the name
@@ -687,7 +687,21 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     w.flush()
     if not plan.key_column:
         _tell_of_same_rows(conn, ws, dataset_id, repeated)
+    if day and (twice := _same_day(conn, ws, dataset_id)):
+        _tell(conn, dataset_id, twice)
     return withdrawn
+
+
+def _tell(conn: Connection, dataset_id: str, told: list[dict]) -> None:
+    had = conn.execute(sa.select(T.datasets.c.quality).where(T.datasets.c.id == dataset_id)).scalar_one()
+    conn.execute(T.datasets.update().where(T.datasets.c.id == dataset_id).values(quality=[*(had or []), *told]))
+
+
+def _same_day(conn: Connection, ws: str, dataset_id: str) -> list[dict]:
+    n = day_sheets.other_members(conn, ws, dataset_id)
+    return [{"severity": "warning", "column": None, "code": "SAME_DAY_TWICE",
+             "message": f"Another list of this kind is for the same day, and {n} record(s) are in only one of the two. Both lists "
+                        "count. If one was sent to correct the other, delete the older file"}] if n else []
 
 
 def _tell_of_same_rows(conn: Connection, ws: str, dataset_id: str, repeated: int) -> None:
@@ -707,8 +721,7 @@ def _tell_of_same_rows(conn: Connection, ws: str, dataset_id: str, repeated: int
                      "message": f"{elsewhere} row(s) are the same as rows of another table or file, and are counted once. "
                                 "If they are separate, add a column that tells them apart, such as a line number"})
     if told:
-        had = conn.execute(sa.select(T.datasets.c.quality).where(T.datasets.c.id == dataset_id)).scalar_one()
-        conn.execute(T.datasets.update().where(T.datasets.c.id == dataset_id).values(quality=[*(had or []), *told]))
+        _tell(conn, dataset_id, told)
 
 
 # ---------------------------------------------------------------------------
@@ -1311,6 +1324,11 @@ def tell_again(conn: Connection, ws: str) -> None:
                 conn, ws, _read_as(r), profile, r.file_id)
             if now != r.quality:
                 conn.execute(T.datasets.update().where(d.id == r.id).values(quality=now))
+        if any(q["code"] == "SAME_DAY_TWICE" for q in r.quality or []):
+            had = conn.execute(sa.select(d.quality).where(d.id == r.id)).scalar_one()
+            now = [q for q in had if q["code"] != "SAME_DAY_TWICE"] + _same_day(conn, ws, r.id)
+            if now != had:
+                conn.execute(T.datasets.update().where(d.id == r.id).values(quality=now))
 
 
 def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: list[dict[str, dict]],
@@ -1437,6 +1455,10 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
                 id=T.new_id("sv"), workspace_id=ws, dataset_id=ds_id, version=version, columns=column_meta,
                 file_id=fid, created_at=T.now()))
         dataset_ids.append(ds_id)
+        if not t.rows and (day := day_sheets.starts(t)):  # nobody is in it, which ends the list before it and says nothing about any type
+            withdrawn |= withdraw_file(conn, ws, alike) if alike else set()
+            day_sheets.note(conn, ws, ds_id, fid, t, day)
+            continue
         withdrawn |= ingest_table(w, t, prof, plan, ds_id, alike)
     tell_again(conn, ws)
     doc_oid = None

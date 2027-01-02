@@ -32,9 +32,28 @@ def starts(table: Table) -> str | None:
     return None if table.as_on > (date.fromisoformat(today) + timedelta(days=1)).isoformat() else min(table.as_on, today)
 
 
-def note(conn: Connection, ws: str, dataset_id: str, file_id: str, type_id: str, table: Table, day: str) -> None:
-    conn.execute(T.day_sheets.insert().values(dataset_id=dataset_id, workspace_id=ws, file_id=file_id, day=day,
-                                              series=f"{type_id}:{table.series}", until=None))
+def note(conn: Connection, ws: str, dataset_id: str, file_id: str, table: Table, day: str) -> None:
+    conn.execute(T.day_sheets.insert().values(dataset_id=dataset_id, workspace_id=ws, file_id=file_id, day=day, series=table.series, until=None))
+
+
+def _in_use(ws: str) -> tuple:
+    f = T.files.c
+    return f.id == D.file_id, D.workspace_id == ws, f.deleted_at.is_(None), f.status != "SUPERSEDED"
+
+
+def other_members(conn: Connection, ws: str, dataset_id: str) -> int:
+    """How many records are in only one of two lists of the same kind for the same day. Both lists count, and where they give one record two
+    values, that is a question for a person. But nobody would be asked about a customer whom only one of them names."""
+    mine = conn.execute(sa.select(D.series, D.day).where(D.dataset_id == dataset_id)).first()
+    if mine is None:
+        return 0
+    others = sa.select(D.dataset_id).join(T.files, T.files.c.id == D.file_id).where(
+        *_in_use(ws), D.series == mine.series, D.day == mine.day, D.dataset_id != dataset_id)
+    if conn.execute(others.limit(1)).first() is None:
+        return 0
+    def of(which: sa.ColumnElement[bool]) -> set[str]:
+        return set(conn.execute(sa.select(R.object_id).distinct().where(which, R.object_id.is_not(None))).scalars())
+    return len(of(R.dataset_id == dataset_id) ^ of(R.dataset_id.in_(others)))
 
 
 def forget(conn: Connection, file_id: str) -> None:
@@ -43,10 +62,8 @@ def forget(conn: Connection, file_id: str) -> None:
 
 def settle(conn: Connection, ws: str) -> set[str]:
     """Each list ends the day before the next of its kind. Returns the objects for which something else is true now."""
-    f = T.files.c
     sheets: dict[str, list] = defaultdict(list)
-    for s in conn.execute(sa.select(T.day_sheets).join(T.files, f.id == D.file_id).where(
-            D.workspace_id == ws, f.deleted_at.is_(None), f.status != "SUPERSEDED")):
+    for s in conn.execute(sa.select(T.day_sheets).join(T.files, T.files.c.id == D.file_id).where(*_in_use(ws))):
         sheets[s.series].append(s)
     touched: set[str] = set()
     now = V.today()
