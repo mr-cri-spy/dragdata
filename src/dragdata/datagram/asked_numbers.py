@@ -600,8 +600,8 @@ def _answer(conn: Connection, ws: str, question: str, a: _Asked, view: View, unt
         return {"answer": f"I did not work this out, because it can mean {r.either}. Say which one.", "plan": ["Read the question against the names and values in this workspace"]}
     title, only = _title(r), list(_only(r))
     reading = title + (f", where {' and '.join(only)}" if only else "")
-    own = secrets.token_hex(4)  # so that keeping it never replaces a metric, also not one that was kept from this question and changed since
-    d = M.MeasureDefinition(kind="metric", name=f"asked_{M._slug(title)[:40].rstrip('_')}_{own}", title=reading if len(reading) <= 120 else reading[:117] + "...",
+    own = secrets.token_hex(8)  # so that keeping it never replaces a metric, also not one that was kept from this question and changed since
+    d = M.MeasureDefinition(kind="metric", name=f"asked_{M._slug(title)[:32].rstrip('_')}_{own}", title=reading if len(reading) <= 120 else reading[:117] + "...",
                             object_type_id=r.about.id, **r.definition)
     lent = {n: r.over[n].formula for n in d.properties() if n in r.over}
     try:
