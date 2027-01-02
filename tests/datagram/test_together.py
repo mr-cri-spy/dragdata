@@ -59,11 +59,11 @@ def test_a_later_file_never_makes_an_address_that_nobody_gave(w):
     w.group()
     w.up("moves.csv", "shop_id,city\nS1,Mumbai\nS2,Goa\n")
     assert _at(w, "s1") == [None, "Mumbai", None], "there is no MG Road 1 in Mumbai as far as anybody said"
-    assert _at(w, "s2") == ["Park Lane 2", "Goa", 403001], "the same city says nothing against the street"
+    assert _at(w, "s2") == ["Park Lane 2", "Goa", "403001"], "the same city says nothing against the street"
     assert _one(w, "s1")[1]["properties"]["phone"] == 98, "what is not in the group is not touched"
     assert [c["property"] for c in _one(w, "s1")[1]["conflicts"]] == ["city"], "that the files disagree is still said"
     w.call("DELETE", f"ontology/types/{w.t}/property-groups/address")
-    assert _at(w, "s1") == ["MG Road 1", "Mumbai", 411001] and not any("group" in p for p in _type(w)["properties"])
+    assert _at(w, "s1") == ["MG Road 1", "Mumbai", "411001"] and not any("group" in p for p in _type(w)["properties"])
     w.group()
     assert _at(w, "s1") == [None, "Mumbai", None], "values that are there already are looked at again"
 
@@ -72,12 +72,12 @@ def test_people_change_one_or_several_at_once(w):
     w.group()
     oid, _ = _one(w, "s1")
     w.call("POST", f"objects/{oid}/properties", {"property": "street", "value": "MG Road 5"})
-    assert _at(w, "s1") == ["MG Road 5", "Pune", 411001]
-    run = w.call("POST", f"objects/{oid}/properties/together", {"values": {"city": "Delhi", "pin": 110001}, "note": "moved"})["run_id"]
-    assert _at(w, "s1") == ["MG Road 5", "Delhi", 110001]
-    assert w.get(f"action-runs?object_id={oid}")["items"][0]["parameters"] == {"city": "Delhi", "pin": 110001}
+    assert _at(w, "s1") == ["MG Road 5", "Pune", "411001"]
+    run = w.call("POST", f"objects/{oid}/properties/together", {"values": {"city": "Delhi", "pin": "110001"}, "note": "moved"})["run_id"]
+    assert _at(w, "s1") == ["MG Road 5", "Delhi", "110001"]
+    assert w.get(f"action-runs?object_id={oid}")["items"][0]["parameters"] == {"city": "Delhi", "pin": "110001"}
     w.call("POST", f"action-runs/{run}/undo")
-    assert _at(w, "s1") == ["MG Road 5", "Pune", 411001], "one edit is undone as one"
+    assert _at(w, "s1") == ["MG Road 5", "Pune", "411001"], "one edit is undone as one"
     w.call("POST", f"objects/{oid}/properties/together", {"values": {"city": "Agra", "nope": "S9"}}, status=422)
     assert _at(w, "s1")[1] == "Pune", "all or nothing"
 
@@ -115,7 +115,7 @@ def test_who_may_not_see_a_part_cannot_change_the_group(w):
     w.call("DELETE", f"ontology/types/{w.t}/property-groups/Address", status=403, client=editor)
     oid, _ = _one(w, "s1")
     w.call("POST", f"objects/{oid}/properties/together", {"values": {"city": "Agra", "street": "X"}}, status=403, client=editor)
-    assert _at(w, "s1") == ["MG Road 1", "Pune", 411001]
+    assert _at(w, "s1") == ["MG Road 1", "Pune", "411001"]
 
 
 def test_agents_and_the_export_know_the_group(w):
@@ -151,11 +151,11 @@ def test_what_was_left_out_does_not_come_back_with_an_edit(w):
     assert _at(w, "s1") == ["Ring 1", "Delhi", None]
     assert {k: v["value"] for k, v in w.get(f"objects/{oid}/timeline?on=2040-01-01")["on"]["values"].items() if k in ADDRESS["properties"]} == {"street": "Ring 1", "city": "Delhi"}
     w.up("again.csv", "shop_id,city,pin\nS1,Delhi,110001\n")
-    assert _at(w, "s1") == ["Ring 1", "Delhi", 110001], "a later file adds to it"
+    assert _at(w, "s1") == ["Ring 1", "Delhi", "110001"], "a later file adds to it"
     assert first
 
 
-@pytest.mark.parametrize(("city", "then"), [("Mumbai", [None, "Mumbai", 400001]), ("Pune", ["MG Road 1", "Pune", 411001])])
+@pytest.mark.parametrize(("city", "then"), [("Mumbai", [None, "Mumbai", "400001"]), ("Pune", ["MG Road 1", "Pune", "411001"])])
 def test_whoever_says_which_city_is_right_gets_the_rest_of_that_address(w, city, then):
     w.group()
     w.up("moves.csv", "shop_id,city,pin\nS1,Mumbai,400001\n")
@@ -194,7 +194,7 @@ def test_what_leaves_a_group_shows_its_own_value_again(w):
     w.call("POST", f"objects/{_one(w, 's1')[0]}/properties", {"property": "city", "value": "Delhi"})
     assert _at(w, "s1") == [None, "Delhi", None]
     w.group({"name": "Address", "properties": ["street", "city"]})
-    assert _at(w, "s1") == [None, "Delhi", 411001]
+    assert _at(w, "s1") == [None, "Delhi", "411001"]
 
 
 def test_who_may_not_see_a_part_does_not_decide_about_it(w):

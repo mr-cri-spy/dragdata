@@ -31,7 +31,7 @@ from .discovery import TablePlan, is_own_key, may_count, plan_table, property_na
 from .renames import current_names
 from .duplicates import Match, Matcher, Tuning, latin
 from .extract import Extraction, ExtractionError, Table, detect_format, extract
-from .profiling import normalize_key, normalize_value, pascal, profile_column, quality_findings, table_concept
+from .profiling import CODE, is_code, normalize_key, normalize_value, pascal, profile_column, quality_findings, table_concept
 from .storage import ObjectStore
 from .visibility import View
 
@@ -560,13 +560,18 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                                                    title_property=plan.linked_titles.get(m.concept)), told)
 
     # A column whose property was renamed feeds the property under its new name.
-    named = {tid: current_names(props) for tid, props in conn.execute(sa.select(
+    now_held = {tid: props for tid, props in conn.execute(sa.select(
         T.object_types.c.id, T.object_types.c.properties).where(
         T.object_types.c.id.in_({type_id_for(ws, m.concept) for m in plan.mappings})))}
+    named = {tid: current_names(props) for tid, props in now_held.items()}
     mapped = set()
+    code_links = set()  # columns that link to a record by a code of digits, which its key property holds as a text
     for m in plan.mappings:
         m.property_name = named.get(type_id_for(ws, m.concept), {}).get(m.property_name, m.property_name)
         link_type_id = link_targets.get(m.column, (None, None))[1] if m.kind == "link" else None
+        if m.kind == "link" and any(p["name"] == m.property_name and p.get("type") == "text" for p in now_held.get(type_id_for(ws, m.concept), ())) \
+                and is_code(m.column, [r.get(m.column) for r in table.rows], True):
+            code_links.add(m.column)
         mapped.add((m.column, m.kind, type_id_for(ws, m.concept), m.property_name, link_type_id, m.transform))
         conn.execute(T.mappings.insert().values(
             id=T.new_id("map"), workspace_id=ws, dataset_id=dataset_id, source_column=m.column, kind=m.kind,
@@ -582,7 +587,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                        for row in table.rows]
     # A row without a key is known by what it says. 18% is read as 0.18 or as text depending on the rest of its column, so
     # it is known by its text, or the same row in another file would be another object.
-    said = {c for c, m in marks.items() if m}
+    said = {c for c, m in marks.items() if m and m != CODE}
     row_keys = [normalize_key(row.get(plan.key_column)) if plan.key_column else
                 "row:" + _h(json.dumps(jsonable({c: v for c, v in normalized.items() if c not in plan.counted}
                                                 | {c: normalize_value(row.get(c), "text") for c in said}),
@@ -658,7 +663,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                 tgt_type, lt = link_targets[m.column]
                 tid = w.object(tgt_type, tkey, str(row.get(m.column)).strip(), stub=True)
                 linked_objects[m.column] = tid
-                _assert(w, tid, m.property_name, normalize_value(row.get(m.column), "text"), rec_id, m.column,
+                _assert(w, tid, m.property_name, normalize_value(row.get(m.column), "text", mark=CODE if m.column in code_links else None), rec_id, m.column,
                         "normalize_key", location)
                 if oid:
                     w.link(lt, oid, tid, {"file_id": w.file_id, "record_id": rec_id, "column": m.column,
@@ -1314,6 +1319,7 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
     for t, prof in zip(extraction.tables, profiles):
         repeats = _repeats_before(conn, ws, t)
         hidden: set[str] = set()  # everyone sees a key, so a column that is hidden from some is none
+        settled: set[str] = set()  # columns of codes that are read as their property holds them
         while True:
             known = said.known_column(t)
             plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats, plain=hidden, known=known, kept=kept) if plain is None \
@@ -1322,11 +1328,17 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
                 about = said.concept_of(t.name)
                 if plain is None and ((key := said.key_column(t, prof)) or about != table_concept(t.name)):
                     plan = plan_own(t, prof, concepts, about, key, repeats, hidden, known, kept)
-            if plan.key_column is None or plan.key_column in hidden or not said.shows_key(plan):
+            if plan.key_column is not None and plan.key_column not in hidden and said.shows_key(plan):
+                hidden.add(plan.key_column)
+                continue
+            if said or said.view:
+                said.follow(plan, prof, plain or set())
+            other = {c: code for c, code in said.other_form(plan, prof, t.rows).items() if c not in settled}
+            if not other:
                 break
-            hidden.add(plan.key_column)
-        if said or said.view:
-            said.follow(plan, prof, plain or set())
+            prof.update({c: profile_column(c, [r.get(c) for r in t.rows], code) for c, code in other.items()})
+            settled.update(other)
+        said.planned(plan, prof)
         plan.said = said.about({plan.concept, *plan.link_concepts(), *said.names_of(t.name)})
         concepts.add(plan.concept)
         concepts.update(plan.link_concepts())
