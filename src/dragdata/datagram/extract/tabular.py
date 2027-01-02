@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Iterable
 from decimal import Decimal
 
-from ..profiling import AMOUNTS, id_concept, is_code, is_id_like, is_null, marked_as, norm_name, parse_date, parse_number, read_number, table_concept, tokens
+from ..profiling import AMOUNTS, id_concept, infer_kind, is_code, is_id_like, is_null, marked_as, norm_name, parse_date, parse_number, read_number, table_concept, tokens
 from . import Extraction, ExtractionError, Table, check_zip_safety, unique_headers
 
 ENCODINGS = ("utf-8-sig", "utf-16", "cp1252", "latin-1")
@@ -244,6 +244,10 @@ def months_to_rows(table: Table, above: list, max_rows: int) -> Table:
             locations.append({**where, "column": ", ".join(at[x, p] for p in parts)})
     if not rows:
         return table
+    for c in keep:  # the type of a column is told by its first values, and these can all be amounts though most of the sheet has none
+        now = [r[c] for r in rows]
+        if infer_kind(now, marked_as(now)) in ("integer", "decimal") and not _no_amount(c, [v for v in now if not is_null(v)]):
+            return table
     # A row of "Sales by customer" is no customer now, or there would be one for every month.
     kind = table_concept(table.name)
     kept = {kind} & _LASTING | {x for c in keep for x in _whose(c, kind)}
