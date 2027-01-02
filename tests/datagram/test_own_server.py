@@ -75,6 +75,16 @@ def test_the_server_refuses_what_it_does_not_understand(ask, status):
     assert _ask(_app(), *ask)[0] == status
 
 
+@pytest.mark.parametrize("path,key,status", [("/credit_risk", "another-example-key", 401), ("/", KEY, 405), ("/gone", KEY, 410)])
+def test_a_question_is_read_before_it_is_refused(path, key, status):
+    """A connection that closes with something unread is reset, most of all on Windows, and the reason may not arrive."""
+    left = io.BytesIO(b'{"amount": 1}')
+    said = []
+    _app()({"REQUEST_METHOD": "POST", "PATH_INFO": path, "HTTP_AUTHORIZATION": f"Bearer {key}", "CONTENT_LENGTH": "13", "wsgi.input": left},
+           lambda line, head: said.append(int(line[:3])))
+    assert said == [status] and left.read() == b""
+
+
 def test_a_number_that_is_too_large_and_a_long_question_are_refused():
     app = _app()
     assert _ask(app, "POST", "/credit_risk", raw=b'{"amount": 1, "days_late": 1.0e999999999}')[0] == 400
