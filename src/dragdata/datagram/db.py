@@ -20,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 50
+SCHEMA_VERSION = 51
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -219,6 +219,11 @@ link_types = sa.Table(
     sa.Column("rationale", sa.Text, nullable=False, default=""),
     _ts("created_at"),
     sa.UniqueConstraint("workspace_id", "name", "source_type_id", "target_type_id", name="uq_link_type"))
+
+link_goals = sa.Table(  # what the values of a property name, where that is not the key of the second type, see ``value_links``
+    "link_goals", metadata,
+    sa.Column("link_type_id", sa.String(40), sa.ForeignKey("ontology_link_types.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("property", sa.String(120), nullable=False))
 
 mappings = sa.Table(
     "schema_mappings", metadata, _id(), _ws(),

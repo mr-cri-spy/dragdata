@@ -1605,6 +1605,7 @@ def build_router(rt: Runtime) -> APIRouter:
             interfaces, shared = list_interfaces(conn, ws), shared_properties.listed(conn, ws)
             calculated, written = formulas.listed(conn, ws), code_functions.own(conn, ws)
             for_a_record = code_functions.for_a_record(conn, ws)
+            goals = value_links.goals(conn, ws)
             sizes, detailed = link_limits.summary(conn, ws), detailed_links.listed(conn, ws)
             by_id = {t["id"]: dict(t) for t in types}
             changes = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
@@ -1619,7 +1620,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 "formula_functions": [{"use": use, "what": what} for _, use, what in {**formulas.FUNCTIONS, **written}.values()]
                 + [{"use": use, "what": what} for use, what in linked.FUNCTIONS.values()] + for_a_record,
                 "detailed_links": detailed,
-                "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
+                "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "target_property": goals.get(lk["id"]), "one_target": False, "one_source": False,
                                 "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],
                 "mappings": [view.mapping(m) for m in maps], "versions": [{**v, "change": P.FM.history(v["change"], types, view)} for v in versions
                                                                                     if P.M.told(v["change"], metrics, view, sees_all)]}

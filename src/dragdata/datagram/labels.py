@@ -354,7 +354,9 @@ def not_shown_by_a_link(conn: Connection, ws: str, type_id: str, names: set[str]
             raise ValueError(f"{column} in {file} links to records of {target}, which are called by its values, so hiding the property would not "
                              "hide them. Delete that file, hide the property and upload the file again: the column is then no link")
 
-
+    from . import value_links
+    if by := value_links.to_type(conn, ws, type_id, names):
+        raise ValueError(f"The link {by[0].name} leads to records by this property, so it would show the value to who sees the other end. Delete the link first")
     lt = T.link_types.c
     for name, target in conn.execute(sa.select(lt.name, OT.name).join(T.object_types, OT.id == lt.target_type_id).where(
             lt.workspace_id == ws, lt.source_type_id == type_id, lt.via_property.in_([f"values:{n}" for n in names]), lt.status != "rejected").order_by(lt.name)):

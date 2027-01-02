@@ -146,7 +146,7 @@ export function NewLink({ types, onClose, onSaved }: { types: ObjectType[]; onCl
   );
 }
 
-interface Suggested { name: string; source_type_id: string; source: string; property: string; target_type_id: string; target: string; key: string; found: number; looked_at: number; examples: string[] }
+interface Suggested { name: string; source_type_id: string; source: string; property: string; target_type_id: string; target: string; key: string; target_property: string | null; found: number; looked_at: number; examples: string[] }
 
 /** Looks for properties whose values are what identifies other records, such as the bill number in a list of dues. */
 export function FindLinks({ ws, onAdded }: { ws: string; onAdded: () => void }) {
@@ -155,14 +155,14 @@ export function FindLinks({ ws, onAdded }: { ws: string; onAdded: () => void }) 
   const { run, busy } = useAction();
   const look = () => { const mine = ++turn.current; return get<{ items: Suggested[] }>(`/workspaces/${ws}/ontology/links/suggestions`).then((r) => { if (mine === turn.current) setFound(r.items); return r; }); };
   const add = (s: Suggested) => run(async () => {
-    const done = await put<{ linked?: number }>(`/workspaces/${ws}/ontology/links`, { name: s.name, source_type_id: s.source_type_id, target_type_id: s.target_type_id, property: s.property, description: `The ${s.property} of a ${s.source} is the ${s.key} of a ${s.target}` });
+    const done = await put<{ linked?: number }>(`/workspaces/${ws}/ontology/links`, { name: s.name, source_type_id: s.source_type_id, target_type_id: s.target_type_id, property: s.property, target_property: s.target_property, description: `The ${s.property} of a ${s.source} is the ${s.key} of a ${s.target}` });
     await look().catch(() => setFound(null));
     return done;
   }, `${s.name} added`).then((r) => { if (r) onAdded(); });
   return (
     <div className="panel">
       <div className="panel-head"><h2>Links hidden in the values</h2><button className="btn sm" disabled={busy} onClick={() => run(look)}><Search size={13} /> Find links</button></div>
-      {found === null ? <p className="small muted" style={{ padding: "0 16px 14px" }}>Files often name the same bill or party differently. This looks for values that identify records of another type.</p>
+      {found === null ? <p className="small muted" style={{ padding: "0 16px 14px" }}>Files often name the same bill or party differently. This looks for values that identify records of another type, or that only one of them has, such as a GSTIN.</p>
         : found.length === 0 ? <p className="small muted" style={{ padding: "0 16px 14px" }} role="status">No values that match the records of another type.</p>
         : <div className="table-wrap"><table className="data">
           <thead><tr><th>This value</th><th>Names this record</th><th>How sure</th><th>Examples</th><th><span className="sr-only">Add</span></th></tr></thead>

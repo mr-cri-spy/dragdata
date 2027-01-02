@@ -112,6 +112,8 @@ def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str,
     lt = T.link_types
     conn.execute(lt.update().where(lt.c.workspace_id == ws, lt.c.source_type_id == type_id, lt.c.via_property == f"values:{old}")
                  .values(via_property=f"values:{new}"))
+    conn.execute(T.link_goals.update().where(T.link_goals.c.property == old, T.link_goals.c.link_type_id.in_(
+        sa.select(lt.c.id).where(lt.c.workspace_id == ws, lt.c.target_type_id == type_id))).values(property=new))
     rename_limit(conn, type_id, old, new)
     row_limits.renamed(conn, ws, type_id, old, new)
     in_matching(conn, type_id, old, new)

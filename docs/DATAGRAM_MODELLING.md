@@ -55,6 +55,12 @@ of the values are there and some examples. Nothing is linked until an editor cho
 - Short numbers such as 1, 2 and 3 are in every file, so they count only where the property and the other type share a word.
 - At least two values and 30% of those looked at have to be there, or it is not suggested.
 - The link follows what files say. If a person changes the value of one record, its link stays until a person changes that too.
+- The values may also be those of a property that is not the key of the other type. A purchase register says *GSTIN*, and the list
+  of parties is known by name but has a GSTIN too. Such a property is suggested where nearly every record has a value of its own that
+  looks like a number given to one party: a GSTIN, a PAN, a phone number or an e-mail address, not a city or a postcode. It is not
+  suggested for types that a link joins already. If two records have the same value, neither is linked, and a link that was there
+  goes until the two are [merged](DATAGRAM_DUPLICATES.md) or the file is corrected. Neither of the two properties can be hidden
+  while the link is there.
 - Deleting the link takes away what it joined, unless a person linked or unlinked records of it by hand.
 - If two records are merged, files may go on using either name. When the merge is undone, each link goes to the record that its
   file names.

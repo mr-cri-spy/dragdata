@@ -246,3 +246,97 @@ def test_a_label_outlasts_the_link(w):
     assert "Asha" not in str(w.get(f"objects/{bill['id']}", w.ed))
     with w.dg.rt.engine.connect() as conn:
         assert conn.execute(sa.select(T.label_properties.c.property)).scalars().all() == ["party"], "an owner finds it there, and can take it off"
+
+
+# --------------------------------------------------------------------------- by a value that is not the key
+GST = ("27AAPFU0939F1ZV", "27AAPFU0939F1ZW", "27AAPFU0939F1ZX")  # made up
+PARTIES = f"name,gstin,city\nAsha Stores,{GST[0]},Pune\nBharat Kirana,{GST[1]},Satara\nChetan Traders,{GST[2]},Pune\n".encode()
+BUYS = f"invoice_no,supplier_gstin,amount\nINV-101,{GST[0]},10\nINV-102,{GST[1].lower()},20\nINV-103,{GST[0]},30\n".encode()
+BUY = {("inv-101", "asha stores"), ("inv-102", "bharat kirana"), ("inv-103", "asha stores")}
+
+
+@pytest.fixture
+def g(w):
+    up(w, parties=PARTIES, buys=BUYS)
+    t = types(w)
+    w.source = next(n for n, x in t.items() if x["key_property"] == "invoiceNo")
+    w.goal = next(n for n, x in t.items() if x["key_property"] == "name")
+    return w
+
+
+def by_gstin(w, status=200, **more):
+    return add(w, w.source, "supplierGstin", w.goal, status, **{"target_property": "gstin", **more})
+
+
+def test_a_value_that_only_one_has_is_found_and_accepted(g):
+    (s,) = found(g).values()
+    assert (s["source"], s["property"], s["target"], s["target_property"], s["found"]) == (g.source, "supplierGstin", g.goal, "gstin", 2)
+    done = g.call("PUT", "ontology/links", {k: s[k] for k in (*NAMES, "target_property")}, client=g.ed)
+    assert done["linked"] == 3 and joined(g, s["name"]) == BUY and not found(g)
+    assert next(x for x in g.get("ontology")["link_types"] if x["id"] == done["id"])["target_property"] == "gstin"
+
+
+def test_cities_and_postcodes_are_no_such_value(w):
+    up(w, parties=b"name,city,pincode\nAsha,Pune,411001\nBharat,Satara,415001\n", depots=b"depot_no,town,pin\nD-100,Pune,411001\nD-200,Satara,415001\n")
+    assert not found(w)
+
+
+def test_two_with_the_same_value_are_not_linked_until_merged(g):
+    by_gstin(g)
+    g.dg.upload(g.ws, [("more parties.csv", f"name,gstin,city\nAsha Store,{GST[0]},Pune\n".encode())])
+    assert joined(g) == {("inv-102", "bharat kirana")}
+    ids = {o["key"]: o["id"] for o in g.get("objects?size=50")["items"]}
+    merge = g.call("POST", f"objects/{ids['asha stores']}/merge", {"other_id": ids["asha store"]})["merge_id"]
+    assert joined(g) == BUY
+    g.call("POST", f"merges/{merge}/undo")
+    assert joined(g) == {("inv-102", "bharat kirana")}
+    f = next(f for f in g.get("files")["items"] if f["filename"] == "more parties.csv")
+    g.call("DELETE", f"files/{f['id']}")
+    assert joined(g) == BUY
+
+
+def test_it_follows_the_files_of_both_ends(g):
+    by_gstin(g)
+    up(g, parties=f"name,gstin,city\nAsha Stores,{GST[1]},Pune\nBharat Kirana,{GST[0]},Satara\n".encode())
+    assert joined(g) == {("inv-101", "bharat kirana"), ("inv-102", "asha stores"), ("inv-103", "bharat kirana")}
+    up(g, buys=f"invoice_no,supplier_gstin,amount\nINV-101,{GST[1]},10\n".encode())
+    assert joined(g) == {("inv-101", "asha stores")}
+    g.call("POST", f"ontology/types/{types(g)[g.goal]['id']}/rename-property", {"property": "gstin", "to": "taxNo"}, client=g.ed)
+    up(g, parties=PARTIES, buys=BUYS)
+    assert joined(g) == BUY, "a renamed property still leads there"
+
+
+def test_a_value_that_a_person_changed_keeps_its_link(g):
+    by_gstin(g)
+    with g.dg.rt.engine.begin() as conn:
+        party = conn.execute(sa.select(T.objects.c.id).where(T.objects.c.key_value == "bharat kirana")).scalar_one()
+        conn.execute(T.assertions.update().where(T.assertions.c.object_id == party, T.assertions.c.property == "gstin").values(active=False))
+    g.dg.upload(g.ws, [("more buys.csv", f"invoice_no,supplier_gstin,amount\nINV-104,{GST[2]},5\nINV-105,{GST[1]},5\n".encode())])
+    assert joined(g) == BUY | {("inv-104", "chetan traders")}
+
+
+def test_what_such_a_link_cannot_do(g):
+    by_gstin(g, 404, target_property="nothing")
+    by_gstin(g, 422, property=None)
+    t = types(g)[g.goal]["id"]
+    hide = {"property": "gstin", "visible_to": "owner"}
+    g.call("PUT", f"ontology/types/{t}/visibility", hide)
+    assert not found(g)
+    by_gstin(g, 403)
+    by_gstin(g, 409, client=g.c)
+    g.call("PUT", f"ontology/types/{t}/visibility", {**hide, "visible_to": "viewer"})
+    done = by_gstin(g)
+    assert "leads to records by this property" in g.c.put(f"/api/dg/workspaces/{g.ws}/ontology/types/{t}/visibility", json=hide, headers={"x-datagram-client": "web"}).text
+    g.call("DELETE", f"ontology/links/{done['id']}", client=g.ed)
+    g.call("PUT", f"ontology/types/{t}/visibility", hide)
+    with g.dg.rt.engine.connect() as conn:
+        assert not conn.execute(sa.select(T.link_goals)).all()
+
+
+def test_a_column_that_comes_to_be_something_else_at_the_other_end(g):
+    by_gstin(g)
+    g.dg.upload(g.ws, [("old parties.csv", b"name,gstin\nDev & Co,27AAPFU0939F1ZY\n"), ("old buys.csv", b"invoice_no,supplier_gstin\nINV-200,27AAPFU0939F1ZY\n")])
+    assert ("inv-200", "dev & co") in joined(g)
+    m = next(m for m in g.get("ontology")["mappings"] if m["source_column"] == "gstin" and m["dataset"].startswith("old"))
+    g.call("PATCH", f"ontology/mappings/{m['id']}", {"property_name": "formerGstin"}, client=g.ed)
+    assert joined(g) == BUY
