@@ -48,12 +48,13 @@ def test_a_day_is_no_month(head):
 
 @pytest.mark.parametrize("head, rows", [
     ("Customer,Opening Balance,Apr-26,May-26,Jun-26", [*(f"C{i},50,1,2,3" for i in range(20)), "Asha,pending,1,2,3"]),
+    ("Customer,Opening Balance,Apr-26,May-26,Jun-26", [f"C{i},{50 if i < 1000 else 'pending'},1,2,3" for i in range(2001)]),
     ("Shop,Mobile Revenue,Apr-26,May-26,Jun-26", ["Asha,50,1,2,3", "Bala,60,4,5,6"]),
     ("Shop,Mobile,Apr-26,May-26,Jun-26", ["Asha,50,1,2,3", "Bala,60,4,5,6"]),
     ("Item,Apr-26,May-26,Jun-26", ["Wire,10%,0.2,0.3", "Bulb,20%,0.1,0.4"]),
     ("Item,Apr-26,May-26,Jun-26", ["Wire,,,", "Bulb,,,"])])
 def test_what_would_count_twice_or_lose_its_number_stays_as_it_is(head, rows):
-    t = read(head, *rows)
+    t = read(head, *rows, max_rows=10_000)
     assert t.columns == head.split(",") and len(t.rows) == len(rows)
 
 

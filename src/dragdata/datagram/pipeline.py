@@ -25,7 +25,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import EXTRACTION_VERSION
 from . import bulk, carry, content, day_sheets
 from . import db as T
-from . import knowledge, labels, link_history, lists, value_links
+from . import knowledge, labels, link_history, lists, month_sheets, value_links
 from . import valid_time as V
 from .discovery import TablePlan, is_own_key, may_count, plan_table, property_name
 from .renames import current_names
@@ -687,6 +687,8 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     w.flush()
     if not plan.key_column:
         _tell_of_same_rows(conn, ws, dataset_id, repeated)
+        if twice := [] if day else _same_month(conn, ws, dataset_id):
+            _tell(conn, dataset_id, twice)
     if day and (twice := _same_day(conn, ws, dataset_id)):
         _tell(conn, dataset_id, twice)
     return withdrawn
@@ -702,6 +704,13 @@ def _same_day(conn: Connection, ws: str, dataset_id: str) -> list[dict]:
     return [{"severity": "warning", "column": None, "code": "SAME_DAY_TWICE",
              "message": f"Another list of this kind is for the same day, and {n} record(s) are in only one of the two. Both lists "
                         "count. If one was sent to correct the other, delete the older file"}] if n else []
+
+
+def _same_month(conn: Connection, ws: str, dataset_id: str) -> list[dict]:
+    n = month_sheets.other_numbers(conn, ws, dataset_id)
+    return [{"severity": "warning", "column": None, "code": "SAME_MONTH_TWICE",
+             "message": f"Another file has {n} of these row(s) for the same month with other numbers, and both count. If one was sent to "
+                        "correct the other, delete the older file"}] if n else []
 
 
 def _tell_of_same_rows(conn: Connection, ws: str, dataset_id: str, repeated: int) -> None:
@@ -1324,11 +1333,12 @@ def tell_again(conn: Connection, ws: str) -> None:
                 conn, ws, _read_as(r), profile, r.file_id)
             if now != r.quality:
                 conn.execute(T.datasets.update().where(d.id == r.id).values(quality=now))
-        if any(q["code"] == "SAME_DAY_TWICE" for q in r.quality or []):
-            had = conn.execute(sa.select(d.quality).where(d.id == r.id)).scalar_one()
-            now = [q for q in had if q["code"] != "SAME_DAY_TWICE"] + _same_day(conn, ws, r.id)
-            if now != had:
-                conn.execute(T.datasets.update().where(d.id == r.id).values(quality=now))
+        for code, again in (("SAME_DAY_TWICE", _same_day), ("SAME_MONTH_TWICE", _same_month)):
+            if any(q["code"] == code for q in r.quality or []):
+                had = conn.execute(sa.select(d.quality).where(d.id == r.id)).scalar_one()
+                now = [q for q in had if q["code"] != code] + again(conn, ws, r.id)
+                if now != had:
+                    conn.execute(T.datasets.update().where(d.id == r.id).values(quality=now))
 
 
 def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: list[dict[str, dict]],

@@ -73,7 +73,8 @@ industry knowledge on top. The IRS tax model is the first pack.
   rows have a date of their own. In a list that is for one month, a code that is unique does not identify a row, as it comes again next month.
   So each salary is a record of its own that is linked to the employee, November's sheet adds to October's, and totals by month and by
   employee work. A list of the employees themselves keeps its key. A sheet "as on" a day, such as stock or dues, takes the place of the
-  [earlier day](DATAGRAM_VALID_TIME.md#lists-for-one-day). Limits: a corrected sheet has to replace the earlier one under the same file name, or both count; and a sheet that was loaded before this
+  [earlier day](DATAGRAM_VALID_TIME.md#lists-for-one-day). Limits: a corrected sheet has to replace the earlier one under the same file name, or both count, and the Quality tab
+  says that another file has the same rows for the month with other numbers; and a sheet that was loaded before this
   has to be processed again.
 - **A column for each month.** A sheet with Customer, Apr-26, May-26, Jun-26 and Total is read as a list with a row for each customer and month, so
   totals by month or for one quarter work. Two columns in each month, such as Qty and Value, stay two columns. Names without a year
@@ -86,7 +87,7 @@ industry knowledge on top. The IRS tax model is the first pack.
 - **One name.** `Employee Name` in a salary sheet and in the list of employees is one property, called as in the file that came first. A type
   that already has both keeps both.
 - **Merged cells** in Excel sheets and Word tables. The words of a cell merged over several rows stand for each of them. A number stands only for the first, or it would count twice. A cell merged over several columns belongs to the first.
-- **Excel sheets.** Formulas are not run: the results saved in the file are used, and the Quality tab says how many formulas have none. Years can be column names, also under a title.
+- **Excel sheets.** Formulas are not run: the results saved in the file are used, and the Quality tab says how many formulas have none. Years can be column names, also under a title. A sheet called Read me, Instructions, Cover, Help or similar is left out if the file has another one, and the notes say so.
 - **Assertions, not overwrites.** Every value comes from a `source_assertions` row that points at its file, dataset, row or page. An object's properties are recomputed from active assertions. The latest value wins, and when sources disagree the object gets a `conflicts` entry and a review task. A load works out only the objects for which it says something new: one that already shows all that the file says stays as it is, and a new one that only one row speaks about is written with its values at once.
 - **Cross-file links.** A column that holds another type's key becomes a link (`Order.customer_id → Customer`). If the target does not exist yet, a **stub** is created and filled in when its file arrives (incremental updates).
 - **Linked properties.** Columns such as `account_name` next to `account_id` are attributed to the linked object, not the row's own object.
