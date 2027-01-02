@@ -132,17 +132,27 @@ class Condition(_Beside):
     property: PropName | None = None
     parameter: Name | None = None
     lookup: Name | None = None
-    person: Literal["email", "role"] | None = None  # of whoever asks for the action
+    person: Literal["email", "role", "team"] | None = None  # of whoever asks for the action
 
     @model_validator(mode="after")
     def _one_subject(self) -> Condition:
         if sum(x is not None for x in (self.property, self.parameter, self.lookup, self.person)) != 1:
             raise ValueError("a check reads exactly one property, one parameter, one lookup, or who asks")
+        if self.person == "team" and not (self.op in ("in", "not_in") and self.value and all(isinstance(v, str) for v in self.folders())):
+            raise ValueError("a check on the team of who asks is \"in\" or \"not_in\" a list of folders, by their IDs")
         return self
+
+    def folders(self) -> list[Any]:
+        """The folders whose team it is about."""
+        return self.value if self.person == "team" and isinstance(self.value, list) else []
 
     def holds(self, props: dict, given: dict, who: dict) -> bool:
         """``given`` holds the inputs and what the lookups found. ``who`` is empty for an agent or a rule, and then nothing
-        about the person holds, "is not" neither: an unknown person is not known to be someone else."""
+        about the person holds, "is not" neither: an unknown person is not known to be someone else. The same goes for a team
+        that is no longer there."""
+        if self.person == "team":
+            there = [who.get("team", {}).get(f) for f in self.folders()]  # None for a folder that is gone
+            return any(there) if self.op == "in" else all(x is False for x in there)
         if self.person:
             return bool(who.get(self.person)) and self.holds_for(who[self.person], props, given)
         return self.holds_for(props.get(self.property) if self.property else given.get(self.parameter or self.lookup or ""), props, given)
@@ -226,6 +236,11 @@ def reads(d: Mapping) -> list[tuple[str, str]]:
     return [(part[k], how) for part, how in _parts(d) for k in ("property", "with_property") if part.get(k)]
 
 
+def teams(d: Mapping) -> set[str]:
+    """The folders whose team decides something in ``d``."""
+    return {f for c, _ in _parts(d) if c.get("person") == "team" for f in c.get("value") or ()}
+
+
 def reads_chosen(d: Mapping) -> list[tuple[str, str]]:
     """The [type or interface, property] of the records that can be chosen, where it decides which ones."""
     return [(p["object_type_id"], x["property"]) for p in d.get("parameters") or () for x in p.get("only") or ()]
@@ -261,6 +276,8 @@ def in_words(c: Mapping, labels: Mapping[str, str]) -> str:
     """A stored condition for an agent. ``labels`` holds what each input is called."""
     def call(name: str) -> str:
         return labels.get(name) or name.replace("_", " ")
+    if c.get("person") == "team":  # which one is for people to know, and the message of a check says it
+        return f"you are {'' if c['op'] == 'in' else 'not '}in the team that the owners chose"
     left = {"email": "your email address", "role": "your role"}[c["person"]] if c.get("person") else c.get("property") or call(
         c.get("parameter") or c.get("lookup") or "")
     right = call(c["with_parameter"]) if c.get("with_parameter") else c.get("with_property") or c.get("value")

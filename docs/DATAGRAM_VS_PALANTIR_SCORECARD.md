@@ -88,10 +88,10 @@ a JSON export and warns against depending on its shape.
   those pages call "in development": totals over an interface. Neither side was compared by hand in a Foundry tenant.
 - **Action types (3).** Compared with Palantir's pages as read on 27 December 2026. Both sides have typed inputs, also for lists and
   files, that start with a value, are shown or required only under conditions, and offer only fitting records. Both check a request against the
-  inputs, the record and who asks, create, change, link and delete records, send notes and webhooks, and can undo. What
+  inputs, the record and who asks, also [the team they are in](DATAGRAM_ACTIONS.md#checks-with-alternatives), create, change, link and delete records, send notes and webhooks, and can undo. What
   Foundry has and DataGram does not: code with libraries that decides all changes of an action (here a function in a small part of Python does,
-  up to 200, and can ask one with libraries on the owner's server for a value), several files in one input, checks
-  on the groups of who asks (a text is matched with [a shape](DATAGRAM_ACTIONS.md#what-a-text-looks-like), not a regular expression), and a webhook whose answer is used
+  up to 200, and can ask one with libraries on the owner's server for a value), several files in one input,
+  regular expressions in checks (here a text is matched with [a shape](DATAGRAM_ACTIONS.md#what-a-text-looks-like)), and a webhook whose answer is used
   in the change. What DataGram has and was not on those pages: a request that waits for another person's approval as a
   setting of any action, and approval that always applies to agents. Neither side was compared by hand in a Foundry tenant.
 - **Lineage (7).** DataGram is stronger on "which row did this number come from, and who disagreed?".

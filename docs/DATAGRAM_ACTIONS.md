@@ -95,7 +95,10 @@ brackets.
 
 "Looks like" compares a text with [a shape](#what-a-text-looks-like).
 
-A condition on who asks reads their email address or their role in the workspace, as it is at that moment. On
+A condition on who asks reads their email address, their role in the workspace, or whether they are in the
+[team of a folder](DATAGRAM_LABELS.md#the-team-of-a-folder), as it is at that moment: "the amount is at most 50,000, **or** who
+asks is in the team of Accounts". The team of a folder is also that of the folders inside it. An owner is in a team only if the
+team names them. A folder whose team an action asks about cannot be deleted. On
 approval it is still about who asked, not who approves. An agent or a rule is not a person, so no such condition holds
 for it, "is not" neither.
 

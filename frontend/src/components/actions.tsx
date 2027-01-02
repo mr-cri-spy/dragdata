@@ -10,7 +10,7 @@ import type { SavedQuery } from "./savedsql";
 import { condBody, condReady, ConditionFields, condWords, NONE, OPS, right, type Case, type Cond, type Condition, type Readable } from "./conditions";
 import { PickFitting, useForm } from "./forms";
 import { fileOf, UploadFile, WaitingFile } from "./attached";
-import { asksIn, ChooseFolder, Place, type Folders } from "./folders";
+import { asksIn, ChooseFolder, Place, useFolders, type Folders } from "./folders";
 
 type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object" | "file";
 export interface Parameter { name: string; label: string; type: ParamType; several?: boolean; help?: string; section?: string; required: boolean; choices: string[]; object_type_id: string | null;
@@ -393,6 +393,7 @@ function DefineAction({ ws, types, links, interfaces, folders, owner, onDone, on
   const members = useApi<{ items: { id: string; email: string; name: string }[] }>(`/workspaces/${ws}/members`, [ws]);
   const queries = useApi<{ items: SavedQuery[] }>(`/workspaces/${ws}/sql/saved`, [ws]);
   const code = useApi<{ items: CodeInfo[] }>(`/workspaces/${ws}/functions`, [ws]);
+  const teams = useFolders(ws).items.map((f): [string, string] => [f.id, f.path]);
   const sharing = (code.data?.items ?? []).filter((f) => f.gives?.startsWith("list of "));  // those that can fill in linked records
   const sharer = (r: LinkedRow) => sharing.find((f) => r.source === `fn:${f.name}`);
   const finders = (code.data?.items ?? []).filter((f) => f.on_records && ["number", "text", "date"].includes(f.gives ?? ""));  // those that read records and give one value
@@ -545,7 +546,7 @@ function DefineAction({ ws, types, links, interfaces, folders, owner, onDone, on
       checks: checks.map((r) => ({ ...r, any: r.any.map((all) => all.filter((c) => c.subject)).filter((all) => all.length) })).filter((r) => r.any.length).map((r) => {
         const [own, ...either] = r.any.map((all): Case => { const [c, ...also] = all.map((x) => condBody(x, lookName)); return { ...c, ...(also.length ? { also } : {}) }; });
         const label = (id: string) => looks.find((k) => k.id === id)?.label ?? "";
-        return { ...own, ...(either.length ? { either } : {}), message: r.message || `Only allowed when ${r.any.map((all) => all.map((c) => condWords(c, label)).join(" and ")).join(", or ")}`.slice(0, 300) };
+        return { ...own, ...(either.length ? { either } : {}), message: r.message || `Only allowed when ${r.any.map((all) => all.map((c) => condWords(c, label, teams)).join(" and ")).join(", or ")}`.slice(0, 300) };
       }),
     };
     run(() => put(`/workspaces/${ws}/action-types${folder ? `?folder_id=${folder}` : ""}`, body), "Action saved").then((r) => { if (r) { onDone(); onClose(); } });
@@ -612,7 +613,7 @@ function DefineAction({ ws, types, links, interfaces, folders, owner, onDone, on
                 {r.start === "value" && <div style={{ width: 160 }}><ValueInput p={{ name: "", label: "", required: false, object_type_id: null, type: r.type as ParamType, choices: r.choices.split(",").map((c) => c.trim()).filter(Boolean) }} value={r.starts === "" ? undefined : r.starts} set={(v) => patchRow(inputs, setInputs, i, { starts: String(v) })} /></div>}
                 <span className="small muted">The person can change it</span></div>}
               <div className="row wrap"><span className="small" style={{ width: 110 }}>Ask for it only if</span>
-                <ConditionFields c={r.when ?? NONE} set={(change) => patchRow(inputs, setInputs, i, { when: { ...(r.when ?? NONE), ...change } })} own={own} subjects={own} inputs={above(i)} who first="Always ask" about="Ask only if" /></div>
+                <ConditionFields c={r.when ?? NONE} set={(change) => patchRow(inputs, setInputs, i, { when: { ...(r.when ?? NONE), ...change } })} own={own} subjects={own} inputs={above(i)} who teams={teams} first="Always ask" about="Ask only if" /></div>
               {ofType(r) && <div className="row wrap"><span className="small" style={{ width: 110 }}>Only those where</span>
                 <ConditionFields c={r.fit ?? NONE} set={(change) => patchRow(inputs, setInputs, i, { fit: { ...(r.fit ?? NONE), ...change } })} own={own} subjects={(types.find((t) => t.id === ofType(r))?.properties ?? []).map((p) => p.name)} inputs={above(i)} first="Its property…" about="Only records where" /></div>}
             </div>}
@@ -721,7 +722,7 @@ function DefineAction({ ws, types, links, interfaces, folders, owner, onDone, on
           <div key={i} className="stack tight" data-testid="check">
             {r.any.map((all, j) => all.map((c, n) => <div key={`${j}.${n}`} className="row wrap" style={n > 0 ? { paddingLeft: 24 } : undefined}>
               {(j > 0 || n > 0) && <span className="small muted">{n > 0 ? "and" : "or"}</span>}
-              <ConditionFields c={c} set={(change) => alternative(i, j, all.map((x, k) => (k === n ? { ...x, ...change } : x)))} own={own} subjects={own} inputs={above()} looks={lookOptions} who first={alone ? "Value…" : "Property…"} about="Allow it when" />
+              <ConditionFields c={c} set={(change) => alternative(i, j, all.map((x, k) => (k === n ? { ...x, ...change } : x)))} own={own} subjects={own} inputs={above()} looks={lookOptions} who teams={teams} first={alone ? "Value…" : "Property…"} about="Allow it when" />
               {n === all.length - 1 && n < 5 && <button type="button" className="btn sm ghost" onClick={() => alternative(i, j, [...all, NONE])}><Plus size={13} /> And</button>}
               {(j > 0 || n > 0) && <button type="button" className="btn sm ghost icon" aria-label={n > 0 ? "Remove this condition" : "Remove this alternative"} onClick={() => alternative(i, j, n > 0 ? all.filter((_, k) => k !== n) : [])}><Trash2 size={13} /></button>}
             </div>))}

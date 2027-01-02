@@ -25,6 +25,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from .conditions import teams
 
 F, IN, ON = T.folders.c, T.folder_names.c, T.label_folders.c
 WHO, CLOSED = T.folder_people.c, T.folders_closed.c
@@ -114,6 +115,13 @@ def may(conn: Connection, ws: str, fid: str | None, by: str, role: str) -> bool:
 def _need(conn: Connection, ws: str, fid: str | None, by: str, role: str) -> None:
     if not may(conn, ws, fid, by, role):
         raise PermissionError(NOT_YOURS if fid else "This needs the editor role")
+
+
+def teams_of(conn: Connection, ws: str, by: str) -> dict[str, bool]:
+    """For every folder, whether this person is in its team, or in the team of one around it. Being an owner does not count."""
+    parents = _parents(conn, ws)
+    mine = set(conn.execute(sa.select(WHO.folder_id).join(T.folders, F.id == WHO.folder_id).where(F.workspace_id == ws, WHO.user_id == by)).scalars())
+    return {fid: bool(mine.intersection(_path(parents, fid))) for fid in parents}
 
 
 def in_a_team(conn: Connection, ws: str, by: str) -> bool:
@@ -224,6 +232,11 @@ def delete(conn: Connection, ws: str, fid: str, by: str, role: str) -> tuple[str
     name, parent = conn.execute(sa.select(F.name, F.parent_id).where(F.id == fid)).one()
     _need(conn, ws, fid, by, role)
     _same_people(conn, ws, role, fid, parent)
+    asks = sorted(title for title, d in conn.execute(sa.select(T.action_types.c.title, T.action_types.c.definition).where(
+        T.action_types.c.workspace_id == ws, T.action_types.c.status == "active")) if fid in teams(d))
+    if asks:
+        raise ValueError(f"{'An action asks' if len(asks) == 1 else f'{len(asks)} actions ask'} who is in the team of this folder"
+                         + (f": {', '.join(asks[:3])}" if role == "owner" else "") + ". An owner can change that first")
     touched = _may(conn, ws, by, role, labels_at(conn, ws, fid), labels_at(conn, ws, parent))
     moving = {n.casefold() for n in conn.execute(sa.select(F.name).where(F.parent_id == fid)).scalars()}
     there = {n.casefold() for n in conn.execute(sa.select(F.name).where(
