@@ -192,7 +192,7 @@ def linked(dg, monkeypatch):
     ("total orders by customer city", [("Surat", 400), ("Pune", 400), (None, 7)]),
     ("total orders by the customer's city", [("Surat", 400), ("Pune", 400), (None, 7)]),
     ("total orders by city of the customer", [("Surat", 400), ("Pune", 400), (None, 7)]),
-    ("which segment has the most orders", [("Wholesale", 650), ("Retail", 150), (None, 7)]),
+    ("which segment has the highest orders", [("Wholesale", 650), ("Retail", 150), (None, 7)]),
     ("total orders by segment in October", [("Wholesale", 400), ("Retail", 100)])])
 def test_split_by_a_value_of_the_linked_record(linked, question, groups):
     got = linked.ask(question)["worked_out"]
