@@ -102,14 +102,36 @@ def _readable(name: str) -> bool:
         return False
 
 
-def _same(top: Path, at: Path, f: BinaryIO) -> bool:
-    """Whether the open file is the one in the folder. Someone can put a link in its place after the folder was looked at.
-    Both are asked as open files, because Windows can answer otherwise for a name."""
-    real = at.resolve()
-    if not real.is_relative_to(top):
-        return False
-    with open(real, "rb") as g:
-        return os.path.samestat(os.fstat(f.fileno()), os.fstat(g.fileno()))
+def _lies_at(f: BinaryIO) -> Path | None:
+    """Where an open file really is, as the computer itself says. None where it does not say."""
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        ask = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW  # type: ignore[attr-defined,unused-ignore]
+        ask.argtypes, ask.restype = (ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32), ctypes.c_uint32
+        room = ctypes.create_unicode_buffer(32_768)
+        if not 0 < ask(msvcrt.get_osfhandle(f.fileno()), room, len(room), 0) < len(room):  # type: ignore[attr-defined,unused-ignore]
+            return None
+        said = room.value.removeprefix("\\\\?\\")
+        return Path("\\\\" + said[4:] if said.startswith("UNC\\") else said)
+    import fcntl
+    if hasattr(fcntl, "F_GETPATH"):  # a Mac
+        return Path(os.fsdecode(fcntl.fcntl(f, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0")))
+    try:
+        return Path(os.readlink(f"/proc/self/fd/{f.fileno()}"))
+    except OSError:
+        return None
+
+
+def _inside_still(top: Path, at: Path, f: BinaryIO) -> bool:
+    """Whether the open file lies in the folder. Someone can put a link in its place after the folder was looked at, and take it away again,
+    so the open file is asked and not its name."""
+    real = _lies_at(f)
+    if real is None:  # the next best
+        real = at.resolve()
+        if not os.path.samestat(os.fstat(f.fileno()), os.stat(real)):
+            return False
+    return real.is_relative_to(top)
 
 
 def _whole(top: Path, name: str, last: tuple[int, int], most: int) -> bytes:
@@ -124,7 +146,7 @@ def _whole(top: Path, name: str, last: tuple[int, int], most: int) -> bytes:
             if was != last:
                 continue  # it was written just now, perhaps not all of it
             with open(at, "rb") as f:
-                if not _same(top, at, f):
+                if not _inside_still(top, at, f):
                     continue
                 body = f.read(most + 1)
             after = os.stat(at)

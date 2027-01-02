@@ -169,6 +169,22 @@ def test_a_link_put_there_after_the_look_is_not_read(on, at, tmp_path, monkeypat
     assert done
 
 
+def test_an_open_file_says_where_it_is(at, tmp_path):
+    """Whatever its name leads to by then."""
+    f, other = put(at, "orders-1.csv"), put(tmp_path, "private/orders-1.csv")
+    with open(f, "rb") as inside, open(other, "rb") as outside:
+        assert P._lies_at(inside) == f.resolve() and P._lies_at(outside) == other.resolve()
+        assert P._inside_still(at.resolve(), f, inside) and not P._inside_still(at.resolve(), f, outside)
+
+
+@pytest.mark.parametrize("name", ["orders-1.csv", "private/orders-1.csv"])
+def test_where_the_computer_does_not_say_the_names_are_compared(at, tmp_path, monkeypatch, name):
+    f, other = put(at, "orders-1.csv"), put(tmp_path, name)
+    monkeypatch.setattr(P, "_lies_at", lambda _: None)
+    with open(f, "rb") as inside, open(other, "rb") as outside:
+        assert P._inside_still(at.resolve(), f, inside) and not P._inside_still(at.resolve(), f, outside)
+
+
 def test_many_stars_take_no_time():
     began = time.perf_counter()
     assert not B.fits(("*a" * 200 + "*.csv").split("*"), "a" * 250 + ".txt")
