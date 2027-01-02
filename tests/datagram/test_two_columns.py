@@ -23,6 +23,7 @@ def s(dg):
     ("Which items are below their reorder level?", 2, {"Copper Wire", "Junction Box"}),
     ("closing qty below reorder level", 2, {"Copper Wire", "Junction Box"}),
     ("items at most reorder level", 3, {"Copper Wire", "Junction Box", "Switch"}),
+    ("items below their minimum stock", 3, {"Copper Wire", "LED Bulb", "Fan Regulator"}),
     ("items below minimum stock", 3, {"Copper Wire", "LED Bulb", "Fan Regulator"}),
     ("closing qty above minimum stock", 1, {"Switch"}),
     ("customers above credit limit", 2, {"Asha Stores", "Chetan Electricals"}),
@@ -87,3 +88,41 @@ def test_a_hidden_side_is_neither_used_nor_named(s, hidden):
         got = s.ask(question, viewer)
         assert "worked_out" not in got and not says("650", str(got)) and not says("900", str(got)), got["answer"]
     assert s.value("customers above credit limit") == 2
+
+
+ROWS = [("Copper Wire", "Main", 5, 10, 100), ("LED Bulb", "Annex", 8, 10, 250), ("Switch", "Main", 50, 10, 900)]
+
+
+@pytest.mark.parametrize("question, value", [
+    ("total amount of items with closing qty below reorder level", 350),
+    ("total closing qty of items with closing qty below reorder level", 13),
+    ("total reorder level of items with closing qty below reorder level", 20),
+    ("total closing qty below reorder level", 13),
+    ("total closing qty of items below reorder level", 13)])
+def test_what_is_added_up_is_not_what_is_compared(dg, question, value):
+    ws = dg.workspace()
+    dg.upload(ws, [table("Stock.csv", "Item,Godown,Closing Qty,Reorder Level,Amount", ROWS)])
+    assert Asker(dg, ws).value(question) == value
+
+
+@pytest.mark.parametrize("question", ["items below reorder level by godown", "which items are below their reorder level by godown", "how many items below reorder level by godown"])
+def test_records_can_be_counted_by_what_is_asked_for(dg, question):
+    ws = dg.workspace()
+    dg.upload(ws, [table("Stock.csv", "Item,Godown,Closing Qty,Reorder Level,Amount", ROWS)])
+    assert dict(Asker(dg, ws).groups(question)) == {"Main": 1, "Annex": 1}
+
+
+def test_a_column_is_taken_by_its_own_name_before_one_that_means_the_same(dg):
+    ws = dg.workspace()
+    dg.upload(ws, [table("Stock.csv", "Item,Opening Quantity,Opening Qty,Reorder Level", [("Resin", 5, 50, 10), ("Bucket", 50, 5, 10)])])
+    a = Asker(dg, ws)
+    assert [n["title"] for n in a.ask("items with opening qty below reorder level")["nodes"]] == ["Bucket"]
+    assert [n["title"] for n in a.ask("items with opening quantity below reorder level")["nodes"]] == ["Resin"]
+    assert "worked_out" not in a.ask("items with opening units below reorder level")
+
+
+def test_long_names_can_be_compared(dg):
+    ws = dg.workspace()
+    left, right = (w + "x" * 60 for w in ("stock", "level"))
+    dg.upload(ws, [table("Stock.csv", f"Item,{left},{right}", [("Resin", 5, 10), ("Bucket", 50, 10)])])
+    assert Asker(dg, ws).value(f"items with {left} below {right}") == 1

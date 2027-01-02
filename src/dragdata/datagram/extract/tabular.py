@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Iterable
 from decimal import Decimal
 
-from ..profiling import is_null, marked_as, parse_date, parse_number, read_number, table_concept
+from ..profiling import AMOUNTS, id_concept, is_code, is_id_like, is_null, marked_as, norm_name, parse_date, parse_number, read_number, table_concept, tokens
 from . import Extraction, ExtractionError, Table, check_zip_safety, unique_headers
 
 ENCODINGS = ("utf-8-sig", "utf-16", "cp1252", "latin-1")
@@ -151,14 +151,20 @@ def keep_month(table: Table, above: list) -> Table:
 _MONTHS_ISO = re.compile(r"(20\d\d)-(0[1-9]|1[0-2])(?:-01(?:[T ]00:00:00)?)?(?=$|[\s/_-])")
 _YEARS = re.compile(r"(?<!\d)(20\d\d)\s*[-/–]\s*(?:20)?(\d\d)(?![\d/-])")
 _SUM = re.compile(r"(?:grand\s+|sum\s+)?total\b[\s:/_-]*", re.I)
-_COUNTING = {"no", "nos", "sr", "sl", "code", "id", "number", "hsn", "pin", "pincode", "mobile", "phone", "gstin"}  # numbers that are no amounts
+_COUNTING = {"nos", "sr", "sl", "hsn", "sac", "gstin"}  # with an id or a code, these are numbers that are no amounts
+_LASTING = {"customer", "client", "buyer", "debtor", "supplier", "vendor", "seller", "creditor", "party", "ledger", "item", "product", "employee"}
 _PIECES = {"qty", "quantity", "quantities", "units", "pieces", "pcs"}
 MIN_MONTHS = 3
 
 
 def _month_of(name: str, years: tuple[int, int] | None) -> tuple[str, str] | None:
     """The month in which a column name starts, and what else it says, as in "Apr-26 Qty". ``years`` is the financial year of the
-    sheet, for names that leave the year out."""
+    sheet, for names that leave the year out. A number after it makes the name a day, such as 2026-04-15 or April 15, 2026."""
+    found = _month_in(name, years)
+    return None if found is None or found[1].lstrip(" ,.'’")[:1].isdigit() else found
+
+
+def _month_in(name: str, years: tuple[int, int] | None) -> tuple[str, str] | None:
     if m := _MONTHS_ISO.match(name):
         return f"{m[1]}-{m[2]}-01", name[m.end():].strip(" /_-")
     if m := _A_MONTH.match(name):
@@ -169,6 +175,19 @@ def _month_of(name: str, years: tuple[int, int] | None) -> tuple[str, str] | Non
         n = _MONTH_NAMES.index(word[0][:3].lower()) + 1
         return f"{years[0] if n > 3 else years[1]}-{n:02}-01", name[word.end():].strip(" /_-.")
     return None
+
+
+def _no_amount(column: str, values: list) -> bool:
+    """Whether the numbers in it only name or count something, so that they may stand on several rows. Mobile Revenue is an amount."""
+    words = _said_words([column])
+    return is_id_like(column) or is_code(column, values) or bool(words & _COUNTING) and not words & AMOUNTS
+
+
+def _whose(column: str, kind: str) -> set[str]:
+    """What a column names: the customer in Customer, Customer ID and Customer Name, and the ID of a list is that of its own rows."""
+    words = tokens(column)
+    name = {table_concept(" ".join(words[:-1]))} if len(words) > 1 and words[-1] == "name" else set()
+    return {table_concept(column), *name, *({id_concept(column) or ""} if is_id_like(column) else ()), *({kind} if norm_name(column) in ("id", "code") else ())}
 
 
 def months_to_rows(table: Table, above: list, max_rows: int) -> Table:
@@ -193,28 +212,41 @@ def months_to_rows(table: Table, above: list, max_rows: int) -> Table:
     marks = {c: marked_as([r.get(c) for r in table.rows]) for c in table.columns}
     if any(not is_null(r.get(c)) and read_number(r[c], marks[c]) is None for r in table.rows for c in found):
         return table
+    for p in parts:  # April in percent and May without the sign are no one column: 10% is 0.1, and next to 0.1 it is a text
+        both = [(r.get(c), marks[c]) for c in found if found[c][1] == p for r in table.rows if not is_null(r.get(c))]
+        mark = marked_as([v for v, _ in both])
+        if any(read_number(v, mark) != read_number(v, own) for v, own in both):
+            return table
     sums = []
     for c in others:
-        if (held := [r for r in table.rows if not is_null(r.get(c))]) and all(read_number(r[c], marks[c]) is not None for r in held):
+        held = [r for r in table.rows if not is_null(r.get(c))]
+        numbers = sum(read_number(r[c], marks[c]) is not None for r in held)
+        if numbers and 2 * numbers >= len(held):  # a word such as "pending" between the amounts does not make them less of an amount
             part = next((p for p in parts if _SUM.match(c) and _SUM.sub("", c, count=1).strip().lower() == p.lower()), None)
-            if part is not None and all(abs((read_number(r[c], marks[c]) or 0) - sum((read_number(r.get(m), marks[m]) or 0 for m in found if found[m][1] == part), Decimal(0)))
+            if part is not None and numbers == len(held) and all(abs((read_number(r[c], marks[c]) or 0) - sum((read_number(r.get(m), marks[m]) or 0 for m in found if found[m][1] == part), Decimal(0)))
                                         <= Decimal("0.01") * len(months) for r in held):
                 sums.append(c)
-            elif not _said_words([c]) & _COUNTING:
+            elif not _no_amount(c, [r[c] for r in held]):
                 return table
     if len(table.rows) * len(months) > max_rows:
         table.notes.append("The sheet has a column for each month and was read as it is, because a row for each month would be too many rows")
         return table
     at = {(found[c][0], found[c][1]): c for c in found}
     keep = [c for c in others if c not in sums]
-    rows, locations = [], []
+    rows: list[dict] = []
+    locations: list[dict] = []
+    empty = 0
     for row, where in zip(table.rows, table.locations):
         told = [x for x in months if any(not is_null(row.get(at[x, p])) for p in parts)]
-        for x in told or [""]:  # a row without any number is still told
-            rows.append({**{c: row.get(c) for c in keep}, "Month": x or None, **{called[p]: row.get(at[x, p]) if x else None for p in parts}})
-            locations.append({**where, **({"column": at[x, parts[0]]} if x else {})})
+        empty += not told
+        for x in told:
+            rows.append({**{c: row.get(c) for c in keep}, "Month": x, **{called[p]: row.get(at[x, p]) for p in parts}})
+            locations.append({**where, "column": ", ".join(at[x, p] for p in parts)})
+    if not rows:
+        return table
     # A row of "Sales by customer" is no customer now, or there would be one for every month.
-    kind, kept = table_concept(table.name), {table_concept(c) for c in keep}
+    kind = table_concept(table.name)
+    kept = {kind} & _LASTING | {x for c in keep for x in _whose(c, kind)}
     if kind in kept:
         before = table_concept(re.split(r"\bby\b", table.name, maxsplit=1, flags=re.I)[0])
         table.about = before if before not in kept | {"record"} else f"{kind} month"
@@ -222,6 +254,8 @@ def months_to_rows(table: Table, above: list, max_rows: int) -> Table:
     table.rows, table.locations = rows, locations
     table.notes.append(f"The sheet has a column for each of {len(months)} months, and each month was read as a row of its own" + (
         f". {', '.join(sums)} was left out, because it adds them up" if sums else ""))
+    if empty:
+        table.notes.append(f"{empty} row(s) hold no number in any month and were left out, as they say nothing of a month")
     return table
 
 
@@ -295,9 +329,9 @@ def keep_day(table: Table, above: list) -> Table:
     return table
 
 
-def _finished(table: Table, above: list, max_rows: int) -> Table:
+def _finished(table: Table, above: list, max_rows: int, as_is: bool) -> Table:
     table = leave_out_totals(leave_out_signatures(leave_out_footer(table)))
-    return keep_day(keep_month(months_to_rows(table, above, max_rows), above), above)
+    return keep_day(keep_month(table if as_is else months_to_rows(table, above, max_rows), above), above)
 
 
 def decode_text(data: bytes) -> tuple[str, str]:
@@ -321,7 +355,7 @@ _ALL_QUOTED = re.compile(rf'{_NAME}(?:(?:,{_NAME})++\r?(?:\n|\Z)|\r?(?:\n?\Z|\n{
 _TITLE = re.compile(rf'{_NAME}\r?\n')
 
 
-def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
+def extract_csv(data: bytes, filename: str, max_rows: int, as_is: bool = False) -> Extraction:
     text, encoding = decode_text(data)
     if "\x00" in text:
         raise ExtractionError("CORRUPT_FILE", "The file contains binary data, not delimited text")
@@ -374,7 +408,7 @@ def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
     columns = header + (["_overflow"] if any("_overflow" in r for r in rows) else [])
     name = filename.rsplit(".", 1)[0]
     out.tables.append(_finished(Table(name=name, part="", columns=columns, rows=rows, locations=locs, notes=notes),
-                                [r for _, r in numbered[:h]], max_rows))
+                                [r for _, r in numbered[:h]], max_rows, as_is))
     return out
 
 
@@ -490,7 +524,7 @@ def _header_index(rows: list[tuple]) -> int:
     return 0
 
 
-def extract_xlsx(data: bytes, filename: str, max_rows: int) -> Extraction:
+def extract_xlsx(data: bytes, filename: str, max_rows: int, as_is: bool = False) -> Extraction:
     check_zip_safety(data)
     import openpyxl
 
@@ -547,13 +581,13 @@ def extract_xlsx(data: bytes, filename: str, max_rows: int) -> Extraction:
             notes.append(f"{merged} merged range(s): words stand for every row of the range, numbers only for its first")
         out.tables.append(_finished(Table(
             name=f"{stem} / {ws.title}" if len(values_wb.worksheets) > 1 else stem, part=ws.title, columns=header,
-            rows=table_rows, locations=locs, notes=notes), [r for _, r in numbered[:h]], max_rows))
+            rows=table_rows, locations=locs, notes=notes), [r for _, r in numbered[:h]], max_rows, as_is))
     if not out.tables:
         raise ExtractionError("EMPTY_FILE", "The workbook has no data")
     return out
 
 
-def extract_xls(data: bytes, filename: str, max_rows: int) -> Extraction:
+def extract_xls(data: bytes, filename: str, max_rows: int, as_is: bool = False) -> Extraction:
     import xlrd
 
     try:
@@ -590,7 +624,7 @@ def extract_xls(data: bytes, filename: str, max_rows: int) -> Extraction:
         locs = [{"sheet": sheet.name, "row": n} for n, _ in rows[values:]]
         out.tables.append(_finished(Table(
             name=f"{stem} / {sheet.name}" if book.nsheets > 1 else stem, part=sheet.name, columns=header,
-            rows=table_rows, locations=locs, notes=notes), [r for _, r in rows[:h]], max_rows))
+            rows=table_rows, locations=locs, notes=notes), [r for _, r in rows[:h]], max_rows, as_is))
     if not out.tables:
         raise ExtractionError("EMPTY_FILE", "The workbook has no data")
     return out

@@ -78,6 +78,7 @@ _OPS = {"above": "gt", "over": "gt", "more than": "gt", "greater than": "gt", "e
 # "Below reorder level": another column of the same record instead of a number.
 _BESIDE = re.compile(r"\b(?:" + "|".join([*_OPS, "higher than", "lower than", "exceeds?", "beyond"]) + r")\b")
 _BESIDE_OPS = {**_OPS, "higher than": "gt", "exceed": "gt", "exceeds": "gt", "beyond": "gt", "lower than": "lt"}
+LEADS = {"the", "its", "their", "a", "an", "of", "own"}  # can stand between "below" and the name of the column
 LIMITS = {"minimum", "min", "maximum", "max"}  # right after it, these belong to a name such as Minimum Stock
 # What is meant by it when only the other side is named: stock against a level, and what is owed against a limit.
 AGAINST = (({"level", "reorder", "safety", *LIMITS}, {"qty", "quantity", "stock", "closing", "balance", "available", "hand"}), ({"limit"}, OWED))
@@ -208,7 +209,7 @@ def _asked(question: str, today: date) -> _Asked | None:
             a.beside = (_BESIDE_OPS[beside[0]], start, len(a.words) + 1)
             a.words.append(w)
             continue
-        if beside and a.beside and w in LIMITS and set(a.words[a.beside[2]:]) <= SMALL:
+        if beside and a.beside and w in LIMITS and set(a.words[a.beside[2]:]) <= SMALL | LEADS:
             a.words.append(w)
             continue
         a.add, a.mean = a.add or w in ADD, a.mean or w in MEAN
@@ -299,13 +300,13 @@ def _spelled(a: _Asked, over: dict[str, _Over]) -> tuple[list[str], set[str]]:
     return [], set()
 
 
-def _two_columns(a: _Asked, props: list[dict], taken: set[str]) -> tuple[str, str, set[str], str] | None:
-    """The two columns that "qty below reorder level" compares, the words that say so, and why it can mean several things."""
+def _two_columns(a: _Asked, props: list[dict], taken: set[str]) -> tuple[str, str, set[int], str] | None:
+    """The two columns that "qty below reorder level" compares, the places of the words that say so, and why it can mean several things."""
     assert a.beside is not None
     op, start, end = a.beside
     numbers = [p["name"] for p in props if p.get("type") in NUMBERS]
     lead = 0
-    while end + lead < len(a.words) and a.words[end + lead] in ("the", "its", "their", "a", "an", "of", "own"):
+    while end + lead < len(a.words) and a.words[end + lead] in LEADS:
         lead += 1
     after = [_one(w) for w in a.words[end + lead:end + lead + 5]]
     right: list[str] = []
@@ -320,15 +321,29 @@ def _two_columns(a: _Asked, props: list[dict], taken: set[str]) -> tuple[str, st
     if len(right) > 1:
         return "", "", set(), " or ".join(map(_plainly, right[:3]))
     others = [p for p in numbers if p != right[0]]
-    before = [w for w in a.words[:start] if w not in SMALL]
-    ends = [_one(w) for w in before[-4:]]
-    said = {w for w in a.words[start:end + lead + size]}
-    left = max((p for p in others if (its := [_one(w) for w in _words(p)]) == ends[-len(its):] or [COUNTED.get(w, w) for w in its] == [COUNTED.get(w, w) for w in ends[-len(its):]]),
-               key=lambda p: len(_words(p)), default=None)
-    if left is not None:
-        if not (a.add or a.mean or a.most or a.least):  # the total of that column is asked for too
-            said |= set(before[-len(_words(left)):])
-        return left, right[0], said, ""
+    before = [i for i in range(start) if a.words[i] not in SMALL]
+    said = set(range(start, end + lead + size))
+
+    def counted(words: Iterable[str]) -> list[str]:
+        return [COUNTED.get(w, _one(w)) for w in words]
+
+    fits_best: list[tuple[tuple[int, bool], str]] = []  # the longest name, and as it is written rather than "quantity" for qty
+    for p in others:
+        its, ends = _words(p), [a.words[i] for i in before[-len(_words(p)):]]
+        if counted(its) == counted(ends):
+            fits_best.append(((len(its), [_one(w) for w in its] == [_one(w) for w in ends]), p))
+    best = max((fit for fit, _ in fits_best), default=None)
+    named = [p for fit, p in fits_best if fit == best]
+    if len(named) > 1:
+        return "", "", set(), " or ".join(map(_plainly, named[:3]))
+    if named:
+        rest = set(counted(a.words[i] for i in before[:-len(_words(named[0]))]))
+        # "Total closing qty below reorder level" asks for the total of that column too. "Total amount of items with closing qty below
+        # reorder level" does not, as it names what to add up before.
+        other = rest & MONEY.keys() or any(set(counted(_words(p))) <= rest | {"total"} for p in numbers)
+        if other or not (a.add or a.mean or a.most or a.least):
+            said |= set(before[-len(_words(named[0])):])
+        return named[0], right[0], said, ""
     limits, usual = next(((name, mine) for name, mine in AGAINST if _names(right[0]) & name), (set(), set()))
     fits = [p for p in others if _names(p) & usual and not _names(p) & limits] or others
     if not fits:
@@ -350,13 +365,15 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
     if two and a.beside:
         op = a.beside[0]
         mine, other, said_so, r.either = two
-        a = replace(a, words=[w for w in a.words if w not in said_so])
+        a = replace(a, words=[w for i, w in enumerate(a.words) if i not in said_so])
         score += 4
         if mine:
             sign = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
-            name = f"{mine}{SIGNS[op].title().replace(' ', '')}{other[:1].upper()}{other[1:]}"
+            long = f"{mine}{SIGNS[op].title().replace(' ', '')}{other[:1].upper()}{other[1:]}"[:100]  # a condition takes 120
+            name, again = long, 1
             while any(p["name"] == name for p in t.properties):
-                name += "Now"
+                again += 1
+                name = f"{long}{again}"
             r.beside[name] = (f"if({L.written(mine)} {sign} {L.written(other)}, 'yes', 'no')", f"{_plainly(mine)} is {SIGNS[op]} {_plainly(other)}", (mine, other))
             conditions.append({"property": name, "op": "eq", "value": "yes"})
     left = list(a.words)
@@ -429,6 +446,7 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
     parts = [w for w in left if w in EVERY]
     who = "who" in a.words or "whom" in a.words
     listed = bool(two) and number is None and not (a.add or a.mean or ranks)  # the records themselves are asked for
+    told = False  # whether "by" and its name ask for the split
     spelled, words_of = _in_full(a, props)
     if not spelled:
         spelled, words_of = _spelled(a, over)
@@ -445,6 +463,9 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
         places = [i + 1 for i, w in enumerate(a.words) if w in ("which", "what")] + ([0, 1] if ranks or a.owes else [])
         said = [a.words[i] for i in places if i < len(a.words)] + [a.words[i + 1] for i, w in enumerate(a.words[:-1]) if w in EACH]
         said += [w for w in a.words if _one(w) in BUYER | SELLER | ANYONE | GOODS]
+        after = [b for w, b in zip(a.words, a.words[1:]) if w in EACH]
+        if listed:  # "which items are below their level by godown": the items are what is counted
+            said = after + said
         for w in said:
             one = _one(w)
             kin = _kin(one)
@@ -456,7 +477,7 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
                 if len({over[n].formula.split(",")[0] for n in same}) > 1:
                     r.either = " or ".join(_plainly(n) for n in same[:3])
             if by:
-                split = {"group_by": by[0]}
+                split, told = {"group_by": by[0]}, w in after
                 used.add(w)
                 if len(by) > 1:
                     r.either = " or ".join(map(_plainly, by[:3]))
@@ -472,7 +493,7 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
                 r.either = " or ".join(map(_plainly, by[:3]))
     if each and split:
         used |= set(each)
-    if listed and split and not (a.counts or parts or spelled):
+    if listed and split and not (a.counts or parts or spelled or told):
         split = {}
     elif who and not split:
         return None

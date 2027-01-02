@@ -39,7 +39,7 @@ ID_SUFFIXES = ("id", "number", "num", "no", "code", "key", "ref", "uuid", "sku")
 MONEY_WORDS = ("amount", "price", "cost", "total", "revenue", "balance", "salary", "fee", "payment",
                "value", "spend", "budget", "income", "tax", "discount")
 
-_AMOUNTS = {*MONEY_WORDS, "amt", "sales", "sale", "count", "qty", "quantity", "sold", "units", "stock", "charges", "charge", "bill", "bills"}
+AMOUNTS = {*MONEY_WORDS, "amt", "sales", "sale", "count", "qty", "quantity", "sold", "units", "stock", "charges", "charge", "bill", "bills"}
 CODE = "code"  # the mark of a column of digits that are a code
 
 
@@ -298,7 +298,7 @@ def is_code(column: str, values: list, held: bool = False) -> bool:
     digits does not matter where the property already holds such codes as texts (``held``).
     """
     words = set(tokens(column))
-    if words & _AMOUNTS:
+    if words & AMOUNTS:
         return False
     if words & {"pin", "zip", "pincode", "zipcode", "postcode"} or "code" in words and words & {"post", "postal"}:
         least, most = 4, 10

@@ -616,7 +616,7 @@ def _table(body: bytes, fmt: str, settings: Settings, pages: bool = False, whole
     """The largest table in it. ``pages`` are the rows of a web API, which are the table that was asked for: not the lists inside
     them, such as order lines. A file says nothing about which one is meant. ``whole`` refuses a file of which a part cannot be read."""
     try:
-        found = extract(fmt, body, f"pull.{fmt}", settings.max_rows_per_file)
+        found = extract(fmt, body, f"pull.{fmt}", settings.max_rows_per_file, as_is=True)
     except ExtractionError as exc:
         raise SourceError(f"The file could not be read: {exc.message}") from exc
     if whole and found.needs_review:
