@@ -1322,6 +1322,9 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
                 about = said.concept_of(t.name)
                 if plain is None and ((key := said.key_column(t, prof)) or about != table_concept(t.name)):
                     plan = plan_own(t, prof, concepts, about, key, repeats, hidden, known, kept)
+            if numbers := said.read_as_numbers(plan, prof):
+                prof.update({c: profile_column(c, [r.get(c) for r in t.rows], codes=False) for c in numbers})
+                continue
             if plan.key_column is None or plan.key_column in hidden or not said.shows_key(plan):
                 break
             hidden.add(plan.key_column)

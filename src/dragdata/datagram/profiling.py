@@ -39,6 +39,9 @@ ID_SUFFIXES = ("id", "number", "num", "no", "code", "key", "ref", "uuid", "sku")
 MONEY_WORDS = ("amount", "price", "cost", "total", "revenue", "balance", "salary", "fee", "payment",
                "value", "spend", "budget", "income", "tax", "discount")
 
+_AMOUNTS = {*MONEY_WORDS, "amt", "sales", "sale", "count", "qty", "quantity", "sold", "units", "stock", "charges", "charge", "bill", "bills"}
+CODE = "code"  # the mark of a column of digits that are a code
+
 
 def norm_name(name: str) -> str:
     s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name))
@@ -286,12 +289,41 @@ def infer_kind(values: list, mark: str | None = None) -> str:
     return "mixed" if len(counts) > 1 and c < 0.8 * sample_n else kind
 
 
-def profile_column(name: str, values: list) -> dict:
+def is_code(column: str, values: list) -> bool:
+    """Whether digits are a code by the name of their column, such as a mobile number, a bank account, an Aadhaar number or a PIN code.
+
+    Nobody adds them up, and as a number 9876543210 is shown as 9,876,543,210. The name alone does not settle it: a column Mobile can
+    hold the sales of mobiles, so nearly all values need as many digits as such a code has, and no comma, sign or fraction.
+    """
+    words = set(tokens(column))
+    if words & _AMOUNTS:
+        return False
+    if words & {"pin", "zip", "pincode", "zipcode", "postcode"} or "code" in words and words & {"post", "postal"}:
+        least, most = 4, 10
+    elif content.by_name(column) & {"phone", "bank", "identity"}:
+        least, most = 8, 20
+    else:
+        return False
+    texts = [whole(v) for v in values if not is_null(v)]
+    return all(re.fullmatch(r"\d+", t) for t in texts) and sum(least <= len(t) <= most for t in texts) >= 0.8 * len(texts)
+
+
+def whole(value) -> str:
+    """The digits of a whole number, as a spreadsheet can hold 9876543210 as 9876543210.0. Anything else as it is written."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return str(value).strip()
+
+
+def profile_column(name: str, values: list, codes: bool = True) -> dict:
+    """``codes=False`` reads digits as a number whatever the column is called."""
     total = len(values)
     nonnull = [v for v in values if not is_null(v)]
     mark = marked_as(values)
     kind = infer_kind(values, mark)
-    as_str = [str(v).strip() for v in nonnull]
+    if codes and kind in ("integer", "decimal") and is_code(name, nonnull):
+        kind, mark = "text", CODE
+    as_str = [whole(v) if mark == CODE else str(v).strip() for v in nonnull]
     distinct = len(set(as_str))
     top = Counter(as_str).most_common(5)
     prof: dict = {
@@ -301,6 +333,8 @@ def profile_column(name: str, values: list) -> dict:
         "top_values": [{"value": v, "count": c} for v, c in top],
         "samples": as_str[:5],
     }
+    if mark == CODE:
+        prof["mark"] = mark
     if kind in ("integer", "decimal"):
         if mark:
             prof["mark"] = mark
@@ -343,6 +377,8 @@ def normalize_value(value, kind: str, month_first: bool = False, mark: str | Non
     """Typed value for graph properties; ``None`` for missing. Raw value is kept elsewhere."""
     if is_null(value):
         return None
+    if kind == "text" and mark == CODE:
+        return whole(value)
     if kind == "integer":
         n = read_number(value, mark)
         return int(n) if n is not None and n == n.to_integral_value() else (str(value).strip() if n is None else float(n))

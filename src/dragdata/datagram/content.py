@@ -33,7 +33,7 @@ _WORDS = {
 }
 _PAIRS = {("date", "birth"): "birth", ("birth", "day"): "birth", ("bank", "account"): "bank", ("ac", "no"): "bank",
           ("routing", "number"): "bank", ("sort", "code"): "bank", ("cell", "number"): "phone", ("contact", "number"): "phone",
-          ("contact", "no"): "phone", ("social", "security"): "identity", ("voter", "id"): "identity",
+          ("contact", "no"): "phone", ("whats", "app"): "phone", ("social", "security"): "identity", ("voter", "id"): "identity",
           ("driving", "licence"): "identity", ("driving", "license"): "identity", ("take", "home"): "pay", ("tax", "id"): "tax"}
 _NOT_TAX = {"amount", "rate", "percent", "percentage", "value", "total", "paid", "payable", "due", "date"}  # gst_amount is no number of a person
 _FORMS = {

@@ -33,7 +33,7 @@ from .interfaces import _one_at_a_time
 from .lists import GROUPED, element, fields, problem, read
 from .places import point
 from .pipeline import _record_ontology_change, ensure_link_type, ensure_object_type, jsonable, recompute_objects, type_id_for
-from .profiling import normalize_key, pascal, singular, table_concept, tokens
+from .profiling import CODE, normalize_key, pascal, singular, table_concept, tokens
 from .renames import FIXED, current_names
 from .shared_properties import types_with
 from .visibility import View
@@ -508,12 +508,14 @@ class Said:
         self.keys: dict[str, str] = {}
         self.names: dict[str, dict[str, str]] = {}  # a former name of a property -> the name now
         self.kinds: dict[str, dict[str, str]] = {}
+        self.numbers: dict[str, set[str]] = {}  # the properties that hold numbers, whoever said so
         self.links: dict[str, dict[str, tuple[str, str]]] = defaultdict(dict)  # concept -> column -> (concept, link type)
         concept, target_keys = {}, {}
         for r in conn.execute(sa.select(ot.id, ot.concept, ot.key_property, ot.origin, ot.status, ot.properties).where(ot.workspace_id == ws)):
             concept[r.id], target_keys[r.concept] = r.concept, r.key_property
             self.names[r.concept] = current_names(r.properties)
             self.kinds[r.concept] = {p["name"]: p["type"] for p in r.properties if p.get("declared")}
+            self.numbers[r.concept] = {p["name"] for p in r.properties if p.get("type") in ("integer", "decimal")}
             if r.key_property and (r.origin == ORIGIN or any(p.get("identifies") and p["name"] == r.key_property for p in r.properties)):
                 self.keys[r.concept] = r.key_property
         for link in conn.execute(sa.select(lk.id, lk.source_type_id, lk.target_type_id, lk.via_property).where(
@@ -539,6 +541,12 @@ class Said:
     def about(self, concepts: set[str]) -> dict[str, tuple]:
         """What was said about these types, to see whether it is still the same."""
         return {c: (self.keys.get(c), self.kinds.get(c) or {}, self.links.get(c) or {}) for c in concepts}
+
+    def read_as_numbers(self, plan: TablePlan, profiles: dict[str, dict]) -> list[str]:
+        """Columns of codes, such as mobile numbers, whose property has held numbers so far. They stay numbers, or the records of one
+        type would hold 9876543210 as a number and as a text, and a query that compares them would fail."""
+        return [m.column for m in plan.mappings if m.kind in ("key", "property", "linked_property") and profiles[m.column].get("mark") == CODE
+                and self.names.get(m.concept, {}).get(m.property_name, m.property_name) in self.numbers.get(m.concept, ())]
 
     def _closed(self, concept: str, m: ColumnMapping) -> bool:
         """Whether some people may not see what the column holds. As a link it would show it to them."""
