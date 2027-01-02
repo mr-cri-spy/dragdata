@@ -767,6 +767,13 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     for p in d.parameters:
         if p.object_type_id and _types_of(conn, ws, p.object_type_id) is None:
             raise ActionError(f"Parameter {p.name!r} names an unknown object type")
+    if teams := C.teams(d.model_dump(exclude_none=True)):
+        from . import folders  # it builds on this module
+        try:
+            for fid in sorted(teams):
+                folders.stays(conn, ws, fid)
+        except LookupError as exc:
+            raise ActionError("It asks about the team of a folder that does not exist") from exc
     known = {p["name"] for p in about.properties}
     if missing := next(((p, how) for p, how in C.reads(d.model_dump(exclude_none=True)) if p not in known), None):
         raise ActionError(f"It reads {missing[0]!r} ({missing[1]}), which is not a property of {about.name}")
@@ -1253,7 +1260,8 @@ def _clean_parameters(conn: Connection, ws: str, d: ActionDefinition, given: dic
 
 def who_asks(conn: Connection, ws: str, email: str, user_id: str | None) -> dict:
     """What a condition can know about the person who asks. Nothing for an agent or a rule."""
-    return {"email": email, "role": membership(conn, ws, {"id": user_id})} if user_id else {}
+    from . import folders  # it builds on this module
+    return {"email": email, "role": membership(conn, ws, {"id": user_id}), "team": folders.teams_of(conn, ws, user_id)} if user_id else {}
 
 
 def _run_checks(d: ActionDefinition, obj, given: dict, who: dict) -> None:
