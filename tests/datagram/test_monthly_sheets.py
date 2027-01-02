@@ -86,3 +86,38 @@ def test_the_name_of_an_employee_is_one_property_in_both_files(w, first):
     assert len({p["name"] for p in kinds(w)["Employee"]["properties"]} & {"name", "employeeName"}) == 1
     assert "Goa: 19,000" in ask(w, "total net pay by employee city")
     assert "Ravi Kale: 19,000" in ask(w, "total net pay by employee")
+
+
+OCT = "Salary Sheet for the month of October 2026"
+
+
+def twice(w):
+    return [q["message"] for d in w.get("datasets")["items"] for q in w.get(f"datasets/{d['id']}")["dataset"]["quality"] if q["code"] == "SAME_MONTH_TWICE"]
+
+
+def test_a_corrected_sheet_under_another_name_is_told(w):
+    w.dg.upload(w.ws, [("Salary Oct.csv", salaries(OCT))])
+    w.dg.upload(w.ws, [("Salary Oct final.csv", salaries(OCT, 500))])
+    assert ask(w, "total net pay").startswith("69,500") and len(twice(w)) == 1 and "has 1 of these row(s) for the same month" in twice(w)[0]
+    w.call("DELETE", f"files/{next(f['id'] for f in w.get('files')['items'] if f['filename'] == 'Salary Oct.csv')}")
+    assert ask(w, "total net pay").startswith("50,500") and not twice(w)
+
+
+@pytest.mark.parametrize("second", [salaries("Salary Sheet for the month of November 2026", 500), salaries(OCT),
+                                    salaries(OCT, 500).replace(b"E00", b"P00").replace(b"Ravi Kale", b"Tom Dias").replace(b"Sana Shaikh", b"Uma Rao")])
+def test_another_month_the_same_sheet_and_another_branch_are_no_correction(w, second):
+    w.dg.upload(w.ws, [("Salary Oct.csv", salaries(OCT))])
+    w.dg.upload(w.ws, [("Salary.csv", second + b"\n")])
+    assert not twice(w)
+
+
+def test_a_new_version_under_the_same_name_is_no_second_sheet(w):
+    for more in (0, 500):
+        w.dg.upload(w.ws, [("Salary Oct.csv", salaries(OCT, more))])
+    assert ask(w, "total net pay").startswith("50,500") and not twice(w)
+
+
+def test_a_corrected_sheet_with_a_column_for_each_month(w):
+    for name, may in (("Sales.csv", 5), ("Sales corrected.csv", 6)):
+        w.dg.upload(w.ws, [(name, f"Customer,Apr-26,May-26,Jun-26\nAsha,1,2,3\nBala,4,{may},6\n".encode())])
+    assert len(twice(w)) == 1 and "has 1 of these" in twice(w)[0]

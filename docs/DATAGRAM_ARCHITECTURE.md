@@ -73,7 +73,8 @@ industry knowledge on top. The IRS tax model is the first pack.
   rows have a date of their own. In a list that is for one month, a code that is unique does not identify a row, as it comes again next month.
   So each salary is a record of its own that is linked to the employee, November's sheet adds to October's, and totals by month and by
   employee work. A list of the employees themselves keeps its key. A sheet "as on" a day, such as stock or dues, takes the place of the
-  [earlier day](DATAGRAM_VALID_TIME.md#lists-for-one-day). Limits: a corrected sheet has to replace the earlier one under the same file name, or both count; and a sheet that was loaded before this
+  [earlier day](DATAGRAM_VALID_TIME.md#lists-for-one-day). Limits: a corrected sheet has to replace the earlier one under the same file name, or both count, and the Quality tab
+  says that another file has the same rows for the month with other numbers; and a sheet that was loaded before this
   has to be processed again.
 - **A column for each month.** A sheet with Customer, Apr-26, May-26, Jun-26 and Total is read as a list with a row for each customer and month, so
   totals by month or for one quarter work. Two columns in each month, such as Qty and Value, stay two columns. Names without a year

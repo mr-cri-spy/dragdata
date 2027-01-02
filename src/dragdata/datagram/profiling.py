@@ -234,7 +234,7 @@ def singular(phrase: str) -> str:
 
 
 NOISE = {"data", "export", "list", "table", "sheet", "sheet1", "master", "file", "batch", "new", "updated",
-         "update", "updates", "latest", "final", "copy", "raw", "dump", "extract", "report", "q1", "q2", "q3",
+         "update", "updates", "latest", "final", "corrected", "revised", "amended", "copy", "raw", "dump", "extract", "report", "q1", "q2", "q3",
          "q4", "v1", "v2", "v3", "synthetic", "sample", "demo", "test", "dataset", "records", "record", "info",
          "details", "detail", "all", "full", "part", "of", "the", "and"}
 
