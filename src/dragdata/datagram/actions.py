@@ -97,8 +97,8 @@ def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, act
             raise ActionError(f"{prop} does not hold that any more. Load the page again", 409)
         value = [x for x in had if x != without] or None
     if attached.holds(kind) and not attaching and (why := attached.problem(conn, oid, prop, value)):
-        raise ActionError(why, 409 if isinstance(value, attached.Held) else 422)
-    if kind == attached.MANY and (attaching or isinstance(value, attached.Held)):  # one more, beside those that are there
+        raise ActionError(why, 409 if attached.is_held(value) else 422)
+    if kind == attached.MANY and (attaching or attached.is_held(value)):  # more of them, beside those that are there
         try:
             value = attached.among(value, (obj.properties or {}).get(prop))
         except attached.AttachError as exc:
@@ -355,8 +355,8 @@ class Parameter(_Strict):
             raise ValueError("only an input for an object of one type can say which records fit")
         if self.start and self.type in ("object", "file"):
             raise ValueError(f"an input for {'an object' if self.type == 'object' else 'a file'} cannot start with a value")
-        if self.several and self.type in ("boolean", "file"):
-            raise ValueError(f"an input for {'yes or no' if self.type == 'boolean' else 'a file'} takes one value")
+        if self.several and self.type == "boolean":
+            raise ValueError("an input for yes or no takes one value")
         return self
 
 
@@ -1149,7 +1149,7 @@ def parameter_schema(d: dict) -> dict:
             spec["description"] += " (a file that a person uploads in DataGram. An agent cannot give one)"
         if p.get("several"):
             said = spec.pop("description")
-            spec = {"type": "array", "items": spec, "minItems": 1, "maxItems": MAX_SEVERAL, "description": said}
+            spec = {"type": "array", "items": spec, "minItems": 1, "maxItems": _most(p["type"]), "description": said}
         if p.get("only"):
             spec["description"] += ". Only a record where " + " and ".join(C.in_words(c, labels) for c in p["only"])
         if p.get("asked_if"):
@@ -1185,6 +1185,10 @@ def _new_record(conn: Connection, ws: str, d: ActionDefinition, given: dict) -> 
     return SimpleNamespace(id=None, object_type_id=t["id"], title=f"new {t['name']}", properties={}), given, said
 
 
+def _most(kind: str) -> int:
+    return attached.MOST if kind == "file" else MAX_SEVERAL
+
+
 def clean(p: Parameter, v: Any) -> Any:
     """What ``p`` is given and is not blank, as it is stored. Whether an object is there is not asked."""
     if not p.several:
@@ -1198,8 +1202,8 @@ def clean(p: Parameter, v: Any) -> Any:
             x = _clean(p, next((c for c in p.choices if " ".join(c.split()) == x), x) if words else x)
             x = " ".join(x.split()) if words else x
             found.setdefault(str(x).casefold(), x)
-    if len(found) > MAX_SEVERAL:
-        raise ActionError(f"{p.label or p.name} takes up to {MAX_SEVERAL} values")
+    if len(found) > (most := _most(p.type)):
+        raise ActionError(f"{p.label or p.name} takes up to {most} {'files' if p.type == 'file' else 'values'}")
     return [*found.values()]
 
 
@@ -1441,7 +1445,10 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, sub
            note: str, linked: list[list], reads: list[list[str]], shares: dict[str, dict],
            plan: list[dict], run_id: str) -> list[dict]:
     effects = []
-    given = {**given, **{p.name: attached.Held(given[p.name], run_id) for p in d.parameters if p.type == "file" and p.name in given}}
+    for p in d.parameters:
+        if p.type == "file" and p.name in given:
+            held = [attached.Held(x, run_id) for x in lists.each(given[p.name])]
+            given = {**given, p.name: held if p.several else held[0]}
     left = iter(enumerate(linked))
 
     def value_of(e: _Sets) -> Any:
@@ -1591,8 +1598,9 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
             continue
         if user is None and not files:
             raise ActionError(f"{p.label or p.name} is a file. A person has to run this action with it")
-        if why := attached.hold(conn, ws, params[p.name], rid, p.name, submitted_by):
-            raise ActionError(f"{p.label or p.name}: {why}", 409)
+        for one in lists.each(params[p.name]):
+            if why := attached.hold(conn, ws, one, rid, p.name, submitted_by):
+                raise ActionError(f"{p.label or p.name}: {why}" if not p.several else f"{p.label or p.name}, {attached.named(one)}: {why}", 409)
     effects = [] if waits else _apply(conn, ws, d, obj, given, submitted_by, submitted_by, note, linked, reads, shares, plan, rid)
     task_id = task if waits else None
     if waits and not task:

@@ -568,7 +568,7 @@ public final class DataGramClient {
     private final String action$;
     private final Row record$;
     private final Map<String, Object> given$ = new LinkedHashMap<>();
-    final Map<String, String> files$ = new LinkedHashMap<>();  // that DataGram has, while it is not known whether the action took them
+    final Map<String, Map<NewFile, String>> files$ = new LinkedHashMap<>();  // that DataGram has, while it is not known whether the action took them
     private String key$;
     Asking(Client client, String action, Row record) { client$ = client; action$ = action; record$ = record; }
     @SuppressWarnings("unchecked")
@@ -593,13 +593,18 @@ public final class DataGramClient {
         return client$.asked(client$.ask("POST", "actions/" + part(action$), ask));
       });
     }
+    /** It is sent once, also if the program has to ask again after a lost connection. */
+    private String sent$(String name, NewFile file) {
+      Map<NewFile, String> sent = files$.computeIfAbsent(name, x -> new LinkedHashMap<>());
+      if (!sent.containsKey(file)) sent.put(file, client$.give(action$, file));
+      return sent.get(file);
+    }
     private Map<String, Object> said$(String why) {
       Map<String, Object> given = new LinkedHashMap<>(given$);
       given$.forEach((name, value) -> {
-        if (!(value instanceof NewFile file)) return;
-        // It is sent once, also if the program has to ask again after a lost connection.
-        if (!files$.containsKey(name)) files$.put(name, client$.give(action$, file));
-        given.put(name, files$.get(name));
+        if (value instanceof NewFile file) given.put(name, sent$(name, file));
+        else if (value instanceof Collection<?> all && all.stream().anyMatch(x -> x instanceof NewFile))
+          given.put(name, all.stream().map(x -> x instanceof NewFile file ? sent$(name, file) : x).toList());
       });
       Map<String, Object> ask = map("action", action$);
       ask.put("object_id", record$ == null ? null : record$.objectId());

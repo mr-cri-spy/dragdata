@@ -72,14 +72,16 @@ value on each line, ticks more than one choice, or chooses more than one record.
   take one value, so they cannot use a list.
 
 An input of the kind **A file** takes a file, such as a signed contract, for a property that
-[holds one](DATAGRAM_MODELLING.md#properties-that-hold-a-file), of the object or of the record that the action creates.
+[holds one](DATAGRAM_MODELLING.md#properties-that-hold-a-file), of the object or of the record that the action creates. What follows holds for each file.
 
 - The file is uploaded as soon as it is chosen, and stays apart until the action is applied. Only the person who uploaded it
   can use it, and once. If the action is refused by a check, the same file can be sent again.
 - While the request waits, whoever can see it in the review queue can open the file. Approval puts it on the record. Rejection
   deletes it, and a file that no action took is deleted a day after the upload. If the
   storage does not answer then, the file goes on counting for the workspace's storage, and DataGram tries again every hour.
-- Undo takes the file off the record. It stays in the record's earlier files, as with any attached file.
+- With **Several**, it takes up to 50 files, for a property that holds [several](DATAGRAM_MODELLING.md#properties-that-hold-a-list). They go beside those that the
+  record has already, all or none: if one of them is not there any more, or there is no room for all, nothing is changed.
+- Undo takes the files off the record. They stay in the record's earlier files, as with any attached file.
 - AI agents and rules cannot give a file. A [program](DATAGRAM_LIBRARY.md#attached-files) can. An action that asks for one runs on one object at a time.
 
 ## Checks with alternatives
@@ -543,7 +545,7 @@ A change to a linked record also carries its own `object`, with the id, type, ke
 ## Limits today
 
 - An action changes one object, its links and the records one or two links away, or fills in properties on, or deletes, up to 200 objects at once. It can create records linked to that object, or one record on its own, or change the one that has the number already. It cannot merge objects.
-- An input holds one value: no lists and no attached files. Inputs cannot be grouped into sections, and a condition cannot match a pattern in a text.
+- An input for yes or no holds one value. An input for files takes up to 50, and any other list up to 100 values.
 - What an action works out comes from a saved query, a formula or a function in a small part of Python, without libraries. One with any of these cannot run on many objects at once, and a rule cannot ask for it.
 - Notes go to members only, in the app. An email says that something waits, not what, and needs a mail server. There are no phone messages.
 - Webhooks tell another system about a change. They do not read its answer back into the graph.

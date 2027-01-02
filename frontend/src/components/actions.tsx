@@ -9,7 +9,7 @@ import type { Interface } from "./interfaces";
 import type { SavedQuery } from "./savedsql";
 import { condBody, condReady, ConditionFields, condWords, NONE, OPS, right, type Case, type Cond, type Condition, type Readable } from "./conditions";
 import { PickFitting, useForm } from "./forms";
-import { fileOf, UploadFile, WaitingFile } from "./attached";
+import { entriesOf, fileOf, filesOf, UploadFile, UploadFiles, WaitingFile } from "./attached";
 import { asksIn, ChooseFolder, Place, useFolders, type Folders } from "./folders";
 
 type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object" | "file";
@@ -158,7 +158,10 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
         const value = sent[p.name], ids = several(value).map(String);
         const pick = (n: NodeView) => { set(p.name, p.several ? [...ids.filter((x) => x !== n.id), n.id] : n.id); setPicked({ ...picked, [n.id]: n.title }); };
         const drop = (id: string) => set(p.name, p.several && ids.length > 1 ? ids.filter((x) => x !== id) : undefined);
-        if (p.type === "file") return <Field key={p.name} label={label}><UploadFile ws={ws} value={value} set={(v) => set(p.name, v)} hold={(on) => setUploading((prev) => ({ ...prev, [p.name]: on }))} /></Field>;
+        if (p.type === "file") {
+          const given = { ws, value, set: (v: unknown) => set(p.name, v), hold: (on: boolean) => setUploading((prev) => ({ ...prev, [p.name]: on })) };
+          return p.several ? <div className="field" key={p.name} role="group" aria-label={label}><span>{label}</span><UploadFiles {...given} /></div> : <Field key={p.name} label={label}><UploadFile {...given} /></Field>;
+        }
         if (p.type === "object") return (
           <div className="field" key={p.name}><span>{label}</span>
             {ids.map((id) => <span key={id} className="row" data-testid="picked">{picked[id]}<button type="button" className="btn sm" aria-label={p.several ? `Remove ${picked[id]}` : undefined} onClick={() => drop(id)}>{p.several ? "Remove" : "Change"}</button></span>)}
@@ -287,19 +290,19 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
   const all = p.runs ? [...(r.objects ?? [])].sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true })) : null;  // one action on several objects
   const obj = all ? undefined : r.objects?.find((o) => o.id === p.object_id);
   const advice = p.change === "ontology" || p.change === "other";
-  const now = (name?: string) => show(name ? obj?.properties?.[name] : undefined);
+  const now = (name?: string) => { const v = name ? obj?.properties?.[name] : undefined; return filesOf(v).length ? entriesOf(v).map((x) => fileOf(x)?.name ?? String(x)).join(", ") : show(v); };
   const row = (k: string, prop: string, next: ReactNode) => <tr key={k}><td>{human(prop)}</td><td className="muted">{now(prop)}</td><td style={{ fontWeight: 500 }}>{next}</td></tr>;
   const link = (id: string | undefined, text: string) => id ? <Link to={`/w/${ws}/objects/${id}`}>{text}</Link> : text;
   const chosen = (e: Edit) => several(p.parameters?.[e.parameter!]).map(String).map((id, i) => <Fragment key={id}>{i > 0 && ", "}{link(id, r.names?.[id] ?? "a record that is gone")}</Fragment>);
-  const file = (e: Pick<Edit, "parameter">) => (e.parameter && p.run_id && r.status === "open" ? fileOf(p.parameters?.[e.parameter]) : null);  // it waits with the request
-  const after = (e: Pick<Edit, "parameter" | "lookup" | "special" | "value">): ReactNode => file(e) ? <WaitingFile ws={ws} run={p.run_id!} {...file(e)!} /> : e.lookup ? show(p.worked_out?.[e.lookup]) : e.parameter ? show(p.parameters?.[e.parameter]) : e.special === "today" ? "Date of approval" : e.special === "submitted_by" ? String(p.submitted_by) : show(e.value);
+  const files = (e: Pick<Edit, "parameter">) => (e.parameter && p.run_id && r.status === "open" ? filesOf(p.parameters?.[e.parameter]) : []);  // they wait with the request
+  const after = (e: Pick<Edit, "parameter" | "lookup" | "special" | "value">): ReactNode => files(e).length ? <span className="row wrap">{files(e).map((f) => <WaitingFile key={f.id} ws={ws} run={p.run_id!} {...f} />)}</span> : e.lookup ? show(p.worked_out?.[e.lookup]) : e.parameter ? show(p.parameters?.[e.parameter]) : e.special === "today" ? "Date of approval" : e.special === "submitted_by" ? String(p.submitted_by) : show(e.value);
   const given = (e: Pick<Edit, "parameter" | "lookup">) => e.lookup ? p.worked_out?.[e.lookup] != null : !e.parameter || p.parameters?.[e.parameter] !== undefined;
   const own = (i: number) => (p.worked_out?.[`linked:${i}`] ?? {}) as Record<string, unknown>;  // what a function gives each linked record
   const looked = Object.entries(p.worked_out ?? {}).filter(([k]) => !k.startsWith("linked:") && k !== PLAN);
   const sets = (p.edits ?? []).filter((e) => e.op === "set_property" && given(e));
   const others = (p.edits ?? []).filter((e) => e.op === "set_linked").flatMap((e, i) => given(e) ? (p.linked?.[i] ?? []).filter((id) => !e.each || id in own(i)).map((id) => ({ e, next: e.each ? show(own(i)[id]) : after(e), o: r.objects?.find((x) => x.id === id), key: `${i}-${id}` })) : []);
   const rows = p.change === "set_property" ? [row("p", p.property ?? "", show(p.value))]
-    : sets.map((e, i) => row(String(i), e.property ?? "", after(e)));
+    : sets.map((e, i) => row(String(i), e.property ?? "", files(e).length && Array.isArray(p.parameters?.[e.parameter!]) && entriesOf(obj?.properties?.[e.property!]).length ? <>{after(e)}<span className="small muted">Beside those that are there</span></> : after(e)));
   const links = (p.edits ?? []).filter((e) => e.op === "add_link" && e.parameter && p.parameters?.[e.parameter]);
   const cuts = (p.edits ?? []).filter((e) => e.op === "remove_link" && e.parameter && p.parameters?.[e.parameter]);
   const deletes = (p.edits ?? []).some((e) => e.op === "delete_object");
@@ -477,7 +480,7 @@ function DefineAction({ ws, types, links, interfaces, folders, owner, onDone, on
     ...(x.type === "boolean" ? { choices: [["true", "Yes"], ["false", "No"]] as [string, string][] } : x.type === "choice" ? { choices: x.choices.split(",").map((c) => c.trim()).filter(Boolean).map((c) => [c, c] as [string, string]) } : {}) }));
   const own = alone ? [] : readable;
   const linksOne = (r: InputRow) => r.type === "object" || r.type === "unlink";
-  const canBeSeveral = (r: InputRow) => linksOne(r) || (r.on !== "key" && ["text", "number", "date", "choice"].includes(r.type) && !decides);
+  const canBeSeveral = (r: InputRow) => linksOne(r) || (r.on !== "key" && ["text", "number", "date", "choice", "file"].includes(r.type) && !decides);
   const extras = (r: InputRow) => {
     const s = r.start ?? "", v = r.starts ?? "";
     return {
@@ -598,7 +601,7 @@ function DefineAction({ ws, types, links, interfaces, folders, owner, onDone, on
             {(r.type === "object" || r.type === "record") && <select className="input" style={{ width: 170 }} aria-label="Which type of record" value={r.of ?? ""} onChange={(e) => patchRow(inputs, setInputs, i, { of: e.target.value })}><option value="">{r.type === "object" ? "Any type" : "Which type…"}</option>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>}
             {r.type === "choice" && <input className="input" style={{ width: 180 }} placeholder="Low, Medium, High" aria-label="Choices, separated by commas" value={r.choices} onChange={(e) => patchRow(inputs, setInputs, i, { choices: e.target.value })} />}
             {!["object", "unlink", "record"].includes(r.type) && r.on !== "used" && home(r.on, (on) => patchRow(inputs, setInputs, i, { on }), (r.type === "text" || r.type === "number") && !r.several)}
-            {canBeSeveral(r) && <label className="check" title={linksOne(r) ? "The person can choose more than one record" : "The property holds a list"}><input type="checkbox" checked={!!r.several} onChange={(e) => patchRow(inputs, setInputs, i, { several: e.target.checked })} /> Several</label>}
+            {canBeSeveral(r) && <label className="check" title={linksOne(r) ? "The person can choose more than one record" : r.type === "file" ? "The property holds several files, and these go beside them" : "The property holds a list"}><input type="checkbox" checked={!!r.several} onChange={(e) => patchRow(inputs, setInputs, i, { several: e.target.checked })} /> Several</label>}
             <label className="check"><input type="checkbox" checked={r.required} onChange={(e) => patchRow(inputs, setInputs, i, { required: e.target.checked })} /> Required</label>
             <button type="button" className="btn sm ghost" aria-expanded={!!r.more} onClick={() => patchRow(inputs, setInputs, i, { more: !r.more })}>{r.more ? "Less" : "More…"}</button>
             {remove(inputs, setInputs, i)}
