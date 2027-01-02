@@ -38,7 +38,7 @@ TOO_MUCH = 10 ** 18  # no amount is that large, and a database could not compare
 ADD = {"total", "sum", "overall", "altogether"}
 MEAN = {"average", "avg", "mean"}
 MOST = {"most", "highest", "biggest", "largest", "top", "best", "maximum", "max"}
-LEAST = {"least", "lowest", "smallest", "minimum", "min"}
+LEAST = {"least", "fewest", "lowest", "smallest", "minimum", "min"}
 EACH = {"by", "per", "each", "every", "wise"}
 EVERY = {"day": "day", "daily": "day", "week": "week", "weekly": "week", "month": "month", "monthly": "month",
          "quarter": "quarter", "quarterly": "quarter", "year": "year", "yearly": "year"}
@@ -60,6 +60,13 @@ SAYS = {**dict.fromkeys(("sold", "sell", "selling", "turnover", "revenue", "bill
 SELLING = {"sold", "sell", "selling", "turnover", "revenue", "billed", "invoiced", "sale", "sales"}
 BUYER, SELLER = {"customer", "client", "buyer", "debtor"}, {"supplier", "vendor", "seller", "creditor"}
 ANYONE = {"party", "particular", "ledger"}
+STAFF = {"employee", "staff", "assignee", "salesman", "salesperson", "engineer", "technician", "worker", "driver", "executive", "agent", "member"}
+# Who did it is no customer, and the verb says nothing else: "who took the most leave", "how many hours did Ravi work". Elsewhere such a word can be
+# part of a name or a status, as in "Work From Home" or "how many leaves are taken".
+_DID = re.compile(r"\b(who (?:(?:has|have|had) )?|(?:did|does|do|has|have|had) (?!been\b)(?:[^?]*? )?)(took|takes?|taken|work(?:s|ed)?|log(?:s|ged)?|spen[dt]s?)\b"
+                  r"(?=\s*(?:[?.!,]|$|the|most|least|fewest|more|less|over|above|below|under|in|on|at|for|this|last|since|during|between|from|with|by|per|each|every|as)(?:\W|$))")
+TIME = {"day", "hour"}
+AWAY = {"leave", "absence", "holiday"}  # its days are not worked
 GOODS = {"item", "product", "good", "material", "article"}
 FILE_WORDS = {"register", "report", "list", "sheet", "export", "data", "statement", "of", "wise", "all", "file", "xlsx", "csv", "xls", "table"}
 NO_MONEY = {"tax", "gst", "cgst", "sgst", "igst", "vat", "tds", "cess", "discount", "rate", "price", "percent", "percentage", "limit", "round",
@@ -71,6 +78,8 @@ CURRENCY = {"rs", "inr", "rupee", "rupees"}  # "Budget (Rs.)" is the budget
 DONE = {w: {w} for w in ("paid", "closed", "resolved", "completed", "delivered", "returned", "cleared")}
 NOT_YET = {"open": {"closed", "resolved", "completed"}, "unpaid": {"paid"}, "unresolved": {"resolved"}, "incomplete": {"completed"},
            "undelivered": {"delivered"}, "uncleared": {"cleared"}}
+ENDS = {"close": "closed", "resolve": "resolved", "complete": "completed", "deliver": "delivered", "return": "returned", "clear": "cleared", "pay": "paid"}
+_TAKES = re.compile(r"\b(?:how (?:many days|long|much time)|(?:the )?(?:number of )?(?:days|time))\s+(?:(?:does|do|did) (?:it|we|they) take |(?:it|we|they) (?:takes?|took) |taken )?to (" + "|".join(ENDS) + r")\b")
 COUNTED = {"quantity": "qty", "units": "qty", "pieces": "qty", "qty": "qty"}
 
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
@@ -105,11 +114,14 @@ class _Asked:
     owes: bool = False
     overdue: bool = False
     late: int = 0  # by more than so many days
+    doing: str = ""  # what somebody did, such as took or worked
+    many: str = ""  # the word after "most", "fewest" or "how many": what there are many of
     compare: tuple[str, int | float] | None = None
     since: date | None = None
     before: date | None = None
     period: str = ""
     beside: tuple[str, int, int] | None = None  # how a column is compared with another, and where the words for that stand
+    until: str = ""  # "days to close a ticket": what ends the days that are asked for
     plain: bool = True  # more is asked than that comparison
 
 
@@ -124,6 +136,7 @@ class _Read:
     notes: list[str] = field(default_factory=list)
     having: tuple[str, int | float] | None = None  # which groups are meant
     over: dict[str, _Over] = field(default_factory=dict)  # by name, the values of linked records that it can use
+    days: dict[str, str] = field(default_factory=dict)  # by name, the formula of the days that something took
     beside: dict[str, tuple[str, str, tuple[str, str]]] = field(default_factory=dict)  # by name, a comparison of two columns, the same in words, and the two
 
 
@@ -202,6 +215,12 @@ def _asked(question: str, today: date) -> _Asked | None:
     q = re.sub(r"\bpast (?:its |their )?due(?: date)?\b|\bover-due\b", " overdue ", q)
     a = _Asked([])
     a.since, a.before, q = _period(q, today)
+    if m := _TAKES.search(q):
+        a.until = m[1]
+        q = q[:m.start()] + " " + q[m.end():]
+        q = re.sub(r"\blongest\b", " highest ", re.sub(r"\bshortest\b", " lowest ", q))
+    if (m := _DID.search(q)) and (not m[2].startswith("spen") or re.search(r"\b(?:hours?|days?)\b", q)):  # what was spent otherwise is money
+        a.doing, q = m[2], q[:m.start(2)] + " " + q[m.end(2):]
     if m := _ABOVE.search(q):
         exact = Decimal(m[2].replace(",", "")) * _BIG.get(m[3] or "", 1)  # a float would change a long number
         if exact >= TOO_MUCH:
@@ -215,6 +234,8 @@ def _asked(question: str, today: date) -> _Asked | None:
             a.compare = (_OPS[m[1]], n)
         q = q[:m.start()] + " " + q[m.end():]
     a.counts = bool(re.search(r"\b(?:how many|number of|count of)\b", q))
+    if m := re.search(r"\b(?:most|fewest|least|how many|number of|count of)\s+([^\W\d_]+)", q):
+        a.many = m[1]
     much = bool(re.search(r"\bhow much\b", q))
     if m := re.search(r"\btop (\d{1,2})\b|\b(\d{1,2}) (?=(?:" + "|".join(MOST | LEAST) + r")\b)", q):
         a.top = int(m[1] or m[2])
@@ -239,6 +260,8 @@ def _asked(question: str, today: date) -> _Asked | None:
             a.words.append(w)
     if a.most and a.least or a.mean and a.add or a.top == 0:
         return None
+    if a.until and not (a.add or a.most or a.least):
+        a.mean = True  # how long it takes is how long it takes on average
     wants = a.add or a.mean or a.most or a.least or much or each or a.owes or a.overdue or a.since or a.compare
     a.plain = bool(wants or a.counts)
     return a if a.plain or a.beside else None
@@ -377,6 +400,7 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
     over = over or {}
     beyond = [{"name": o.name, "type": "text"} for o in over.values()]
     r, score = _Read(t, 0, over=over), 0
+    figures = [p for p in props if p.get("type") in NUMBERS and p["name"] != row["key_property"]]  # the number of a ticket is its name and no amount
     two = _two_columns(a, props, own) if a.beside else None
     conditions: list[dict] = []
     if a.beside and not two and not a.plain:
@@ -405,6 +429,10 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
 
     # The kind of record, by its own name, by what its files are called, or by what people say for it.
     asked = {w: {_one(w)} | SAYS.get(w, set()) for w in left}
+    if own & AWAY and a.doing[:3] in ("wor", "log"):
+        return None
+    if {"who", "whom"} & set(left) and not {"we", "i", "us"} & set(left):  # who bought is a customer, and whom we bought from is not
+        asked |= {w: SAYS["sold"] for w in left if w in ("bought", "buy", "buys")}
     columns = {x for p in t.properties for x in _names(p["name"])}
     if columns & SELLER and not columns & BUYER:  # the invoices of suppliers, as in a GSTR-2B, are no sales
         asked |= {w: {_one(w)} for w in asked if w in SELLING}
@@ -420,21 +448,50 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
     # A number that the question names, all of its name.
     number, best = None, 0
     plain = {x for w in a.words for x in (_one(w), COUNTED.get(w, _one(w)))} | ({"total"} if a.add else set())
-    for p in props:
+    for p in figures:
         words = _names(p["name"])
-        if p.get("type") in NUMBERS and words <= plain and len(words) > best and words != {"total"}:
+        if words <= plain and len(words) > best and words != {"total"}:
             number, best = p["name"], len(words)
     if number is None:  # "total PF" is the column PF that stands under Deductions
-        parts_of = [p["name"] for p in props if p.get("type") in NUMBERS and (n := _names(p["name"])) - plain <= ABOVE_NAMES
+        parts_of = [p["name"] for p in figures if (n := _names(p["name"])) - plain <= ABOVE_NAMES
                     and n & plain - ABOVE_NAMES - MONEY.keys() and n - plain]
         number = parts_of[0] if len(parts_of) == 1 else None
+    about = own <= {x for w in named for x in asked[w]}
+    if number is None and about and own & AWAY and any(w == _one(w) for w in named):  # "the most leave" is the most days of it, and "the most leaves" the number of them
+        lasts = [p["name"] for p in figures if (n := _names(p["name"]) - own - {"no", "of", "number", "total"}) and n <= TIME]
+        number = lasts[0] if len(lasts) == 1 and not a.counts else None
+    many = _one(COUNTED.get(a.many, a.many))
+    if a.counts and number and many in _names(number) and a.many not in named:  # "how many days of leave" are added up
+        a = replace(a, counts=False, add=True)
+    elif (a.most or a.least) and a.many in named and about and a.many != _one(a.many) and a.many not in SELLING and not (number and _names(number) & plain - own):
+        a, number = replace(a, counts=True), None  # "the most tickets"
     if number and not a.counts:
         score += 2
         used |= {w for w in left if _one(COUNTED.get(w, w)) in _names(number)}
     notes: list[str] = []
+    began = ended = ""
+    counted = [p["name"] for p in figures if a.until in (n := _names(p["name"])) and n & {*TIME, "time"}] if a.until else []
+    if counted:  # a column of its own says it, such as Days to close
+        number = counted[0]
+        score += 4
+    elif a.until:
+        done = _told_by(props, {ENDS[a.until]})
+        starts = [p["name"] for p in props if p.get("type") in M.DATED and p["name"] not in done and "due" not in _names(p["name"])]
+        if not done or not starts:
+            return None
+        began, ended = starts[0], done[0]
+        if len(done) > 1 or len(starts) > 1:
+            r.either = f"the days {'until' if len(done) > 1 else 'since'} {' or '.join(map(_plainly, (done if len(done) > 1 else starts)[:3]))}"
+        number = f"days from {_plainly(began)} to {_plainly(ended)}".title().replace(" ", "")
+        number = number[0].lower() + number[1:]
+        while any(p["name"] == number for p in t.properties):
+            number += "2"
+        r.days[number] = f"days_between({L.written(began)}, {L.written(ended)})"
+        notes.append("Days by the calendar, so the same day is 0")
+        score += 4
     falls_due = None
     if a.owes or a.overdue:
-        owed = [p["name"] for p in props if p.get("type") in NUMBERS and _names(p["name"]) & OWED]
+        owed = [p["name"] for p in figures if _names(p["name"]) & OWED]
         due = next((p["name"] for p in props if p.get("type") in M.DATED and "due" in _names(p["name"])), None)
         # "Due in October" is about the day when it is due. "Pending in October" is about what was sold then.
         falls_due = due if "due" in a.words and (a.since or any(w in EVERY for w in a.words)) else None
@@ -466,6 +523,12 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
     when = next((p["name"] for p in props if p.get("type") in M.DATED and "due" not in _names(p["name"])), None)
     if falls_due:
         when = falls_due
+    elif began:
+        said_of = [x for x in (began, ended) if (set(_words(x)) - {"on", "at", "date", "time", "day"}) & set(left)]
+        when = said_of[0] if said_of else began
+        used |= set(_words(when)) & set(left)
+        if len(said_of) != 1 and (a.since or any(w in EVERY for w in a.words)):
+            r.either = f"{_plainly(began)} or {_plainly(ended)} in that time"
     elif a.overdue and a.since and when:
         r.either = f"{_plainly(when)} or {_plainly(due or '')} in that time"
     ranks = a.most or a.least
@@ -514,8 +577,15 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
             itself = any(own <= asked.get(w, set()) for i, w in enumerate(a.words) if i and a.words[i - 1] in EACH)  # net pay by employee, of employees
             if (ranks or a.owes or itself) and named and not who and len(own) == 1 and own_name in {p["name"] for p in props}:
                 split = {"group_by": own_name}
-        if not split and who and (by := _pick(props, BUYER | SELLER | ANYONE) or _pick(beyond, BUYER | SELLER | ANYONE)):
-            split = {"group_by": by[0]}
+        if not split and who:
+            others, staff = BUYER | SELLER | ANYONE, _pick(props, STAFF) or _pick(beyond, STAFF)
+            by = _pick(props, others) or _pick(beyond, others)
+            if a.doing or {"sold", "spent"} & set(a.words) and staff:
+                by = staff
+            elif not a.owes and not set(a.words) & {"bought", "buy", "buys"}:
+                by += staff
+            if by:
+                split = {"group_by": by[0]}
             if len(by) > 1:
                 r.either = " or ".join(map(_plainly, by[:3]))
     if each and split:
@@ -528,17 +598,19 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
     how = "count"
     if two or split and each:  # the items below their level, or the value of the items by godown: what each row is about anyway
         used |= {w for w in left if _one(w) in BUYER | SELLER | ANYONE | GOODS and _pick(props, _kin(_one(w)))}
+    if a.counts and a.many in named and (a.most or a.least) and not split:
+        return None
     if a.counts or listed:
         r.definition = {"aggregate": "count"}
     else:
         if number is None:
-            could = _money(props)
+            could = _money(figures)
             if len(could) > 1:
                 r.either = f"{' or '.join(_plainly(p) for p in could[:3])} of a {_plainly(t.name)}"
             number = could[0] if could else None
         if number is None and (a.add or a.mean or ranks or not split or a.compare):
             return None
-        how = "count" if number is None else "avg" if a.mean else "sum" if split or not ranks else "max" if a.most else "min"
+        how = "count" if number is None else "avg" if a.mean else "sum" if split and not (r.days and ranks) or not ranks else "max" if a.most else "min"
         if how == "sum" and number and M.running(number, row["properties"]):
             return None  # a balance after each entry: adding these up means nothing, also for who may not see the debits
         r.definition = {"aggregate": how, **({"property": number} if number else {})}
@@ -546,7 +618,7 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
     if a.top and not split:
         return None
     if a.compare:
-        on = number or next(iter(_money(props)), None)
+        on = number or next(iter(_money(figures)), None)
         if split and how == "sum" and (who or a.owes or "which" in a.words):
             r.having = a.compare  # "customers who owe more than a lakh" is about what each owes in all
         elif split or on is None:
@@ -690,7 +762,8 @@ def _only(r: _Read) -> Iterator[str]:
 def _sorted(conn: Connection, ws: str, reads: list[_Read], question: str, view: View, until: float | None) -> list[_Read]:
     """The readings that fit best first, with the values that the question names."""
     best = sorted(reads, key=lambda r: (len(r.unread), -r.score))[:6]
-    return sorted((_stated(_named(conn, ws, r, question, view, until), question, view) if r.unread and not r.either else r for r in best), key=lambda r: (len(r.unread), -r.score))
+    told = [_stated(_named(conn, ws, r, question, view, until), question, view) if r.unread and not r.either else r for r in best]
+    return sorted(told, key=lambda r: (len(r.unread), -r.score))
 
 
 def _without(conn: Connection, ws: str, r: _Read, view: View) -> list[str]:
@@ -787,7 +860,8 @@ def _answer(conn: Connection, ws: str, question: str, a: _Asked, view: View, unt
         files.setdefault(tid, set()).update(_names(name.rsplit(".", 1)[0]) - FILE_WORDS)
     about = [(row, t) for row in G._type_map(conn, ws).values() if row["id"] not in view.closed and (t := I.target(conn, ws, row["id"]))]
     reads = [r for row, t in about if (r := _read(a, t, row, files.get(t.id, set()), view))]
-    if a.counts and not any(r.unread or r.definition["conditions"] or r.definition.get("group_by") for r in reads):
+    first = max(reads, key=lambda r: r.score, default=None)
+    if a.counts and not any(r.unread or r.definition["conditions"] or r.definition.get("group_by") or r is first and r.definition["aggregate"] != "count" for r in reads):
         return None  # "how many customers" is counted elsewhere, with those that are only referred to
     reads = _sorted(conn, ws, reads, question, view, until)
     if not reads or reads[0].unread and not reads[0].either:  # then it can be about a linked record, such as the city of the customer
@@ -823,7 +897,7 @@ def _answer(conn: Connection, ws: str, question: str, a: _Asked, view: View, unt
     own = secrets.token_hex(8)  # so that keeping it never replaces a metric, also not one that was kept from this question and changed since
     d = M.MeasureDefinition(kind="metric", name=f"asked_{M._slug(title)[:32].rstrip('_')}_{own}", title=reading if len(reading) <= 120 else reading[:117] + "...",
                             object_type_id=r.about.id, **r.definition)
-    lent = {n: r.over[n].formula for n in d.properties() if n in r.over} | {n: f for n, (f, _, _) in r.beside.items()}
+    lent = {n: r.over[n].formula for n in d.properties() if n in r.over} | {n: f for n, (f, _, _) in r.beside.items()} | r.days
     try:
         with F.also({r.about.id: lent}):
             result = M.current(conn, ws, d, view, sample=0 if d.group_by else 50, every_group=bool(d.group_by))
@@ -917,5 +991,5 @@ def _told(a: _Asked, r: _Read, d: M.MeasureDefinition, reading: str, result: dic
     notes = [*([f"{lost} were left out because their value is missing or not a number"] if lost else []), *([result["warning"]] if result["warning"] else []), *r.notes]
     return {"answer": f"{text} Read as: {reading}." + "".join(f" {n}." for n in notes), "nodes": result.pop("objects", []),
             "plan": ["Read the question against the names and values in this workspace", f"Work out: {reading}"],
-            "worked_out": {"definition": d.model_dump(mode="json"), "object_type": r.about.name, "reading": reading, "can_keep": not r.having and not r.beside and not r.over.keys() & d.properties(), "split_by": _plainly(d.group_by) if d.group_by else None,
+            "worked_out": {"definition": d.model_dump(mode="json"), "object_type": r.about.name, "reading": reading, "can_keep": not r.having and not r.beside and not r.days and not r.over.keys() & d.properties(), "split_by": _plainly(d.group_by) if d.group_by else None,
                            "value": result["value"], "objects_used": result["objects_used"], "groups": groups[:M.MAX_GROUPS], "groups_hidden": max(0, len(groups) - M.MAX_GROUPS)}}

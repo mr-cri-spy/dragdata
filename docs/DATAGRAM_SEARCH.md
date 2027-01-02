@@ -81,6 +81,13 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
   says. An invoice that is paid in part counts as paid if its date is filled in. "Closed in October" is asked back, as it can
   mean two dates.
   If a yes or no is missing in some records, the answer says how many. Where two dates could be meant, such as opened or closed, it asks.
+- **"The most" counts records and adds up amounts**: "which client has the most tickets" counts them, and "who owes the most" adds
+  up what is owed. The number of a ticket or an order is its name and is never added up. "Who took the most leave" and "how many
+  days of leave did Ravi take" add up the days. "Who" is the customer or the supplier, or the employee for work, leave and sales
+  made. If a list has both and the question fits either, it asks.
+- **How long something took**: "average days to close a ticket", "how long does it take to deliver an order" or "which client has the
+  longest time to close a ticket". The list needs one date for the beginning and one such as `Closed` or `Delivered on`. Days are
+  counted by the calendar, not by working hours. Records that are open still are left out, and the answer says how many.
 - **What is missing can be asked**: "clients without tickets", "how many projects have no expenses", or "clients with tickets". The
   two kinds of record have to be linked. If they are not, the answer says so instead of calling every client one without invoices.
 - It works totals, averages, counts, highest and lowest out, split by one column or by day, week, month, quarter or
@@ -99,7 +106,7 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
 
 What it does not do: "not", "without" and "and"; values more than one link away; past
 days ("as on 31 March" finds a saved metric only); other languages than English. "Overdue" cannot tell that a bill is
-settled unless a column holds what is still pending, and then the answer says so. "Owes" leaves out amounts of zero and below.
+settled unless a column holds what is still pending, the day it was paid, or a yes or no for paid. Without one, the answer says so. "Owes" leaves out amounts of zero and below.
 
 With 50,000 sales on SQLite a total took 0.1 seconds, a total by customer 0.6, and a question with a name in it, which
 looks through the values of the text columns, up to 1.8. With the city or the name on 3,000 linked
