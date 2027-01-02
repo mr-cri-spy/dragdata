@@ -80,6 +80,8 @@ without a saved metric and without a model (`datagram/asked_numbers.py`). Agents
   yes-or-no column answers by its name, and a date such as `Paid on` or `Closed` by being filled in or empty, which the answer
   says. An invoice that is paid in part counts as paid if its date is filled in. "Closed in October" is asked back, as it can
   mean two dates.
+- **What is missing can be asked**: "clients without tickets", "how many projects have no expenses", or "clients with tickets". The
+  two kinds of record have to be linked. If they are not, the answer says so instead of calling every client one without invoices.
 - It works totals, averages, counts, highest and lowest out, split by one column or by day, week, month, quarter or
   year, for a period, a named value, or amounts above or below a number (also "1 lakh" and "2 crore").
 - **Values of linked records count too**: "total sales by the customer's city" or "sales in Pune", where the city is a column of

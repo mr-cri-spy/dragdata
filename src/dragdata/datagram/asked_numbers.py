@@ -83,6 +83,9 @@ _OPS = {"above": "gt", "over": "gt", "more than": "gt", "greater than": "gt", "e
 # "Below reorder level": another column of the same record instead of a number.
 _BESIDE = re.compile(r"\b(?:" + "|".join([*_OPS, "higher than", "lower than", "exceeds?", "beyond"]) + r")\b")
 _BESIDE_OPS = {**_OPS, "higher than": "gt", "exceed": "gt", "exceeds": "gt", "beyond": "gt", "lower than": "lt"}
+# "Clients without invoices", "which customers have no orders", "how many projects have tickets": whether anything is linked.
+_LINKED = re.compile(r"(.+?) (?:(?:that |who |which )?(?:(?:do|does|did) not have|don't have|doesn't have|have no|has no|had no|having no)|without|with no)(?: any| a| an)? ([^\W\d_]+)"
+                     r"|(.+?) (?:(?:that |who |which )?(?:have|has)|with)(?: any| a| an)? ([^\W\d_]+)")
 LEADS = {"the", "its", "their", "a", "an", "of", "own"}  # can stand between "below" and the name of the column
 LIMITS = {"minimum", "min", "maximum", "max"}  # right after it, these belong to a name such as Minimum Stock
 # What is meant by it when only the other side is named: stock against a level, and what is owed against a limit.
@@ -715,8 +718,48 @@ def _meant(a: _Asked) -> tuple:
 
 def answer(conn: Connection, ws: str, question: str, view: View, until: float | None = None) -> dict | None:
     """The number, or what was not understood. None if the question is not about a number or not about anything here."""
+    if linked := _with_or_without(conn, ws, question, view, until):
+        return linked
     a = _asked(question, T.now().date())
     return _answer(conn, ws, question, a, view, until) if a else None
+
+
+def _with_or_without(conn: Connection, ws: str, question: str, view: View, until: float | None) -> dict | None:
+    """Which records have another record linked to them, or none. None if the question does not name two types in that way."""
+    m = _LINKED.fullmatch(re.sub(r"[’']", "'", question.casefold()).strip(" ?.!"))
+    if not m:
+        return None
+    lack, whom, what = m[1] is not None, m[1] or m[3], _one(m[2] or m[4])
+    types = {i: t for i, t in G._type_map(conn, ws).items() if t["status"] != "rejected" and i not in view.closed}
+    others = [t for t in types.values() if _names(t["name"]) == {what}]
+    words = [w for w in tokens(whom) if w not in SMALL]
+    about = [t for t in types.values() if _names(t["name"]) <= {_one(w) for w in words}]
+    if len(others) != 1 or len(about) != 1 or others == about or not (t := I.target(conn, ws, about[0]["id"])):
+        return None
+    mine, other = _plainly(about[0]["name"]), _plainly(others[0]["name"])
+    plan = ["Read the question against the names and values in this workspace"]
+    links = [lt["id"] for lt in G._link_type_map(conn, ws).values()
+             if lt["status"] != "rejected" and {lt["source_type_id"], lt["target_type_id"]} == {about[0]["id"], others[0]["id"]}]
+    if not links:
+        return {"answer": f"I cannot tell, because {mine} and {other} records are not linked to each other. If they belong together, someone who may edit "
+                          "can link them with “Find links” under Link types. Then ask again.", "plan": plan}
+    if not lack and len(links) > 1:  # with any of them, which conditions that all have to hold cannot say
+        return None
+    r = _Read(t, 5, {"aggregate": "count", "conditions": []}, [w for w in words if _one(w) not in _names(about[0]["name"])])
+    r = _stated(_named(conn, ws, r, question, view, until), view) if r.unread else r
+    if r.either or r.unread:
+        return None
+    only = [*_only(r), f"{'no' if lack else 'at least one'} {other} record is linked"]
+    reading = f"{_title(r)}, where {' and '.join(only)}"
+    r.definition["conditions"] += [{"link_type_id": i, "op": "is_empty" if lack else "is_set"} for i in links]
+    d = M.MeasureDefinition(kind="metric", name=f"asked_linked_{secrets.token_hex(8)}", title=reading if len(reading) <= 120 else reading[:117] + "...",
+                            object_type_id=t.id, **r.definition)
+    try:
+        result = M.current(conn, ws, d, view, sample=50)
+    except ActionError:
+        return None
+    counts = bool(re.search(r"\b(?:how many|number of|count of)\b", question.casefold()))
+    return _told(_Asked([], counts=counts), r, d, reading, result, [] if counts else _called(conn, r, result.get("objects", []), view))
 
 
 def _answer(conn: Connection, ws: str, question: str, a: _Asked, view: View, until: float | None, again: bool = False) -> dict | None:
@@ -807,8 +850,8 @@ def _not_linked(conn: Connection, ws: str, question: str, a: _Asked, about: list
 
 
 def _called(conn: Connection, r: _Read, nodes: list[dict], view: View) -> list[str]:
-    """The first records by name, each with the two numbers that were compared, as far as its own file gives them."""
-    nodes, (mine, other) = nodes[:FIRST], next(iter(r.beside.values()))[2]
+    """The first records by name, each with the two numbers if any were compared, as far as its own file gives them."""
+    nodes, two = nodes[:FIRST], next((x[2] for x in r.beside.values()), ())
     texts = [p["name"] for p in r.about.properties if p.get("type") in ("text", None) and not r.about.hides(view, p["name"])]
     held = {o.id: o.properties or {} for o in conn.execute(sa.select(T.objects.c.id, T.objects.c.properties).where(
         T.objects.c.id.in_([n["id"] for n in nodes])))}
@@ -817,8 +860,8 @@ def _called(conn: Connection, r: _Read, nodes: list[dict], view: View) -> list[s
         props, name = held.get(n["id"], {}), n["title"]
         if str(name).startswith("row:"):  # a row of a list in which nothing names it
             name = ", ".join([str(props[t]) for t in texts if props.get(t)][:3]) or name
-        numbers = [_number(props.get(p)) for p in (mine, other)]
-        out.append(f"{name} ({M._shown(M._plain(numbers[0]))}, {_plainly(other)} {M._shown(M._plain(numbers[1]))})" if None not in numbers else str(name))
+        numbers = [_number(props.get(p)) for p in two]
+        out.append(f"{name} ({M._shown(M._plain(numbers[0]))}, {_plainly(two[1])} {M._shown(M._plain(numbers[1]))})" if two and None not in numbers else str(name))
     return out
 
 
@@ -847,7 +890,7 @@ def _told(a: _Asked, r: _Read, d: M.MeasureDefinition, reading: str, result: dic
         text = f"{lead}{'; '.join(said)}{more}.{whole}" if rows else whole.strip()
     elif d.aggregate == "count":
         text = f"{M._shown(result['value'])} {kind} record(s)."
-        if r.beside and not a.counts and named:
+        if not a.counts and named:
             more = result["objects_used"] - len(named)
             text = f"{text[:-1]}: {'; '.join(named)}{f' and {more} more' if more > 0 else ''}."
     else:
