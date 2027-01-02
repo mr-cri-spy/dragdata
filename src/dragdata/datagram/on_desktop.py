@@ -5,6 +5,7 @@ in one folder of the person who is signed in to the computer, and the address an
 
     DataGram                    start, until the window is closed
     DataGram password EMAIL     a new password for somebody who forgot theirs, or one more administrator
+    DataGram folder FOLDER      load files from this folder, instead of "DataGram files" in your own one
     DataGram backup [FOLDER]    one file with everything in it
     DataGram restore FILE       put a backup in the place of what is here
 """
@@ -33,6 +34,7 @@ from . import db as T
 from .own_computer import APP, ROOM, make_keys, new_password
 
 DATABASE, FILES, PORT = "datagram.db", "files", 8765
+FOLDER = "folder"  # says which one files are loaded from
 RUNNING = "DataGram is open. Close its window first"
 
 
@@ -67,12 +69,35 @@ def alone(at: Path) -> Iterator[bool]:
             yield True
 
 
+def files_from(at: Path) -> Path:
+    """Where the person leaves files to be loaded. Theirs to choose, and only here: whoever signs in with a browser cannot."""
+    try:
+        said = (at / FOLDER).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        said = ""
+    return Path(said) if said else (at if os.environ.get("DATAGRAM_HOME") else Path.home()) / "DataGram files"
+
+
+def choose_folder(at: Path, chosen: Path) -> Path:
+    try:
+        chosen = chosen.resolve(strict=True)
+    except OSError as exc:
+        raise Stop(f"There is no folder {chosen}") from exc
+    if not chosen.is_dir():
+        raise Stop(f"{chosen} is a file. Say the folder that it is in")
+    if at.resolve().is_relative_to(chosen):
+        raise Stop("DataGram keeps its own data in there. Choose a smaller folder, with only the files to load")
+    at.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (at / FOLDER).write_text(str(chosen), encoding="utf-8")
+    return chosen
+
+
 def prepare(at: Path) -> None:
     """The keys, and the settings that ``load_settings`` reads. Where the data is and its keys are always these, because a backup holds these."""
     make_keys(at, (APP,))
     os.environ.update({
         **{k: v for k, v in ROOM.items() if not os.environ.get(k)}, **json.loads((at / APP).read_text(encoding="utf-8")),
-        "DATAGRAM_ENABLED": "true", "DATAGRAM_TALLY": "true", "DATAGRAM_STORAGE": "local", "DATAGRAM_LOCAL_STORAGE_DIR": str(at / FILES),
+        "DATAGRAM_ENABLED": "true", "DATAGRAM_TALLY": "true", "DATAGRAM_FOLDER": str(files_from(at)), "DATAGRAM_STORAGE": "local", "DATAGRAM_LOCAL_STORAGE_DIR": str(at / FILES),
         "DATABASE_URL": f"sqlite:///{(at / DATABASE).as_posix()}", "DATAGRAM_COOKIE_SECURE": "false"})  # what is sent stays on this computer
 
 
@@ -133,6 +158,8 @@ def start(at: Path) -> None:
                 webbrowser.open(address)
             return
         prepare(at)
+        with suppress(OSError):  # a disk that is not plugged in now, perhaps later
+            files_from(at).mkdir(exist_ok=True)
         engine = _engine(at)
         _first_person(engine)
         engine.dispose()
@@ -143,7 +170,8 @@ def start(at: Path) -> None:
             import uvicorn
 
             from ..api import app
-            print(f"DataGram is open at {address}\nLeave this window open while you use it. Close it to stop.\nYour data is in {at}", flush=True)
+            print(f"DataGram is open at {address}\nLeave this window open while you use it. Close it to stop.\n"
+                  f"Files to load by themselves: {files_from(at)}\nYour data is in {at}", flush=True)
             threading.Thread(target=_open_when_ready, args=(address,), daemon=True).start()
             uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[s])
 
@@ -210,6 +238,8 @@ def main(args: list[str] | None = None) -> int:
         elif args[0] == "password" and len(args) == 2:
             at.mkdir(parents=True, exist_ok=True, mode=0o700)
             _password(_engine(at), args[1])
+        elif args[0] == "folder" and len(args) == 2:
+            print(f"Files are loaded from {choose_folder(at, Path(args[1]))}\nIf DataGram is open, close its window and start it again")
         elif args[0] == "backup" and len(args) <= 2:
             print(f"Saved as {backup(at, Path(args[1]) if len(args) == 2 else Path.cwd())}\nWhoever has this file has the data. It is not encrypted.")
         elif args[0] == "restore" and len(args) == 2:

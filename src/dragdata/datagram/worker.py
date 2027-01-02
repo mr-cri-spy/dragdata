@@ -26,6 +26,7 @@ from sqlalchemy.engine import Engine
 from . import attached, attached_text
 from . import automations as AU
 from . import db as T
+from . import drop_folder
 from . import question_rounds as QR
 from .cashflow_feed import check_day
 from .config import Settings
@@ -214,6 +215,8 @@ class Worker:
         if settings is not None:
             self._beside("webhooks", lambda: deliver_one(self.engine, settings))
             self._beside("sources", lambda: pull_one(self.engine, self.store, settings))
+            if settings.folder:
+                self._beside("folder", drop_folder.Watch(self.engine, settings).look, 3)
             self._beside("questions", lambda: QR.ask_one_round(self.engine, settings), 15)
             self._beside("duplicates", lambda: look_one(self.engine), 15)
             self._beside("merges", lambda: merge_some(self.engine), 15)

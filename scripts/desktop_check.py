@@ -64,6 +64,15 @@ class Copy:
         found = self.ask("GET", f"workspaces/{ws}/files")
         return found.get("items", found) if isinstance(found, dict) else found
 
+    def until_loaded(self, ws: str, file: str) -> None:
+        runs: list[dict] = []
+        for _ in range(60):
+            runs = self.ask("GET", f"workspaces/{ws}/sources")["items"][0]["runs"]
+            if any(r["status"] == "loaded" and file in r["message"] for r in runs):
+                return
+            time.sleep(1)
+        raise AssertionError(f"{file} was not loaded: {runs}")
+
 
 def main(command: list[str]) -> None:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -83,6 +92,13 @@ def main(command: list[str]) -> None:
                     break
                 time.sleep(1)
             assert now == "COMPLETED", now
+            leave = Path(tmp) / "one" / "DataGram files"
+            (leave / "Orders-1.csv").write_bytes(CSV.replace(b"INV", b"ORD"))
+            assert one.ask("POST", f"workspaces/{ws}/sources/look", {"config": {"kind": "folder"}})["names"] == ["Orders-1.csv"]
+            one.ask("POST", f"workspaces/{ws}/sources", {"name": "Orders", "config": {"kind": "folder", "path": "orders-*.csv"}, "every": "arrival"})
+            one.until_loaded(ws, "Orders-1.csv")
+            (leave / "Orders-2.csv").write_bytes(CSV.replace(b"INV", b"ORD") + b"ORD-3,Asha Traders,50\n")
+            one.until_loaded(ws, "Orders-2.csv")  # nobody asked for it
             assert "already open" in one.say()
             one.say("backup", str(kept))  # while it is open
             one.stop()
@@ -100,7 +116,7 @@ def main(command: list[str]) -> None:
             for c in (one, two):
                 if hasattr(c, "p"):
                     c.stop()
-    print("DataGram as a program: started, loaded a file, backed up and restored")
+    print("DataGram as a program: started, loaded a file, took two from a folder, backed up and restored")
 
 
 if __name__ == "__main__":

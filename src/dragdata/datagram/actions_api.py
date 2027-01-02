@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator, model_validator
 
 from . import actions as AX
 from . import ask_model
@@ -102,11 +102,17 @@ class LookBody(BaseModel):
 
 class SourceBody(LookBody):
     name: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9 _-]*$")
-    every: Literal["hour", "day", "week"] | None = "day"
+    every: Literal["arrival", "hour", "day", "week"] | None = "day"
+
+    @model_validator(mode="after")
+    def _arrives(self) -> SourceBody:
+        if self.every == "arrival" and self.config.kind != "folder":
+            raise ValueError("only files in a folder of this computer can be loaded when they arrive")
+        return self
 
 
 class ScheduleBody(BaseModel):
-    # change: only for a table made from others. arrival: only for one that rows are sent to
+    # change: only for a table made from others. arrival: only for one that rows are sent to, or a folder
     every: Literal["change", "arrival", "hour", "day", "week"] | None
 
 
@@ -924,11 +930,11 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             return {"id": W.queue_test(conn, ws, wid)}
 
     # ---------------------------------------------------------------- scheduled pulls (owners only)
-    def own_source(conn, ws: str, sid: str, made: bool | None = None, pushed: bool = False) -> str:
-        """Its name. ``made`` says that it must be a table made from others, or must not be. ``pushed``: rows are sent to it."""
+    def own_source(conn, ws: str, sid: str, made: bool | None = None, kinds: tuple[str, ...] = ()) -> str:
+        """Its name. ``made`` says that it must be a table made from others, or must not be. ``kinds``: those that it can be."""
         s = T.data_sources.c
         row = conn.execute(sa.select(s.name, s.config).where(s.workspace_id == ws, s.id == sid)).first()
-        if row is None or made not in (None, row.config["kind"] == "tables") or pushed and row.config["kind"] != "push":
+        if row is None or made not in (None, row.config["kind"] == "tables") or kinds and row.config["kind"] not in kinds:
             raise HTTPException(404, "Source not found")
         return row.name
 
@@ -936,7 +942,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def sources(ws: str, user: dict = Depends(current_user)) -> dict:
         with rt.engine.connect() as conn:
             require_role(conn, ws, user, "owner")
-            return {"items": S.overview(conn, ws), "tally": rt.settings.tally}
+            return {"items": S.overview(conn, ws), "tally": rt.settings.tally, "folder": rt.settings.folder}
 
     @router.post("/workspaces/{ws}/sources/look")
     def look(ws: str, body: LookBody, user: dict = Depends(current_user)) -> dict:
@@ -971,7 +977,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         """A new token for the system that sends rows. The one before it stops at once."""
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            name = own_source(conn, ws, sid, pushed=True)
+            name = own_source(conn, ws, sid, kinds=("push",))
             token = intake.renew(conn, sid, user)
             audit(conn, ws, user, "source.token_renewed", sid, {"name": name})
         return {"id": sid, "token": token, "path": intake.PATH}
@@ -980,7 +986,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def schedule_source(ws: str, sid: str, body: ScheduleBody, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            name = own_source(conn, ws, sid, made=True if body.every == "change" else None, pushed=body.every == "arrival")
+            name = own_source(conn, ws, sid, made=True if body.every == "change" else None, kinds=("push", "folder") if body.every == "arrival" else ())
             S.schedule(conn, ws, sid, body.every)
             audit(conn, ws, user, "source.scheduled", sid, {"name": name, "every": body.every})
         return {"ok": True}
