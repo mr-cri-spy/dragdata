@@ -107,7 +107,7 @@ a JSON export and warns against depending on its shape.
   million records were made up, on a development machine; free hosting has no memory for so many. Neither side was compared by hand in a Foundry tenant.
 - **Time (6).** The graph's "Known at" control rolls back titles, links, merges and their undos.
   Objects from a file deleted since cannot be brought back. "True on" answers what was true on a day,
-  but only from files that date their rows. The two combine for an object's values and links.
+  but only from files that date their rows and from lists "as on" a day. The two combine for an object's values and links.
 - **Agents (11).** Approving an agent's proposal used to change nothing. It now applies the change
   and records how to undo it.
 - **Scale (12).** Measured on one 4-core container with local PostgreSQL 16, one CSV of invoices

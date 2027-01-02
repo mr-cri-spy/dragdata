@@ -45,7 +45,8 @@ either, and where the two differ that is a question for a person, as between any
 and where only one of them names a record, the page of the file says so, because both count.
 
 A list that is loaded again under the same file name replaces the earlier version, as every file does. The "Over time" tab then no longer shows
-the day of the earlier version, so give each list its own name to keep the days. A list for a day that is still to come is read as an ordinary one.
+the day of the earlier version, so give each list its own name to keep the days. A list for a day that is still to come is read as an ordinary one,
+except that a list for tomorrow counts from today, as evening in India can be a day ahead of the server.
 A list loaded before this existed is an ordinary one until it is processed again. Lists in PDF files always are.
 
 ## The rules

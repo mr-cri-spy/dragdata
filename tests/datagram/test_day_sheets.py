@@ -73,7 +73,9 @@ def test_only_the_day_may_differ():
               kind("Stock.csv", "Stock as on 30-Nov-2026", "Item,Value"), kind("Marble Stock.csv", "Stock as on 30-Nov-2026"),
               kind("Decor Stock.csv", "Stock as on 30-Nov-2026")]
     assert len({one, *others}) == 6
-    assert kind("Outstanding 31st Oct.csv", "Stock as on 31-Oct-2026") == kind("Outstanding 30th Nov.csv", "Stock as on 30-Nov-2026")
+    for by in " _-":
+        names = [by.join(["Outstanding", *day]) + ".csv" for day in (("31st", "Oct"), ("30th", "Nov"), ("2nd", "Dec", "2026"))]
+        assert len({kind(n, "Stock as on 31-Oct-2026") for n in names}) == 1
 
 
 def book(**sheets):

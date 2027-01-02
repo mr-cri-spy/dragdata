@@ -156,7 +156,7 @@ _EVENT = {"date", "dt"}  # of something that happened, unless it is in a person'
 
 
 _CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
-_ORDINAL = re.compile(r"(?<!\w)\d{1,2}(?:st|nd|rd|th)\b", re.I)
+_ORDINAL = re.compile(r"(?<![^\W_])\d{1,2}(?:st|nd|rd|th)(?![^\W_])", re.I)
 
 
 def _said_words(texts: list[str]) -> set[str]:
