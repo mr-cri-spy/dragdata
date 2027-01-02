@@ -76,3 +76,28 @@ def test_a_first_name_is_enough(dg):
     ws = dg.workspace()
     dg.upload(ws, [table("Leave.csv", "Employee,From,Days", [("Ravi Kale", "2026-10-01", 2), ("Sana Shaikh", "2026-10-06", 5)])])
     assert Asker(dg, ws).value("how many days of leave did Ravi take") == 2
+
+
+def test_work_and_taken_are_dropped_only_as_verbs(dg):
+    ws = dg.workspace()
+    dg.upload(ws, [table("Leave.csv", "Employee,Type,From,Status,Days", [("Ravi", "Work From Home", "2026-10-01", "Approved", 2), ("Sana", "Sick", "2026-10-06", "Cancelled", 5)]),
+                   table("Sales.csv", "Bill,Date,Customer,Amount", [(1, "2026-10-01", "Office Supplies", 900), (2, "2026-10-02", "Kora", 100)])])
+    w = Asker(dg, ws)
+    assert w.value("total days of leave for Work From Home") == 2
+    assert "worked_out" not in w.ask("total sales for Work Supplies")
+    for question in ("how many leaves are taken", "how many leaves have been taken"):
+        answer = w.ask(question)
+        assert "worked_out" not in answer and "taken" in answer["answer"]
+    assert w.value("how many leaves has Ravi taken") == 1
+
+
+def test_days_and_hours_of_an_order_are_not_its_worth(dg):
+    ws = dg.workspace()
+    dg.upload(ws, [table("Orders.csv", "Order No,Date,Customer,Salesman,Hours,Amount", [
+        (1, "2026-10-01", "Kora", "Ravi", 2, 900), (2, "2026-10-02", "Fern", "Sana", 9, 100), (3, "2026-10-03", "Fern", "Sana", 9, 50)])])
+    w = Asker(dg, ws)
+    assert groups(w.ask("who sold the most"))[0] == ("Ravi", 900)
+    assert w.value("total order") == 1050 and w.value("total revenue") == 1050
+    assert groups(w.ask("which customer has the most orders by amount"))[0] == ("Kora", 900)
+    assert groups(w.ask("which customer has the most orders by hours"))[0] == ("Fern", 18)
+    assert groups(w.ask("which customer has the most orders"))[0] == ("Fern", 2)

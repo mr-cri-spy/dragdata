@@ -61,7 +61,10 @@ SELLING = {"sold", "sell", "selling", "turnover", "revenue", "billed", "invoiced
 BUYER, SELLER = {"customer", "client", "buyer", "debtor"}, {"supplier", "vendor", "seller", "creditor"}
 ANYONE = {"party", "particular", "ledger"}
 STAFF = {"employee", "staff", "assignee", "salesman", "salesperson", "engineer", "technician", "worker", "driver", "executive", "agent", "member"}
-DOING = {"took", "take", "takes", "taken", "work", "worked", "log", "logged", "spent", "spend"}  # who did it is no customer: "who took the most leave"
+# Who did it is no customer, and the verb says nothing else: "who took the most leave", "how many hours did Ravi work". Elsewhere such a word can be
+# part of a name or a status, as in "Work From Home" or "how many leaves are taken".
+_DID = re.compile(r"\b(who (?:(?:has|have|had) )?|(?:did|does|do|has|have|had) (?!been\b)(?:[^?]*? )?)(took|takes?|taken|work(?:s|ed)?|log(?:s|ged)?|spen[dt]s?)\b"
+                  r"(?=\s*(?:[?.!,]|$|the|most|least|fewest|more|less|over|above|below|under|in|on|at|for|this|last|since|during|between|from|with|by|per|each|every|as)(?:\W|$))")
 TIME = {"day", "hour"}
 AWAY = {"leave", "absence", "holiday"}  # its days are not worked
 GOODS = {"item", "product", "good", "material", "article"}
@@ -109,6 +112,7 @@ class _Asked:
     owes: bool = False
     overdue: bool = False
     late: int = 0  # by more than so many days
+    doing: str = ""  # what somebody did, such as took or worked
     many: str = ""  # the word after "most", "fewest" or "how many": what there are many of
     compare: tuple[str, int | float] | None = None
     since: date | None = None
@@ -207,6 +211,8 @@ def _asked(question: str, today: date) -> _Asked | None:
     q = re.sub(r"\bpast (?:its |their )?due(?: date)?\b|\bover-due\b", " overdue ", q)
     a = _Asked([])
     a.since, a.before, q = _period(q, today)
+    if (m := _DID.search(q)) and (not m[2].startswith("spen") or re.search(r"\b(?:hours?|days?)\b", q)):  # what was spent otherwise is money
+        a.doing, q = m[2], q[:m.start(2)] + " " + q[m.end(2):]
     if m := _ABOVE.search(q):
         exact = Decimal(m[2].replace(",", "")) * _BIG.get(m[3] or "", 1)  # a float would change a long number
         if exact >= TOO_MUCH:
@@ -413,7 +419,7 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
 
     # The kind of record, by its own name, by what its files are called, or by what people say for it.
     asked = {w: {_one(w)} | SAYS.get(w, set()) for w in left}
-    if own & AWAY and set(left) & DOING - {"took", "take", "takes", "taken", "spent", "spend"}:
+    if own & AWAY and a.doing[:3] in ("wor", "log"):
         return None
     if {"who", "whom"} & set(left) and not {"we", "i", "us"} & set(left):  # who bought is a customer, and whom we bought from is not
         asked |= {w: SAYS["sold"] for w in left if w in ("bought", "buy", "buys")}
@@ -441,13 +447,13 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
                     and n & plain - ABOVE_NAMES - MONEY.keys() and n - plain]
         number = parts_of[0] if len(parts_of) == 1 else None
     about = own <= {x for w in named for x in asked[w]}
-    if number is None and about and any(w == _one(w) for w in named):  # "the most leave" is the most days of it, and "the most leaves" the number of them
+    if number is None and about and own & AWAY and any(w == _one(w) for w in named):  # "the most leave" is the most days of it, and "the most leaves" the number of them
         lasts = [p["name"] for p in figures if (n := _names(p["name"]) - own - {"no", "of", "number", "total"}) and n <= TIME]
         number = lasts[0] if len(lasts) == 1 and not a.counts else None
     many = _one(COUNTED.get(a.many, a.many))
     if a.counts and number and many in _names(number) and a.many not in named:  # "how many days of leave" are added up
         a = replace(a, counts=False, add=True)
-    elif (a.most or a.least) and a.many in named and about and a.many != _one(a.many) and a.many not in SELLING and not (number and many in _names(number)):
+    elif (a.most or a.least) and a.many in named and about and a.many != _one(a.many) and a.many not in SELLING and not (number and _names(number) & plain - own):
         a, number = replace(a, counts=True), None  # "the most tickets"
     if number and not a.counts:
         score += 2
@@ -538,7 +544,7 @@ def _read(a: _Asked, t: I.Target, row: dict, files: set[str], view: View, over: 
         if not split and who:
             others, staff = BUYER | SELLER | ANYONE, _pick(props, STAFF) or _pick(beyond, STAFF)
             by = _pick(props, others) or _pick(beyond, others)
-            if set(a.words) & DOING or "sold" in a.words and staff:
+            if a.doing or {"sold", "spent"} & set(a.words) and staff:
                 by = staff
             elif not a.owes and not set(a.words) & {"bought", "buy", "buys"}:
                 by += staff
@@ -607,7 +613,6 @@ def _named(conn: Connection, ws: str, r: _Read, question: str, view: View, until
              if p.get("type") in ("text", None) and not r.about.hides(view, p["name"]) and p["name"] != split][:MAX_TEXTS]
     texts += [(o.name, o.type_id, o.prop) for o in r.over.values() if o.name != split][:MAX_TEXTS]
     left = [x for w in r.unread for x in tokens(w)]
-    name = [w for w in left if w not in DOING] or left  # "did Ravi take" is about Ravi Kale
     whole: dict[str, dict[str, set[str]]] = {}  # property -> the words of a value -> how it is written
     part: dict[str, set[str]] = {}
     for prop, about, there in texts:
@@ -620,7 +625,7 @@ def _named(conn: Connection, ws: str, r: _Read, question: str, view: View, until
                 continue
             if _within(words, spoken):
                 whole.setdefault(prop, {}).setdefault(" ".join(words), set()).add(g["group"])
-            elif _within(name, words):
+            elif _within(left, words):
                 part.setdefault(prop, set()).add(g["group"])
     conditions = list(r.definition["conditions"])
     while left:
@@ -722,7 +727,6 @@ def _sorted(conn: Connection, ws: str, reads: list[_Read], question: str, view: 
     """The readings that fit best first, with the values that the question names."""
     best = sorted(reads, key=lambda r: (len(r.unread), -r.score))[:6]
     told = [_stated(_named(conn, ws, r, question, view, until), question, view) if r.unread and not r.either else r for r in best]
-    told = [replace(r, unread=[w for w in r.unread if w not in DOING]) for r in told]  # not before, as Taken can be a value
     return sorted(told, key=lambda r: (len(r.unread), -r.score))
 
 
